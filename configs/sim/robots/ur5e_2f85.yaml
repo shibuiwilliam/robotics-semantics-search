@@ -1,0 +1,91 @@
+# Machine-readable descriptor of the UR5e + Robotiq 2F-85 embodiment (task P1-00).
+# Consumed by sim/mjcf_builder (P1-05), controllers (P1-07a/b) and Pass 1 (P1-08).
+# Paths are repo-root relative. Names are the names in the COMPILED scene.
+robot_model: ur5e_2f85              # value of Episode.robot_model
+description: Universal Robots UR5e 6-DoF arm with the Robotiq 2F-85 gripper attached in MJCF (Menagerie)
+scene_file: configs/sim/scenes/ur5e_2f85_pick.xml
+robot_file: configs/sim/robots/ur5e_2f85.xml
+timestep_sec: 0.002
+
+menagerie_root: third_party/mujoco_menagerie
+menagerie_commit: 79a68d43c43bf2a2b281495be4c0fe7759506db2
+source_models:
+  - dir: universal_robots_ur5e
+    files: [ur5e.xml]
+    license: BSD-3-Clause
+    derived_file: configs/sim/robots/ur5e_2f85.xml      # derived from ur5e.xml
+  - dir: robotiq_2f85
+    files: [2f85.xml]
+    license: BSD-2-Clause
+asset_dirs:
+  - third_party/mujoco_menagerie/universal_robots_ur5e/assets
+  - third_party/mujoco_menagerie/robotiq_2f85/assets
+
+# ---- kinematics / actuation -------------------------------------------------
+arm_joints: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
+arm_actuators: [shoulder_pan, shoulder_lift, elbow, wrist_1, wrist_2, wrist_3]
+arm_ctrl_mode: position             # Menagerie "general" actuators with an affine bias = PD position servos
+# 8 joints of the 4-bar linkages (2 per finger side x driver/coupler/spring_link/follower); only the
+# drivers are actuated, via the tendon `robotiq_split`, and the loop is closed by <equality> constraints.
+gripper_joints:
+  - robotiq_right_driver_joint
+  - robotiq_right_coupler_joint
+  - robotiq_right_spring_link_joint
+  - robotiq_right_follower_joint
+  - robotiq_left_driver_joint
+  - robotiq_left_coupler_joint
+  - robotiq_left_spring_link_joint
+  - robotiq_left_follower_joint
+gripper_actuators: [robotiq_fingers_actuator]
+gripper_open_ctrl: 0.0              # ctrlrange [0, 255] maps to driver angle 0 .. 0.8 rad
+gripper_closed_ctrl: 255.0
+# Multiplier on the gripper actuator force (gainprm[0], biasprm[1:3], forcerange). The stock
+# 2F-85 is too strong for the default DR: its +-5 N tendon force becomes ~55 N of normal force per
+# pad through the 4-bar linkage, so every object (0.05-1.5 kg, friction 0.2-1.5) is held and the
+# success rate is ~80%+ with no slip / drop. x0.1 (~5 N per pad) gives ~52% success with slip and
+# drop each above 5% (P1-07b measurement, scripts/sim_rates.py, seed 42).
+gripper_force_scale: 0.1
+gripper_note: >-
+  Stock 2F-85: ctrl 0 = open, ctrl 255 = closed (note: opposite sense to the Panda hand). Closed
+  kinematic loop (4-bar linkages) via <equality connect> + joint coupling; forcerange is +-5 N
+  (tendon force). Needs cone="elliptic" impratio="10" (set in the scene <option>).
+torque_limits:
+  # Canonical channels 12-13 (torque load ratio = |tau_i| / tau_i_max) use the compiled
+  # model's model.actuator_forcerange (gear = 1, so actuator force == joint torque) for the arm.
+  source: actuator_forcerange
+  arm_nm: [150.0, 150.0, 150.0, 28.0, 28.0, 28.0]
+  gripper_n: [5.0]                  # tendon force, excluded from the arm torque ratio
+
+# ---- stable attachment points (P1-05 injects <camera>/<sensor> on these) -----
+base_body: base
+robot_mount_body: robot_mount       # static body at table-top height, turned -90 deg about z
+ee_body: gripper_mount              # fixed to wrist_3_link at the stock Menagerie attachment_site pose
+ee_site: ee_site                    # tool centre point (== stock robotiq_pinch, 0.1558 m from the flange)
+hand_body: robotiq_base_mount
+wrist_cam_mount: wrist_cam_mount    # site on `gripper_mount`; site frame == camera frame (-z view axis, +y up)
+wrist_cam_mount_body: gripper_mount
+third_person_cam_mount: third_person_cam_mount   # world-fixed site; same camera-frame convention
+flange_site: attachment_site        # stock Menagerie flange site
+
+# ---- environment --------------------------------------------------------------
+lights: [key_light, sun_light]
+floor_geom: floor
+table_geom: table_top
+table_top_z_m: 0.4
+objects:                            # placeholders (geometry, mass, friction) overridden by the builder
+  cylinder:
+    body: object_cylinder
+    joint: object_cylinder_joint
+    geom: object_cylinder_geom
+    shape: cylinder
+    home_pos_m: [0.5, 0.12, 0.4405]
+  box:
+    body: object_box
+    joint: object_box_joint
+    geom: object_box_geom
+    shape: box
+    home_pos_m: [0.55, -0.12, 0.4305]
+
+# ---- home pose ------------------------------------------------------------------
+home_keyframe: home                 # also resets the object free joints to their resting poses
+home_arm_qpos: [-1.5708, -1.5708, 1.5708, -1.5708, -1.5708, 0.0]

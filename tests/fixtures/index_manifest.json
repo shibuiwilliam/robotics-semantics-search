@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "feature_spec_hash": "b06579ef56e5b4354b4edf964ab18942415f9e82872f3e035720de42a0be81aa",
+  "vector_fields": [
+    {
+      "field": "text_emb",
+      "provider": "mock",
+      "model": "mock-text_emb",
+      "revision": "fixture-1",
+      "dims": 16,
+      "dtype": "float16"
+    },
+    {
+      "field": "video_emb_wrist",
+      "provider": "mock",
+      "model": "mock-video_emb_wrist",
+      "revision": "fixture-1",
+      "dims": 8,
+      "dtype": "float16"
+    },
+    {
+      "field": "video_emb_third_person",
+      "provider": "mock",
+      "model": "mock-video_emb_third_person",
+      "revision": "fixture-1",
+      "dims": 8,
+      "dtype": "float16"
+    },
+    {
+      "field": "motion_sensor_emb_canonical",
+      "provider": "mock",
+      "model": "mock-motion_sensor_emb_canonical",
+      "revision": "fixture-1",
+      "dims": 8,
+      "dtype": "float16"
+    },
+    {
+      "field": "motion_sensor_emb_robot",
+      "provider": "mock",
+      "model": "mock-motion_sensor_emb_robot",
+      "revision": "fixture-1",
+      "dims": 8,
+      "dtype": "float16"
+    }
+  ],
+  "created_at": "2026-11-27T00:00:00Z",
+  "corpus_name": "fixture",
+  "segment_count": 30
+}

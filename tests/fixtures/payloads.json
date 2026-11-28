@@ -1,0 +1,388 @@
+[
+  {
+    "segment": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+      "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B",
+      "segment_type": "event_phase",
+      "start_sec": 3.3,
+      "end_sec": 4.0,
+      "phase_label": "RECOVERY",
+      "params": {
+        "robot_model": "universal_robots_ur5e",
+        "task_type": "pick_and_place",
+        "object_mass_kg": 2.4,
+        "surface_friction": 0.25,
+        "gravity_mps2": 9.81,
+        "ctrl_mode": "torque",
+        "lighting_preset": "dim",
+        "disturbance_force_n": 3.0,
+        "task_success": false,
+        "failure_mode": "drop",
+        "physics_stability_score": 0.81
+      },
+      "sensor_stats": {
+        "peak_contact_force_n": 14.1385,
+        "mean_contact_force_n": 6.0019,
+        "max_joint_torque_ratio": 0.5303,
+        "peak_slip_velocity_mps": 0.0067,
+        "ee_path_length_m": 0.1404,
+        "jerk_rms_mps3": 82.3862,
+        "power_mean_w": 21.0404,
+        "sensor_snr_db": 37.986,
+        "anomaly_score": 0.2356,
+        "torque_sat_ratio": 0.0,
+        "segment_entropy": 0.5258
+      },
+      "auto_caption_en": "UR5e pick-and-place of a 2.4 kg box (RECOVERY): the grasp is lost, then the object is dropped, then contact ends. Peak contact force 14.1 N. The episode fails because the object is dropped.",
+      "auto_caption_ja": "UR5eが2.4kgの箱をピック＆プレース（RECOVERY）：把持喪失、物体落下、接触終了。最大接触力14.1N。物体を落下させエピソードは失敗した。",
+      "caption_source": "template",
+      "mjcf_entities": [
+        "universal_robots_ur5e",
+        "box_01",
+        "table"
+      ],
+      "event_sequence_tokens": "GRASP_LOSS OBJECT_DROP CONTACT_END",
+      "sax_tokens_force": "hhh hhh hhh hhh hhb hbb bbb bbb bbb bbb bbb bbb bbb bbb",
+      "sax_tokens_slip": "hgh ghg hgf gfg fgb gbb bbb bbb bbb bbb bbb bbb bbb bbb",
+      "sax_tokens_torque": "hhg hgg ggg ggg ggb gbb bbb bbb bbb bbb bbb bbb bbb bbb",
+      "sax_tokens_ee_vel": "cbb bbb bbb bbb bbc bcc ccd cde def efg fgg ggh ghh hhh",
+      "vectors": {
+        "text_emb": [
+          0.57080078125,
+          -0.2239990234375,
+          -0.06134033203125,
+          0.0082244873046875,
+          -0.07440185546875,
+          0.363037109375,
+          -0.0011701583862304688,
+          -0.50390625,
+          -0.1116943359375,
+          -0.1396484375,
+          -0.07037353515625,
+          0.11663818359375,
+          0.402587890625,
+          -0.1072998046875,
+          0.004150390625,
+          -0.06756591796875
+        ],
+        "video_emb_wrist": null,
+        "video_emb_third_person": null,
+        "motion_sensor_emb_canonical": [
+          -0.050750732421875,
+          -0.6240234375,
+          -0.462890625,
+          0.1578369140625,
+          0.112060546875,
+          -0.244384765625,
+          -0.2125244140625,
+          -0.5009765625
+        ],
+        "motion_sensor_emb_robot": null
+      },
+      "uris": {
+        "zarr_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0B/telemetry.zarr",
+        "video_wrist_uri": null,
+        "video_third_person_uri": null,
+        "video_depth_uri": null
+      }
+    },
+    "channel_scores": {
+      "bm25f": 11.2,
+      "event_phrase": 4.0,
+      "ann_text:text_to_text_emb": 0.74,
+      "param_only": 1.0
+    },
+    "channel_ranks": {
+      "bm25f": 1,
+      "event_phrase": 1,
+      "ann_text:text_to_text_emb": 2,
+      "param_only": 3
+    },
+    "channel_components": {
+      "bm25f": {
+        "task": 6.1,
+        "events": 3.4,
+        "caption": 1.5,
+        "entities": 0.2
+      }
+    },
+    "rrf_score": 0.064789,
+    "ts_match": null
+  },
+  {
+    "segment": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+      "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+      "segment_type": "sliding_2s",
+      "start_sec": 1.0,
+      "end_sec": 3.0,
+      "phase_label": null,
+      "params": {
+        "robot_model": "franka_emika_panda",
+        "task_type": "pick_and_place",
+        "object_mass_kg": 0.8,
+        "surface_friction": 0.45,
+        "gravity_mps2": 9.81,
+        "ctrl_mode": "impedance",
+        "lighting_preset": "default",
+        "disturbance_force_n": 1.5,
+        "task_success": false,
+        "failure_mode": "slip",
+        "physics_stability_score": 0.95
+      },
+      "sensor_stats": {
+        "peak_contact_force_n": 46.0583,
+        "mean_contact_force_n": 10.8558,
+        "max_joint_torque_ratio": 0.7111,
+        "peak_slip_velocity_mps": 0.0953,
+        "ee_path_length_m": 0.4269,
+        "jerk_rms_mps3": 77.9869,
+        "power_mean_w": 19.6011,
+        "sensor_snr_db": 35.1893,
+        "anomaly_score": 0.7676,
+        "torque_sat_ratio": 0.0,
+        "segment_entropy": 0.5485
+      },
+      "auto_caption_en": "Franka pick-and-place of a 0.8 kg box (sliding_2s 1-3 s): contact starts, then a vertical force spike occurs, then the object slips tangentially. Peak contact force 46.1 N. The episode fails due to slip.",
+      "auto_caption_ja": "Frankaが0.8kgの箱をピック＆プレース（sliding_2s 1-3 s）：接触開始、Z方向の力スパイク、接線方向のすべり。最大接触力46.1N。すべりによりエピソードは失敗した。",
+      "caption_source": "template",
+      "mjcf_entities": [
+        "franka_emika_panda",
+        "box_01",
+        "table"
+      ],
+      "event_sequence_tokens": "CONTACT_START FORCE_SPIKE_Z TANGENTIAL_SLIP",
+      "sax_tokens_force": "cdd ddh dhd hdd ddd ddd ddd ddd ddd ddd ddd ddd ddd ddd",
+      "sax_tokens_slip": "ccc ccc cch chh hhh hhc hcc ccc ccc ccc ccc ccc ccc ccc",
+      "sax_tokens_torque": "ggg ggg ggg ggg ggf gfe fee eed edc dcb cbb bba baa aaa",
+      "sax_tokens_ee_vel": "dde def efg fgh ghh hhh hhg hge gec eca caa aaa aac ace",
+      "vectors": {
+        "text_emb": [
+          0.256103515625,
+          0.1619873046875,
+          0.352294921875,
+          -0.428955078125,
+          0.3671875,
+          -0.09918212890625,
+          0.1934814453125,
+          -0.1688232421875,
+          -0.0224609375,
+          0.296875,
+          0.3662109375,
+          -0.101318359375,
+          0.365966796875,
+          0.127685546875,
+          0.038299560546875,
+          -0.06939697265625
+        ],
+        "video_emb_wrist": [
+          0.2066650390625,
+          0.1279296875,
+          0.56396484375,
+          -0.64599609375,
+          0.150146484375,
+          -0.03955078125,
+          -0.1553955078125,
+          -0.396728515625
+        ],
+        "video_emb_third_person": [
+          0.72119140625,
+          0.2349853515625,
+          0.1552734375,
+          0.30712890625,
+          0.373291015625,
+          -0.2381591796875,
+          -0.1593017578125,
+          0.291748046875
+        ],
+        "motion_sensor_emb_canonical": [
+          -0.54052734375,
+          -0.35498046875,
+          -0.1553955078125,
+          0.0289764404296875,
+          -0.23486328125,
+          0.6455078125,
+          0.161865234375,
+          -0.242919921875
+        ],
+        "motion_sensor_emb_robot": [
+          0.004627227783203125,
+          -0.2476806640625,
+          -0.62109375,
+          0.4599609375,
+          0.003582000732421875,
+          -0.29150390625,
+          -0.312744140625,
+          0.3984375
+        ]
+      },
+      "uris": {
+        "zarr_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0A/telemetry.zarr",
+        "video_wrist_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0A/wrist_cam.mp4",
+        "video_third_person_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0A/third_person_cam.mp4",
+        "video_depth_uri": null
+      }
+    },
+    "channel_scores": {
+      "bm25f": 3.1,
+      "sax_ngram": 7.5,
+      "ann_text:text_to_text_emb": 0.52,
+      "ann_motion_canonical:motion_to_canonical": 0.93
+    },
+    "channel_ranks": {
+      "bm25f": 5,
+      "sax_ngram": 1,
+      "ann_text:text_to_text_emb": 7,
+      "ann_motion_canonical:motion_to_canonical": 1
+    },
+    "channel_components": {
+      "bm25f": {
+        "task": 0.4,
+        "events": 0.9,
+        "caption": 1.6,
+        "entities": 0.2
+      },
+      "sax_ngram": {
+        "sax_force": 5.0,
+        "sax_slip": 2.5
+      }
+    },
+    "rrf_score": 0.063097,
+    "ts_match": {
+      "distance": 0.013,
+      "match_start_sec": 2.2,
+      "match_end_sec": 3.0,
+      "channel_distances": {
+        "total_normal_force_n": 0.009,
+        "mechanical_power_w": 0.011
+      },
+      "xcorr_peak": {
+        "total_normal_force_n": 0.97
+      }
+    }
+  },
+  {
+    "segment": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+      "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C",
+      "segment_type": "sliding_6s",
+      "start_sec": 0.0,
+      "end_sec": 6.0,
+      "phase_label": null,
+      "params": {
+        "robot_model": "universal_robots_ur5e",
+        "task_type": "pick_and_place",
+        "object_mass_kg": 0.3,
+        "surface_friction": 0.9,
+        "gravity_mps2": 9.81,
+        "ctrl_mode": "position",
+        "lighting_preset": "bright",
+        "disturbance_force_n": 0.0,
+        "task_success": true,
+        "failure_mode": "none",
+        "physics_stability_score": 0.99
+      },
+      "sensor_stats": {
+        "peak_contact_force_n": 9.1596,
+        "mean_contact_force_n": 5.2368,
+        "max_joint_torque_ratio": 0.7133,
+        "peak_slip_velocity_mps": 0.0074,
+        "ee_path_length_m": 1.4155,
+        "jerk_rms_mps3": 81.4993,
+        "power_mean_w": 20.1226,
+        "sensor_snr_db": 34.7035,
+        "anomaly_score": 0.1527,
+        "torque_sat_ratio": 0.0,
+        "segment_entropy": 0.7217
+      },
+      "auto_caption_en": "UR5e pick-and-place of a 0.3 kg box (sliding_6s 0-6 s): contact starts, then a stable grasp is acquired, then contact ends. Peak contact force 9.2 N. The episode succeeds.",
+      "auto_caption_ja": "UR5eが0.3kgの箱をピック＆プレース（sliding_6s 0-6 s）：接触開始、把持成功、接触終了。最大接触力9.2N。エピソードは成功した。",
+      "caption_source": "template",
+      "mjcf_entities": [
+        "universal_robots_ur5e",
+        "box_01",
+        "table"
+      ],
+      "event_sequence_tokens": "CONTACT_START GRASP_ACQUIRED CONTACT_END",
+      "sax_tokens_force": "aac acg cgg ggg ggg ggg ggg ggg ggg ggf gfa faa aaa aaa",
+      "sax_tokens_slip": "bbc bcg cgg ggg ggg ggg ggg ggg ggf gff ffb fbb bbb bbb",
+      "sax_tokens_torque": "bcf cfh fhh hhh hhg hgf gfd fdd ddd ddd dda daa aab abc",
+      "sax_tokens_ee_vel": "adh dhf hfa fac acg cgg ggf gfc fcb cbf bfh fhd hdb dbf",
+      "vectors": {
+        "text_emb": [
+          0.035614013671875,
+          0.364501953125,
+          -0.298583984375,
+          0.1085205078125,
+          -0.08966064453125,
+          0.26220703125,
+          -0.471435546875,
+          -0.330322265625,
+          -0.126708984375,
+          -0.11358642578125,
+          0.031097412109375,
+          0.420166015625,
+          -0.00962066650390625,
+          -0.2205810546875,
+          -0.251220703125,
+          0.195556640625
+        ],
+        "video_emb_wrist": [
+          0.3212890625,
+          -0.53564453125,
+          0.2685546875,
+          -0.1964111328125,
+          -0.4091796875,
+          -0.1651611328125,
+          -0.34912109375,
+          -0.427001953125
+        ],
+        "video_emb_third_person": null,
+        "motion_sensor_emb_canonical": [
+          -0.12237548828125,
+          0.09637451171875,
+          0.277587890625,
+          0.408203125,
+          -0.0005865097045898438,
+          0.26513671875,
+          0.705078125,
+          -0.4052734375
+        ],
+        "motion_sensor_emb_robot": [
+          0.176513671875,
+          -0.451904296875,
+          0.49658203125,
+          -0.50537109375,
+          0.385498046875,
+          0.136474609375,
+          0.2227783203125,
+          -0.21435546875
+        ]
+      },
+      "uris": {
+        "zarr_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0C/telemetry.zarr",
+        "video_wrist_uri": "file:///fixture-lake/episodes/01JDK3M9Q2R7T5V8X1ZB4C6D0C/wrist_cam.mp4",
+        "video_third_person_uri": null,
+        "video_depth_uri": null
+      }
+    },
+    "channel_scores": {
+      "bm25f": 1.2,
+      "ann_text:text_to_text_emb": 0.55,
+      "ann_video_wrist:text_to_video_wrist": 0.41
+    },
+    "channel_ranks": {
+      "bm25f": 12,
+      "ann_text:text_to_text_emb": 6,
+      "ann_video_wrist:text_to_video_wrist": 3
+    },
+    "channel_components": {
+      "bm25f": {
+        "caption": 1.0,
+        "entities": 0.2
+      }
+    },
+    "rrf_score": 0.044913,
+    "ts_match": null
+  }
+]

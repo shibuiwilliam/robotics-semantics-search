@@ -1,0 +1,31 @@
+# Corpus `video-500`: a browsable corpus with >= 500 rendered episodes (2 cameras each = >= 1000 mp4 files).
+# Not one of the CLAUDE.md 1.4 benchmark corpora; for inspecting generated data and for later annotation
+# work. Same loader contract as the bench-* corpora: the file name is the corpus name and the Pass 1 run_id.
+# Rebuild: `robosearch corpus build video-500` (idempotent, resumable); same config + same platform
+# => identical corpus fingerprint. Expected cost on the reference machine: ~25 min, ~4.5 GB.
+name: video-500
+description: "video-500: 700 episodes, 520 of them rendered (>= 500 with video), for data browsing"
+
+pass1:
+  dr_spec: configs/sim/dr/default.yaml
+  robot_models: [franka_panda, ur5e_2f85]
+  task_types: [pick_and_place, lift_and_hold_with_disturbance]
+  n_episodes: 700
+  run_seed: 1004
+  shard_size: 4
+  catalog_batch_size: 16
+
+pass2:
+  selection:
+    # absolute budget: exactly one of render_fraction / render_count is set
+    render_fraction: null
+    render_count: 520
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 10

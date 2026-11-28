@@ -1,0 +1,32 @@
+# API price table used by the API guard (robosearch.providers.api_guard, CLAUDE.md section 2.2).
+#
+# !!! PRICES ARE DELIBERATELY NOT FILLED IN HERE. !!!
+# Nothing in this repository invents or guesses a vendor price. Until you add a model below,
+# every API-tier call for that model is refused with
+#   ProviderUnavailableError("no price configured for <provider>/<model>; add it to configs/api_prices.yaml")
+# because the budget guard cannot estimate (and therefore cannot cap) a cost it does not know.
+#
+# The prices are also used to AUDIT what a provider reports: the guard charges
+# max(reported cost_usd, input_tokens x input price + output_tokens x output price) per call,
+# and reserves at least min_reserve_usd (default $0.01) per call even if the token estimate is 0.
+#
+# You (the user) fill in CURRENT prices from the vendor's pricing page, then commit the file.
+# Prices change; re-check them before every large run.
+#
+# Schema:
+#   models:
+#     <provider>/<model>:                 # provider = openai_api | gemini_api, model = the id in
+#                                         # configs/providers.yaml (model: ...)
+#       input_usd_per_mtok: <float >= 0>  # USD per 1,000,000 input tokens
+#       output_usd_per_mtok: <float >= 0> # USD per 1,000,000 output tokens
+#
+# Validation: both prices must be finite and >= 0 (negative, NaN and inf are rejected at load),
+# keys must look like <provider>/<model>, and unknown fields are rejected.
+#
+# Example (SHAPE ONLY, the numbers are placeholders, do not copy them):
+#   models:
+#     gemini_api/<model-id>:
+#       input_usd_per_mtok: <fill in>
+#       output_usd_per_mtok: <fill in>
+
+models: {}

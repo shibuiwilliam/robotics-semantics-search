@@ -1,0 +1,32 @@
+# Benchmark corpus `bench-medium` (CLAUDE.md 1.4): ranking_eval, latency SLAs and LTR training; builds in under an hour
+# Pure data, loaded by robosearch.sim.corpus.load_corpus_config; the file name is the corpus name
+# and the Pass 1 run_id. `pass1` is a Pass1Config, `pass2` a Pass2Config (sim/pass2_render.py).
+# Rebuild: `robosearch corpus build bench-medium` (idempotent, resumable); same config + same platform
+# => identical corpus fingerprint. Changing anything but worker counts changes the corpus identity.
+name: bench-medium
+description: "bench-medium: 2,000 episodes (200 rendered) for ranking_eval, latency SLAs and LTR training"
+
+pass1:
+  dr_spec: configs/sim/dr/default.yaml
+  robot_models: [franka_panda, ur5e_2f85]
+  task_types: [pick_and_place, lift_and_hold_with_disturbance]
+  n_episodes: 2000
+  run_seed: 1003        # pinned: the corpus is a pure function of this seed and the DR spec
+  shard_size: 8
+  catalog_batch_size: 32
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    # 10% render budget (200 of 2000 episodes; max_render of the CLI can only lower it)
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40
+    # workers: null -> min(max_workers, ROBOSEARCH_WORKERS)

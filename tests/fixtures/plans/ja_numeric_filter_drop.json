@@ -1,0 +1,36 @@
+{
+  "hard_filters": [
+    {
+      "field": "params.surface_friction",
+      "lte": 0.3
+    },
+    {
+      "field": "params.object_mass_kg",
+      "gte": 1.5
+    },
+    {
+      "field": "params.failure_mode",
+      "eq": "drop"
+    },
+    {
+      "field": "params.task_success",
+      "eq": false
+    }
+  ],
+  "soft_boosts": [],
+  "lexical_query": "drop box heavy low friction",
+  "event_query": {
+    "tokens": [
+      "OBJECT_DROP"
+    ],
+    "max_gap": 0,
+    "ordered": true
+  },
+  "vector_queries": [
+    {
+      "key": "text_to_text_emb",
+      "embed_text": "a heavy box is dropped"
+    }
+  ],
+  "ranking_profile": "scene_discovery"
+}

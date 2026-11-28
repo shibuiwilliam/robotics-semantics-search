@@ -1,0 +1,23 @@
+{
+  "hard_filters": [],
+  "soft_boosts": [
+    {
+      "filter": {
+        "field": "sensor_stats.peak_contact_force_n",
+        "gte": 40.0
+      },
+      "weight": 0.5
+    }
+  ],
+  "lexical_query": "force spike slip",
+  "event_query": {
+    "tokens": [
+      "FORCE_SPIKE_Z",
+      "TANGENTIAL_SLIP"
+    ],
+    "max_gap": 2,
+    "ordered": true
+  },
+  "vector_queries": [],
+  "ranking_profile": "sensor_anomaly_debug"
+}

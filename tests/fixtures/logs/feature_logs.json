@@ -1,0 +1,229 @@
+[
+  {
+    "query_id": "fixture-query-0001",
+    "ranking_profile": "scene_discovery",
+    "candidate_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+    "features": {
+      "bm25_caption": 1.5,
+      "bm25_entities": 0.2,
+      "bm25_sax_force": 0.0,
+      "event_jaccard": 0.333333,
+      "event_levenshtein_norm": 0.666667,
+      "event_order_match": 1.0,
+      "cos_text_caption": -0.419248,
+      "cos_text_video_wrist": 0.0,
+      "cos_text_video_third": 0.0,
+      "cos_video_video_wrist": 0.0,
+      "cos_motion_canonical": -0.192085,
+      "cos_motion_robot": 0.0,
+      "subseq_dtw_canonical": 0.0,
+      "subseq_dtw_force": 0.0,
+      "xcorr_peak_force": 0.0,
+      "duration_ratio": 0.0,
+      "delta_mass_abs": 0.4,
+      "delta_friction_abs": 0.0,
+      "robot_model_exact": 1.0,
+      "ctrl_mode_exact": 1.0,
+      "task_type_exact": 1.0,
+      "task_success_flag": 0.0,
+      "physics_stability_score": 0.81,
+      "sensor_snr_db": 37.986,
+      "anomaly_score": 0.2356,
+      "torque_sat_ratio": 0.0,
+      "segment_entropy": 0.5258,
+      "cross_modal_gap_text_video_vs_motion": 0.0,
+      "rrf_rank_score": 0.064789,
+      "channel_hit_count": 4.0,
+      "has_video_emb": 0.0,
+      "has_robot_emb": 0.0,
+      "has_dtw": 0.0,
+      "has_query_text": 1.0,
+      "has_param_targets": 1.0,
+      "has_example_video": 0.0
+    },
+    "rank_pre_postprocess": 1,
+    "rank_displayed": 1,
+    "candidate": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+      "channel_scores": {
+        "bm25f": 11.2,
+        "event_phrase": 4.0,
+        "ann_text:text_to_text_emb": 0.74,
+        "param_only": 1.0
+      },
+      "channel_ranks": {
+        "bm25f": 1,
+        "event_phrase": 1,
+        "ann_text:text_to_text_emb": 2,
+        "param_only": 3
+      },
+      "channel_components": {
+        "bm25f": {
+          "task": 6.1,
+          "events": 3.4,
+          "caption": 1.5,
+          "entities": 0.2
+        }
+      },
+      "rrf_score": 0.064789,
+      "ts_match": null
+    },
+    "model_version": "fixture-rrf-baseline",
+    "timestamp": "2026-11-27T00:00:01Z"
+  },
+  {
+    "query_id": "fixture-query-0001",
+    "ranking_profile": "scene_discovery",
+    "candidate_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+    "features": {
+      "bm25_caption": 1.6,
+      "bm25_entities": 0.2,
+      "bm25_sax_force": 5.0,
+      "event_jaccard": 0.0,
+      "event_levenshtein_norm": 1.0,
+      "event_order_match": 0.0,
+      "cos_text_caption": -0.032685,
+      "cos_text_video_wrist": -0.465303,
+      "cos_text_video_third": -0.061617,
+      "cos_video_video_wrist": 0.0,
+      "cos_motion_canonical": -0.163675,
+      "cos_motion_robot": 0.0,
+      "subseq_dtw_canonical": 0.013,
+      "subseq_dtw_force": 0.009,
+      "xcorr_peak_force": 0.97,
+      "duration_ratio": 1.0,
+      "delta_mass_abs": 1.2,
+      "delta_friction_abs": 0.2,
+      "robot_model_exact": 0.0,
+      "ctrl_mode_exact": 0.0,
+      "task_type_exact": 1.0,
+      "task_success_flag": 0.0,
+      "physics_stability_score": 0.95,
+      "sensor_snr_db": 35.1893,
+      "anomaly_score": 0.7676,
+      "torque_sat_ratio": 0.0,
+      "segment_entropy": 0.5485,
+      "cross_modal_gap_text_video_vs_motion": 0.102058,
+      "rrf_rank_score": 0.063097,
+      "channel_hit_count": 4.0,
+      "has_video_emb": 1.0,
+      "has_robot_emb": 1.0,
+      "has_dtw": 1.0,
+      "has_query_text": 1.0,
+      "has_param_targets": 1.0,
+      "has_example_video": 0.0
+    },
+    "rank_pre_postprocess": 2,
+    "rank_displayed": 2,
+    "candidate": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+      "channel_scores": {
+        "bm25f": 3.1,
+        "sax_ngram": 7.5,
+        "ann_text:text_to_text_emb": 0.52,
+        "ann_motion_canonical:motion_to_canonical": 0.93
+      },
+      "channel_ranks": {
+        "bm25f": 5,
+        "sax_ngram": 1,
+        "ann_text:text_to_text_emb": 7,
+        "ann_motion_canonical:motion_to_canonical": 1
+      },
+      "channel_components": {
+        "bm25f": {
+          "task": 0.4,
+          "events": 0.9,
+          "caption": 1.6,
+          "entities": 0.2
+        },
+        "sax_ngram": {
+          "sax_force": 5.0,
+          "sax_slip": 2.5
+        }
+      },
+      "rrf_score": 0.063097,
+      "ts_match": {
+        "distance": 0.013,
+        "match_start_sec": 2.2,
+        "match_end_sec": 3.0,
+        "channel_distances": {
+          "total_normal_force_n": 0.009,
+          "mechanical_power_w": 0.011
+        },
+        "xcorr_peak": {
+          "total_normal_force_n": 0.97
+        }
+      }
+    },
+    "model_version": "fixture-rrf-baseline",
+    "timestamp": "2026-11-27T00:00:02Z"
+  },
+  {
+    "query_id": "fixture-query-0001",
+    "ranking_profile": "scene_discovery",
+    "candidate_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+    "features": {
+      "bm25_caption": 1.0,
+      "bm25_entities": 0.2,
+      "bm25_sax_force": 0.0,
+      "event_jaccard": 0.0,
+      "event_levenshtein_norm": 1.0,
+      "event_order_match": 0.0,
+      "cos_text_caption": -0.26896,
+      "cos_text_video_wrist": -0.002349,
+      "cos_text_video_third": 0.0,
+      "cos_video_video_wrist": 0.0,
+      "cos_motion_canonical": -0.44225,
+      "cos_motion_robot": 0.0,
+      "subseq_dtw_canonical": 0.0,
+      "subseq_dtw_force": 0.0,
+      "xcorr_peak_force": 0.0,
+      "duration_ratio": 0.0,
+      "delta_mass_abs": 1.7,
+      "delta_friction_abs": 0.65,
+      "robot_model_exact": 1.0,
+      "ctrl_mode_exact": 0.0,
+      "task_type_exact": 1.0,
+      "task_success_flag": 1.0,
+      "physics_stability_score": 0.99,
+      "sensor_snr_db": 34.7035,
+      "anomaly_score": 0.1527,
+      "torque_sat_ratio": 0.0,
+      "segment_entropy": 0.7217,
+      "cross_modal_gap_text_video_vs_motion": 0.44225,
+      "rrf_rank_score": 0.044913,
+      "channel_hit_count": 3.0,
+      "has_video_emb": 1.0,
+      "has_robot_emb": 1.0,
+      "has_dtw": 0.0,
+      "has_query_text": 1.0,
+      "has_param_targets": 1.0,
+      "has_example_video": 0.0
+    },
+    "rank_pre_postprocess": 3,
+    "rank_displayed": null,
+    "candidate": {
+      "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+      "channel_scores": {
+        "bm25f": 1.2,
+        "ann_text:text_to_text_emb": 0.55,
+        "ann_video_wrist:text_to_video_wrist": 0.41
+      },
+      "channel_ranks": {
+        "bm25f": 12,
+        "ann_text:text_to_text_emb": 6,
+        "ann_video_wrist:text_to_video_wrist": 3
+      },
+      "channel_components": {
+        "bm25f": {
+          "caption": 1.0,
+          "entities": 0.2
+        }
+      },
+      "rrf_score": 0.044913,
+      "ts_match": null
+    },
+    "model_version": "fixture-rrf-baseline",
+    "timestamp": "2026-11-27T00:00:03Z"
+  }
+]

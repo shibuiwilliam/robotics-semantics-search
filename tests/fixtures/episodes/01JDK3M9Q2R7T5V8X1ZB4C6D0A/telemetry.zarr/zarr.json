@@ -1,0 +1,38 @@
+{
+  "attributes": {
+    "layout": "robosearch-telemetry-v1",
+    "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+    "timestep_sec": 0.002,
+    "canonical_channels": [
+      "ee_lin_vel_x",
+      "ee_lin_vel_y",
+      "ee_lin_vel_z",
+      "ee_ang_vel_x",
+      "ee_ang_vel_y",
+      "ee_ang_vel_z",
+      "com_lin_vel_x",
+      "com_lin_vel_y",
+      "com_lin_vel_z",
+      "total_normal_force_n",
+      "total_tangent_force_n",
+      "max_slip_vel_mps",
+      "max_torque_load_ratio",
+      "mean_torque_load_ratio",
+      "mechanical_power_w",
+      "ee_jerk_norm_mps3"
+    ],
+    "contact_summary_columns": [
+      "n_contacts",
+      "total_normal_frc_n",
+      "max_normal_frc_n",
+      "total_tangent_frc_n",
+      "max_slip_vel_mps",
+      "max_penetration_m",
+      "ee_contact_flag",
+      "unexpected_collision_flag"
+    ],
+    "fixture": true
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

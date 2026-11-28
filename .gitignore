@@ -9,17 +9,17 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
-develop-eggs/
+/develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+/downloads/
+/eggs/
+/.eggs/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
 share/python-wheels/
 *.egg-info/
 .installed.cfg
@@ -153,9 +153,9 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
-venv/
-ENV/
+/env/
+/venv/
+/ENV/
 env.bak/
 venv.bak/
 
@@ -221,3 +221,24 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- RoboSearch ---
+/data/
+.env.*
+!.env.example
+.venv/
+mlruns/
+mlartifacts/
+.robosearch/
+.pyright/
+.numba_cache/
+.claude/worktrees/
+
+# MuJoCo writes warnings to the cwd
+/MUJOCO_LOG.TXT
+
+# macOS / local tooling (added with the Phase 1 commit)
+.DS_Store
+**/.DS_Store
+.claude/settings.local.json
+.import_linter_cache/

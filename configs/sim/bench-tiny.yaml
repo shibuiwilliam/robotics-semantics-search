@@ -1,0 +1,32 @@
+# Benchmark corpus `bench-tiny` (CLAUDE.md 1.4): unit / smoke / CI corpus; builds in under a minute
+# Pure data, loaded by robosearch.sim.corpus.load_corpus_config; the file name is the corpus name
+# and the Pass 1 run_id. `pass1` is a Pass1Config, `pass2` a Pass2Config (sim/pass2_render.py).
+# Rebuild: `robosearch corpus build bench-tiny` (idempotent, resumable); same config + same platform
+# => identical corpus fingerprint. Changing anything but worker counts changes the corpus identity.
+name: bench-tiny
+description: "bench-tiny: 20 episodes (2 rendered) for unit, smoke and CI runs"
+
+pass1:
+  dr_spec: configs/sim/dr/default.yaml
+  robot_models: [franka_panda, ur5e_2f85]
+  task_types: [pick_and_place, lift_and_hold_with_disturbance]
+  n_episodes: 20
+  run_seed: 1001        # pinned: the corpus is a pure function of this seed and the DR spec
+  shard_size: 2
+  catalog_batch_size: 8
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    # 10% render budget (2 of 20 episodes; max_render of the CLI can only lower it)
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 2
+    # workers: null -> min(max_workers, ROBOSEARCH_WORKERS)

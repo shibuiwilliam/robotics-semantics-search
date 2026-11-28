@@ -1,0 +1,33 @@
+# Plan files
+
+Index of the plan files that replaced the former single-file `PLAN.md`. The hub stays at [PLAN.md](../../PLAN.md).
+
+| File | Contents | Who writes |
+| :--- | :--- | :--- |
+| [PLAN.md](../../PLAN.md) | Hub: dashboard, roadmap and critical path, ADR registry | orchestrator |
+| [process.md](process.md) | Status vocabulary, task row format, orchestrator loop, Definition of Done | orchestrator |
+| [assumptions.md](assumptions.md) | Assumptions in force | orchestrator |
+| [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-5.md](tasks-phase-5.md) | Task board per phase: rows and gate checklist | orchestrator |
+| [backlog.md](backlog.md) | Unscheduled ideas | orchestrator |
+| [decisions.md](decisions.md) | Decisions and spec issues found during planning | orchestrator |
+| [risks.md](risks.md) | Risk register, blockers, decisions requested from the user | orchestrator |
+| [log-phase-0.md](log-phase-0.md) | Progress log of Phase 0, append-only | orchestrator |
+| [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only; later phases get `log-phase-N.md` | orchestrator |
+
+## Rules
+
+- `PLAN.md` and `docs/plans/**` are one single-writer hotspot. Only the orchestrator writes them. Subagents report; they never edit these files.
+- Size policy: each plan file must stay at or below 32 KB. When a file nears the limit, split it (for example, a new `log-phase-N.md` per phase). `python3 scripts/plan_status.py --check` enforces the limit.
+
+## Section mapping (former PLAN.md numbering)
+
+| Former section | Now |
+| :--- | :--- |
+| §0 How to use this file | [process.md](process.md); a short pointer stays in PLAN.md |
+| §1 Dashboard | PLAN.md (the DASHBOARD block is rewritten by `--update`) |
+| §2 Roadmap & Critical Path | PLAN.md |
+| §3 Assumptions in force | [assumptions.md](assumptions.md) |
+| §4 Task Board | `tasks-phase-N.md` (one per phase) and [backlog.md](backlog.md) |
+| §5 Decisions & spec issues | [decisions.md](decisions.md); the ADR registry stays in PLAN.md |
+| §6 Risks, blockers & decisions | [risks.md](risks.md) |
+| §7 Progress log | `log-phase-N.md` (Phase 0: [log-phase-0.md](log-phase-0.md)) |

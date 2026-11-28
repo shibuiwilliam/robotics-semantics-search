@@ -1,0 +1,70 @@
+# Scripted pick-style controller configuration for the Franka Panda (task P1-07a).
+# Consumed by robosearch.sim.controllers (ControllerConfig). Names (joints, actuators, sites)
+# come from configs/sim/robots/franka_panda.yaml; this file holds gains, geometry and the
+# documented ground-truth outcome thresholds. Units: SI; frames: world unless noted.
+robot_model: franka_panda
+description: Differential-IK pick-and-place / lift-and-hold on the Panda position servos
+# World <- tool-site rotation (row-major) that points the hand straight down; the fingers then
+# close along world x (hand y axis).
+tool_down_rotation: [0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+
+ik:
+  damping: 0.05
+  pos_gain_per_sec: 6.0
+  rot_gain_per_sec: 6.0
+  nullspace_gain_per_sec: 1.0
+  max_joint_speed_radps: 1.5
+  max_lead_rad: 0.2
+  joint_limit_margin_rad: 0.05
+  servo_lead_gain: 1.0
+
+motion:
+  hover_height_m: 0.14
+  grasp_z_offset_m: 0.016
+  lift_height_m: 0.12
+  place_drop_clearance_m: 0.002
+  retreat_height_m: 0.14
+  min_move_sec: 0.4
+  pos_tol_m: 0.004
+  fine_tol_m: 0.001
+  rot_tol_rad: 0.03
+  settle_joint_speed_radps: 0.1
+  timeout_factor: 2.0
+  settle_timeout_sec: 1.0
+  grasp_dwell_sec: 0.6
+  release_dwell_sec: 0.5
+  grasp_jitter_fraction: 0.4
+  place_jitter_fraction: 0.5
+  transit_z_jitter_fraction: 0.5
+  place_offset_min_m: 0.12
+  place_offset_max_m: 0.2
+  place_direction_x: -0.7
+  place_direction_y: 0.7
+  place_direction_spread_rad: 0.3
+  pick_place_disturbance: false
+  hold_min_sec: 1.5
+  tail_margin_sec: 0.3
+
+noise:
+  tau_sec: 0.1
+  joint_scale: 0.1
+  gripper_scale: 3.0
+
+outcome:
+  monitor_period_sec: 0.01
+  contact_force_min_n: 0.05
+  grasp_confirm_sec: 0.1
+  contact_loss_sec: 0.1
+  lifted_height_m: 0.03
+  slip_displacement_m: 0.015
+  drop_min_height_m: 0.02
+  drop_fall_speed_mps: 0.3
+  place_tol_m: 0.05
+  rest_height_tol_m: 0.01
+  rest_speed_mps: 0.05
+  hold_min_height_m: 0.05
+  collision_force_n: 5.0
+  collision_duration_sec: 0.05
+  collision_peak_force_n: 40.0
+  top_contact_normal_z: 0.7
+  divergence_penetration_m: 0.1

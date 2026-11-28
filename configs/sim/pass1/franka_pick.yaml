@@ -1,0 +1,10 @@
+# Franka pick-and-place corpus (CLAUDE.md 9.3 example: `robosearch pass1 --config ... --episodes 50
+# --seed 42`; the CLI overrides n_episodes / run_seed). Workers come from ROBOSEARCH_WORKERS.
+description: "Franka Panda pick-and-place / lift-and-hold, default domain randomization"
+dr_spec: configs/sim/dr/default.yaml
+robot_models: [franka_panda]
+task_types: [pick_and_place, lift_and_hold_with_disturbance]
+n_episodes: 50
+run_seed: 42
+shard_size: 4
+catalog_batch_size: 16

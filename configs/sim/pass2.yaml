@@ -1,0 +1,70 @@
+# Pass 2 (selective rendering) configuration, CLAUDE.md 4.2. Two sibling sections:
+#   selection: loaded by sim.pass2_select (stratified quotas + farthest-point sampling)
+#   render:    loaded by sim.pass2_render (replay + render process model, ADR-0007)
+selection:
+  # Render budget: a fraction of ALL episodes in the catalog (divergence ones included in the
+  # denominator) or an absolute count; set exactly one (the other must be null).
+  render_fraction: 0.10
+  render_count: null
+  # Episodes that are already rendered count towards the budget, so re-running is a no-op
+  # (idempotent resume); remaining picks are seeded with them as farthest-point-sampling centers.
+
+  # At least this fraction of the budget must be "clean" (physics_stability_score >=
+  # stability_threshold) so training_data_mining has candidates (CLAUDE.md 4.2 Pass 2 step 1).
+  min_clean_fraction: 0.30
+  stability_threshold: 0.90
+
+  # Relative quota per stratum: "success" or the failure mode of unsuccessful episodes
+  # (slip | drop | collision | timeout; "none" = unsuccessful without a failure mode).
+  # divergence episodes are never rendered. Unlisted strata weigh 1.0. A stratum that cannot fill
+  # its quota hands the remainder to the others (largest remainder, ties by stratum name).
+  stratum_weights:
+    success: 1.0
+    slip: 1.0
+    drop: 1.0
+    collision: 1.0
+    timeout: 1.0
+    none: 1.0
+
+  # Farthest-point-sampling metric (see sim/pass2_select.py): continuous parameters are min-max
+  # scaled to [0, 1] (mass on a log scale) over the observed catalog unless pinned here as
+  # [low, high] in raw units; every categorical field adds `categorical_weight` on mismatch.
+  param_ranges: {}
+  categorical_weight: 0.5
+
+  # Seeds the generator used only to break exact distance ties.
+  seed: 0
+
+render:
+  # Frame times are k / fps for k = 0..floor(duration * fps); each frame is the nearest stored
+  # physics step and persists that step's exact `time` (CLAUDE.md 1.3 sync SLA, invariant 2).
+  fps: 30.0
+  # Render size (embedders resize to model input). Larger than the MJCF offscreen buffer
+  # (default 640x480) is handled by raising the model's offscreen size per episode.
+  width: 320
+  height: 240
+  cameras: [wrist_cam, third_person_cam]
+
+  # Process model (ADR-0007): one spawned multiprocessing.Process per bounded shard.
+  # workers: null -> min(max_workers, Settings.workers) (ROBOSEARCH_WORKERS overrides the latter;
+  # Settings.workers defaults to physical cores - 2). Throughput saturates at ~8 workers.
+  workers: null
+  max_workers: 8
+  # A worker handles at most this many episodes, then exits; this bounds the per-episode
+  # Renderer create/close leak (~0.5 MB each). Fewer episodes than workers * shard_episodes are
+  # spread over min(workers, episodes) shards instead.
+  shard_episodes: 40
+  # The parent kills a shard that exceeds base + episodes * per_episode seconds, or that sends no
+  # message for stall_timeout_sec, and re-queues its not-yet-started episodes (max_rounds times).
+  shard_deadline_base_sec: 120.0
+  episode_deadline_sec: 120.0
+  stall_timeout_sec: 300.0
+  max_rounds: 3
+
+  # Depth/segmentation frames are appended to Zarr in batches of this many frames.
+  write_batch_frames: 8
+  # Catalog `rendered=True` upserts are batched (the parquet file is rewritten per upsert).
+  catalog_batch_episodes: 8
+  # Menagerie checkout used to resolve the stored model.xml ({{MENAGERIE_ROOT}}); null = the
+  # repository submodule.
+  menagerie_root: null

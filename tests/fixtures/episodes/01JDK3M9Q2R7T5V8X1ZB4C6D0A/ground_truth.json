@@ -1,0 +1,136 @@
+{
+  "description": "Planted behaviour of telemetry.zarr (fixture). Times are seconds since episode start; indices refer to the 500 Hz arrays unless suffixed _50hz.",
+  "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+  "timestep_sec": 0.002,
+  "duration_sec": 4.0,
+  "contact": {
+    "start_sec": 1.0,
+    "end_sec": 3.0
+  },
+  "force_spike_z": {
+    "t_sec": 1.5,
+    "channel_index": 9,
+    "channel": "total_normal_force_n",
+    "step_index": 750,
+    "peak_n": 46.0583,
+    "min_expected_peak_n": 40.0
+  },
+  "tangential_slip": {
+    "start_sec": 1.6,
+    "end_sec": 1.9,
+    "channel_index": 11,
+    "channel": "max_slip_vel_mps",
+    "threshold_mps": 0.02,
+    "nominal_speed_mps": 0.08
+  },
+  "motif": {
+    "shape": "damped_sinusoid",
+    "formula": "amplitude * exp(-(t - start) / tau) * sin(2 pi freq (t - start)), added to a ~20 W baseline",
+    "channel_index": 14,
+    "channel": "mechanical_power_w",
+    "start_sec": 2.2,
+    "end_sec": 3.0,
+    "freq_hz": 6.0,
+    "tau_sec": 0.25,
+    "amplitude_w": 15.0,
+    "start_index_50hz": 110,
+    "length_50hz": 40,
+    "waveform_50hz_channel_values": [
+      22.90495,
+      29.79957,
+      29.80548,
+      23.90979,
+      16.02522,
+      10.32048,
+      9.44876,
+      13.05814,
+      18.68635,
+      23.17533,
+      24.38817,
+      22.22218,
+      18.24318,
+      14.73064,
+      13.39718,
+      14.59431,
+      17.35107,
+      20.03788,
+      21.27282,
+      20.71004,
+      18.87321,
+      16.88397,
+      15.78599,
+      16.04644,
+      17.29754,
+      18.76113,
+      19.75083,
+      19.79204,
+      19.03411,
+      18.01072,
+      17.25718,
+      17.18185,
+      17.71762,
+      18.54473,
+      19.19923,
+      19.42972,
+      19.20642,
+      18.70807,
+      18.28607,
+      18.18237
+    ]
+  },
+  "events": [
+    {
+      "t_sec": 1.0,
+      "token": "CONTACT_START",
+      "magnitude": 4.0
+    },
+    {
+      "t_sec": 1.5,
+      "token": "FORCE_SPIKE_Z",
+      "magnitude": 46.0583
+    },
+    {
+      "t_sec": 1.6,
+      "token": "TANGENTIAL_SLIP",
+      "magnitude": 0.0953
+    },
+    {
+      "t_sec": 3.0,
+      "token": "CONTACT_END",
+      "magnitude": 0.0
+    }
+  ],
+  "event_sequence_tokens": "CONTACT_START FORCE_SPIKE_Z TANGENTIAL_SLIP CONTACT_END",
+  "phases": [
+    {
+      "phase_label": "APPROACH",
+      "start_sec": 0.0,
+      "end_sec": 1.0
+    },
+    {
+      "phase_label": "CONTACT",
+      "start_sec": 1.0,
+      "end_sec": 1.6
+    },
+    {
+      "phase_label": "GRASP_LIFT",
+      "start_sec": 1.6,
+      "end_sec": 1.9
+    },
+    {
+      "phase_label": "RECOVERY",
+      "start_sec": 1.9,
+      "end_sec": 2.2
+    },
+    {
+      "phase_label": "MANIPULATE",
+      "start_sec": 2.2,
+      "end_sec": 3.0
+    },
+    {
+      "phase_label": "RELEASE",
+      "start_sec": 3.0,
+      "end_sec": 4.0
+    }
+  ]
+}

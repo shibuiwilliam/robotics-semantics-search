@@ -1,0 +1,77 @@
+<mujoco model="ur5e_2f85_pick">
+  <!--
+    Base scene for the UR5e + Robotiq 2F-85 embodiment. Robot, gripper and the wrist camera /
+    tool-centre-point sites come from ../robots/ur5e_2f85.xml (derived from Menagerie, see
+    configs/sim/LICENSE_NOTES.md and configs/sim/robots/ur5e_2f85.yaml). World frame: +x is
+    the robot's forward direction, z up, floor at z = 0, table top at z = 0.4 m (the robot base
+    plane). Friction, mass, geometry and poses below are PLACEHOLDERS that the MJCF builder
+    (P1-05) overrides; cameras and <sensor> blocks are injected by the builder as well.
+  -->
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <!-- sub-model attached by the robot file; declared here, see the robot file header -->
+  <asset>
+    <model name="robotiq_2f85" file="../../../third_party/mujoco_menagerie/robotiq_2f85/2f85.xml"/>
+  </asset>
+
+  <include file="../robots/ur5e_2f85.xml"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="120" elevation="-20"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4"
+             rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5"
+              reflectance="0.2"/>
+    <material name="table_wood" rgba="0.62 0.47 0.3 1"/>
+    <material name="object_cylinder_mat" rgba="0.8 0.25 0.2 1"/>
+    <material name="object_box_mat" rgba="0.2 0.45 0.8 1"/>
+  </asset>
+
+  <worldbody>
+    <light name="key_light" pos="0 0 2" dir="0 0 -1"/>
+    <light name="sun_light" pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
+
+    <!-- third-person camera mount: fixed in the world, 1.1 m in front of the robot looking back
+         at the workspace. Site frame = camera frame (view along -z, +y up). -->
+    <site name="third_person_cam_mount" pos="1.1 0 0.9" xyaxes="0 1 0 -0.6 0 0.8" size="0.01"
+          rgba="0.1 0.8 0.1 0.6" group="4"/>
+
+    <body name="table" pos="0.45 0 0.2">
+      <geom name="table_top" type="box" size="0.55 0.5 0.2" material="table_wood"
+            friction="1 0.005 0.0001"/>
+    </body>
+
+    <body name="object_cylinder" pos="0.5 0.12 0.4405">
+      <joint name="object_cylinder_joint" type="free"/>
+      <geom name="object_cylinder_geom" type="cylinder" size="0.03 0.04" mass="0.15"
+            friction="1 0.005 0.0001" material="object_cylinder_mat"/>
+    </body>
+    <body name="object_box" pos="0.55 -0.12 0.4305">
+      <joint name="object_box_joint" type="free"/>
+      <geom name="object_box_geom" type="box" size="0.03 0.03 0.03" mass="0.1"
+            friction="1 0.005 0.0001" material="object_box_mat"/>
+    </body>
+  </worldbody>
+
+  <contact>
+    <!-- the robot base is bolted to the table top -->
+    <exclude body1="base" body2="table"/>
+  </contact>
+
+  <keyframe>
+    <!-- qpos = arm (shoulder_pan, shoulder_lift, elbow, wrist_1..3), the 8 gripper joints of the
+         2F-85 (all 0 = open), cylinder (xyz wxyz), box (xyz wxyz).
+         ctrl = 6 arm position targets, fingers_actuator (0 = open, 255 = closed) -->
+    <key name="home"
+         qpos="-1.5708 -1.5708 1.5708 -1.5708 -1.5708 0 0 0 0 0 0 0 0 0 0.5 0.12 0.4405 1 0 0 0 0.55 -0.12 0.4305 1 0 0 0"
+         ctrl="-1.5708 -1.5708 1.5708 -1.5708 -1.5708 0 0"/>
+  </keyframe>
+</mujoco>

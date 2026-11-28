@@ -1,0 +1,103 @@
+# Default domain-randomization spec for Pass 1 (CLAUDE.md 4.2; loaded by sim.sampler).
+# Bounds sit inside the ranges enforced by schemas.episode.DomainRandParams / EpisodeRecord:
+#   object_mass_kg > 0, surface_friction >= 0, 0 <= gravity_mps2 <= 100, disturbance_force_n >= 0.
+# Parameter order = QMC dimension order (constants take no dimension); do not reorder casually,
+# it changes which Sobol coordinate drives which parameter for a given seed.
+# Sobol is prefix-stable (see sim/sampler.py): growing a corpus keeps earlier episodes.
+description: "Default Pass 1 domain randomization (two arms, pick-and-place)"
+params:
+  # --- scenario identity (equal-probability bins)
+  robot_model:
+    kind: categorical
+    choices: [franka_panda, ur5e_2f85]
+  task_type:
+    kind: constant
+    value: pick_and_place
+  ctrl_mode:
+    kind: categorical
+    choices: [position]   # Phase 1 scope: position servos only; impedance/torque controllers are backlog B-10
+  lighting_preset:
+    kind: categorical
+    choices: [default, dim, bright, warm, cool]
+
+  # --- physical parameters (SI)
+  object_mass_kg:
+    kind: continuous
+    low: 0.05
+    high: 1.5
+    scale: log
+  surface_friction:
+    kind: continuous
+    low: 0.2
+    high: 1.5
+  gravity_mps2:
+    kind: continuous
+    low: 9.0
+    high: 10.6
+  disturbance_force_n:
+    kind: continuous
+    low: 0.0
+    high: 15.0
+
+  # --- dimensionless scale factors applied to the nominal model / controller by the builder
+  joint_damping_scale:
+    kind: continuous
+    low: 0.5
+    high: 2.0
+    scale: log
+  controller_kp_scale:
+    kind: continuous
+    low: 0.6
+    high: 1.6
+    scale: log
+  controller_kd_scale:
+    kind: continuous
+    low: 0.6
+    high: 1.6
+    scale: log
+
+  # --- scripted-controller noise (consumed by sim.controllers)
+  waypoint_jitter_m:
+    kind: continuous
+    low: 0.0
+    high: 0.03
+  ctrl_noise_std:
+    kind: continuous
+    low: 0.0
+    high: 0.02
+
+  # --- scripted-controller parameters (consumed by sim.controllers, task P1-07a; see
+  #     sim/controllers/base.py ControllerParams). Appended last so earlier Sobol coordinates keep
+  #     their meaning. Ranges are tuned (scripts/sim_rates.py) so that physically sensible
+  #     randomization yields 30-80% success with slip / drop / collision / timeout failures.
+  duration_sec:
+    kind: continuous
+    low: 8.0
+    high: 12.0
+  target_object:
+    kind: categorical
+    choices: [cylinder, box]
+  grasp_strength:
+    kind: continuous
+    low: 0.85
+    high: 1.0
+  lift_speed_mps:
+    kind: continuous
+    low: 0.12
+    high: 0.3
+  approach_speed_mps:
+    kind: continuous
+    low: 0.22
+    high: 0.4
+  ik_gain_per_sec:
+    kind: continuous
+    low: 4.0
+    high: 8.0
+  disturbance_time_frac:
+    kind: continuous
+    low: 0.15
+    high: 0.85
+  disturbance_duration_sec:
+    kind: continuous
+    low: 0.05
+    high: 0.2

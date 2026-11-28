@@ -1,0 +1,5 @@
+{
+  "ja_numeric_filter_drop": "摩擦が0.3以下で重い箱を落としたシーン",
+  "event_order_spike_then_slip": "force spike followed by tangential slip within 2 events",
+  "waveform_motif": null
+}

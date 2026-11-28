@@ -1,0 +1,129 @@
+[
+  {
+    "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+    "run_id": "fixture-run-0001",
+    "mjcf_sha256": "c96825736f7849c637ed28aae677e91989a0d339df242552979cfdd0f984e3f3",
+    "asset_manifest_sha256": "0144ace24689a3446a72cd75615516d2f8771e8f54e89de04e9d23c63a890700",
+    "menagerie_commit": "779918b2ddbc7a13109d502f1ffa1181ca69f812",
+    "mjcf_uri": "file:///fixture-lake/mjcf/franka_panda_pick.xml",
+    "mujoco_version": "3.2.7",
+    "platform": "darwin-arm64",
+    "random_seed": 1001,
+    "controller_id": "diffik_pick_place_v1",
+    "controller_params": {
+      "kp": 120.5,
+      "waypoints": 4,
+      "noise": true,
+      "name": "nominal"
+    },
+    "policy_checkpoint_uri": null,
+    "robot_model": "franka_emika_panda",
+    "task_type": "pick_and_place",
+    "object_mass_kg": 0.8,
+    "surface_friction": 0.45,
+    "gravity_mps2": 9.81,
+    "ctrl_mode": "impedance",
+    "lighting_preset": "default",
+    "disturbance_force_n": 1.5,
+    "duration_sec": 4.0,
+    "task_success": false,
+    "failure_mode": "slip",
+    "total_energy_j": 61.3,
+    "physics_stability_score": 0.95,
+    "rendered": true
+  },
+  {
+    "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B",
+    "run_id": "fixture-run-0002",
+    "mjcf_sha256": "33910333884b5cc584f55a8cab4df668f84ac90493b89adb5a6e0c11ba08e98a",
+    "asset_manifest_sha256": "7f1c4a76797b308ebc04b7cec7e64bd438728ebafe2dfb02f95c485ad403f5d2",
+    "menagerie_commit": "1cb34139f9c9856477c1ef61c824ebec4d9aebb3",
+    "mjcf_uri": "file:///fixture-lake/mjcf/ur5e_pick.xml",
+    "mujoco_version": "3.2.7",
+    "platform": "darwin-arm64",
+    "random_seed": 1002,
+    "controller_id": "diffik_pick_place_v1",
+    "controller_params": {
+      "kp": 80.0,
+      "waypoints": [
+        [
+          0.45,
+          0.1,
+          0.3
+        ],
+        [
+          0.45,
+          0.1,
+          0.12
+        ],
+        [
+          0.2,
+          -0.3,
+          0.25
+        ]
+      ],
+      "noise": false,
+      "name": "heavy_payload",
+      "gains": {
+        "kp": [
+          80.0,
+          80.0,
+          60.0
+        ],
+        "kd": [
+          8.0,
+          8.0,
+          6.0
+        ]
+      }
+    },
+    "policy_checkpoint_uri": null,
+    "robot_model": "universal_robots_ur5e",
+    "task_type": "pick_and_place",
+    "object_mass_kg": 2.4,
+    "surface_friction": 0.25,
+    "gravity_mps2": 9.81,
+    "ctrl_mode": "torque",
+    "lighting_preset": "dim",
+    "disturbance_force_n": 3.0,
+    "duration_sec": 6.0,
+    "task_success": false,
+    "failure_mode": "drop",
+    "total_energy_j": 188.4,
+    "physics_stability_score": 0.81,
+    "rendered": false
+  },
+  {
+    "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C",
+    "run_id": "fixture-run-0003",
+    "mjcf_sha256": "33910333884b5cc584f55a8cab4df668f84ac90493b89adb5a6e0c11ba08e98a",
+    "asset_manifest_sha256": "7f1c4a76797b308ebc04b7cec7e64bd438728ebafe2dfb02f95c485ad403f5d2",
+    "menagerie_commit": "1cb34139f9c9856477c1ef61c824ebec4d9aebb3",
+    "mjcf_uri": "file:///fixture-lake/mjcf/ur5e_pick.xml",
+    "mujoco_version": "3.2.7",
+    "platform": "darwin-arm64",
+    "random_seed": 1003,
+    "controller_id": "diffik_pick_place_v1",
+    "controller_params": {
+      "kp": 200.0,
+      "waypoints": 4,
+      "noise": false,
+      "name": "nominal"
+    },
+    "policy_checkpoint_uri": null,
+    "robot_model": "universal_robots_ur5e",
+    "task_type": "pick_and_place",
+    "object_mass_kg": 0.3,
+    "surface_friction": 0.9,
+    "gravity_mps2": 9.81,
+    "ctrl_mode": "position",
+    "lighting_preset": "bright",
+    "disturbance_force_n": 0.0,
+    "duration_sec": 6.0,
+    "task_success": true,
+    "failure_mode": "none",
+    "total_energy_j": 97.2,
+    "physics_stability_score": 0.99,
+    "rendered": true
+  }
+]

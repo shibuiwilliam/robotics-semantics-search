@@ -1,0 +1,25 @@
+# 5. Decisions & spec issues found during planning
+
+| # | Finding | Resolution |
+| :--- | :--- | :--- |
+| D-001 | L4 `search/orchestrator.py` had to call L5 `ltr/features.py`, an upward import | **Fixed in CLAUDE.md (2026-11-27):** L4 defines the `Reranker` Protocol, L5 implements it, L6 injects. ADR-0001 at `P0-04`. |
+| D-002 | `StorageURI` needed by schemas and storage | Type in `schemas/`; fsspec resolution in `storage/uri.py` (`P0-02`, `P0-08`). |
+| D-003 | Generation could produce almost-only successes or failures, starving failure-mode retrieval | Success-rate and failure-balance acceptance added to `P1-07a` and G1. |
+| D-004 | Unrendered segments have no video vectors; "no silent NaN" conflicts with missing data | **Fixed in CLAUDE.md:** finite defaults plus presence flags in `FEATURE_SPEC` (`P0-02`, `P3-02`). |
+| D-005 | IPW propensity source unspecified | `P4-01` / ADR-0008. |
+| D-006 | "Diversity gain" and "corrupted rollout" metrics undefined | `P3-12` / ADR-0009. |
+| D-007 | Query-by-example inputs mentioned in the spec but unplanned | `P3-11`. |
+| D-008 | Silver labels risk circular evaluation | Leakage report in `P3-04`; Tier 2 independent set required by G3. |
+| D-009 | Worktree isolation needs a committed base; nothing is committed yet (commits only on user request) | Concurrent writers share the main tree with disjoint owned paths and scoped checks (CLAUDE.md §10.5 "Uncommitted-base exception"); `uv run --no-sync`; only P0-01 and the orchestrator run `uv sync`/`uv lock`. |
+| D-010 | CP-0 review B: `recall(channel, plan, k)` cannot carry resolved vectors or SAX tokens; query-vector keys collide (text vs example video) | `RecallRequest` (resolved, one leg per call) and `QueryVectorKey` enum in L1; recall raises on unresolved input (P0-15, P0-17, ADR-0010). |
+| D-011 | CP-0 review B: 5 features not computable from the payload; payload/log types lived in L2 | `ScoredId.components`, `TsMatch.channel_distances/xcorr_peak`; `ScoredId`, `TsMatch`, `CandidatePayload`, `FeedReport` and replayable log records move to L1 (P0-15). |
+| D-012 | CP-0 review B: providers lack lifecycle and usage accounting; tier/provider mismatch could bypass the API guard | `Provider.close()`, `Usage`/`UsageSink`/`BudgetExceededError`, `timeout_sec`, embed `role`; config validates provider against tier; optional `router_llm_fallback` (P0-16, P0-17). |
+| D-013 | CP-0 review A/B: spec lists 4 SAX channels but 3 `sax_tokens_*` fields | 4th field `sax_tokens_slip` added (CLAUDE.md 4.1 updated); `segment_entropy` averages over 4 channels. |
+| D-014 | CP-0 review: `settings.py` needs L1 errors; import-linter layer set | L1 = `schemas` (imports nothing internal) with `settings` directly above it (may import only `schemas`); import-linter contracts C1-C6 proposed by review B go into P0-10. |
+| D-015 | CP-0 round 2: `ScoredId.components` still had no carrier (blocker, found independently by both reviewers); other replay holes | `channel_components` on `CandidatePayload`/`CandidateInputs` keyed by leg id with a frozen component vocabulary (task, events, caption, entities, sax_<field>); replay validators; `PARAM_TARGET_FEATURES`; query-side presence flags `has_query_text`, `has_param_targets`, `has_example_video` (P0-20). |
+| D-016 | `cli` may need to import `api` (`robosearch serve`) | layer order: `(cli)` above `api`, then ltr, search, pipeline, sim, `storage | providers | index`, settings, schemas; contracts C1-C6 from review B go into P0-10 (applied with `allow_indirect_imports` on C5/C6). |
+| D-017 | Review loop policy | Round 3 is limited to closing blockers and majors; remaining minors/nits are recorded as backlog items, not re-reviewed. |
+| D-018 | RV-0 (3 reviewers, 240 hand mutants, stress runs): 0 blockers; majors: API guard trusts reported cost / unwritable ledger / per-process reservations; heavy lock per data dir and orphaned child; run_manifest stale-worker events and crash-loop shards | Fixes P0-24..P0-29. Decisions: the heavy lock is machine-wide (default `~/.cache/robosearch/heavy.lock`, `ROBOSEARCH_HEAVY_LOCK` override); the API ledger stays under `data_dir` (use one data dir for API runs; worktree agents never use the API tier); fsync is not F_FULLFSYNC on macOS (documented limitation, no repair tool in Phase 0). |
+| D-019 | PLAN.md had grown to 72 KB (the progress log alone 20 KB) | Split on 2026-11-28: `PLAN.md` is a hub (dashboard, roadmap, ADR registry, plan-file map); everything else lives in `docs/plans/` (process, assumptions, one `tasks-phase-N.md` per phase, backlog, decisions, risks, one `log-phase-N.md` per phase). `scripts/plan_status.py` reads `PLAN.md` plus `docs/plans/tasks-*.md`, `--log` appends to the newest `log-phase-N.md`, and `--check` fails when a plan file exceeds 32 KB. `PLAN.md` and `docs/plans/**` together are the single-writer hotspot (CLAUDE.md §10.3). Refactor executed by a Haiku agent from an exact spec; parity verified by the orchestrator (111 task rows identical, 0 content lines lost). |
+
+The ADR registry is in [PLAN.md](../../PLAN.md#adr-registry).

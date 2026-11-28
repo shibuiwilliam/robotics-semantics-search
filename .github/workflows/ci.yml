@@ -1,0 +1,119 @@
+# RoboSearch CI -- OPTIONAL and currently INACTIVE.
+#
+# * Optional: CLAUDE.md makes local operation the default; nothing here is required for the product.
+# * Inactive: the only trigger is `workflow_dispatch` (manual run from the Actions tab). The repo
+#   has not been pushed yet, so this file has never been executed by GitHub Actions.
+# * Unverified on Linux: the project is developed on macOS arm64. The `quality` job mirrors the
+#   local gates (CLAUDE.md 9.3) but has not been run on ubuntu; the `sim-smoke` job additionally
+#   relies on Linux software GL (osmesa) rendering, which is UNVERIFIED.
+#
+# To turn it on after the first push, replace the `on:` block with, for example:
+#     on:
+#       push: {branches: [main]}
+#       pull_request:
+#       workflow_dispatch:
+#   and update tests/unit/test_ci_workflow.py (it pins `workflow_dispatch` as the only trigger on
+#   purpose, so enabling automatic runs is a conscious edit).
+#
+# Rules kept here (CLAUDE.md 2.2, 2.3, 6, 8): no secrets, no API keys, never ROBOSEARCH_ALLOW_API,
+# tests are hermetic (HF_HUB_OFFLINE=1), no Docker, core+dev dependencies only (no extras, never
+# --all-extras), and the GL backend is chosen by robosearch.sim.configure_mujoco_gl() (osmesa on a
+# GPU-less Linux runner), so it is deliberately not set in this file.
+name: ci
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HF_HUB_OFFLINE: "1"
+  UV_FROZEN: "1"
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Unit tests read the pinned Menagerie checkout (commit + MJCF files), so the submodule is
+      # needed here too. It is ~2 GB: the shallow fetch (fetch-depth 1; checkout fetches
+      # submodules with --depth=1) keeps this bounded. TODO: sparse-checkout only the robots used.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      # TODO: pin actions to full commit SHAs once the repo is pushed and the SHAs can be verified.
+      - uses: astral-sh/setup-uv@v6
+      - name: Cache uv downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-
+      - name: System packages (ffmpeg, OpenMP for LightGBM, software GL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libgomp1 libosmesa6 libglu1-mesa
+      - name: Install dependencies (core + dev, no extras)
+        run: uv sync --frozen
+      - name: ruff check
+        run: uv run ruff check src tests scripts
+      - name: ruff format
+        run: uv run ruff format --check src tests scripts
+      - name: pyright
+        run: uv run pyright
+      - name: import-linter
+        run: uv run lint-imports
+      - name: unit tests
+        run: uv run pytest tests/unit
+
+  sim-smoke:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Linux osmesa rendering is UNVERIFIED (development happens on macOS glfw), so a failure here
+    # must not block anything until the job has been observed to pass.
+    continue-on-error: true
+    steps:
+      # Shallow submodule checkout pulls mujoco_menagerie (~2 GB at full depth).
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v6
+      - name: Cache uv downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-
+      - name: System packages (ffmpeg, OpenMP for LightGBM, software GL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libgomp1 libosmesa6 libglu1-mesa
+      - name: Install dependencies (core + dev, no extras)
+        run: uv sync --frozen
+      - name: Scratch data directory
+        run: echo "ROBOSEARCH_DATA_DIR=$RUNNER_TEMP/robosearch-data" >> "$GITHUB_ENV"
+      - name: Build bench-tiny (20 episodes; single job, so no heavy lock is needed)
+        run: uv run robosearch corpus build bench-tiny
+        env:
+          ROBOSEARCH_WORKERS: "2"
+      # Subset: scene tests, Pass 2 render tests and the GL-backend test cover model loading and
+      # software rendering. The remaining tests/sim_smoke/test_g1_*.py files form the G1 gate; they
+      # share a session-scoped corpus that builds 200 episodes, too slow for a hosted runner.
+      - name: Smoke tests (scenes, pass 2 render, GL backend selection)
+        run: >-
+          uv run pytest
+          tests/sim_smoke/test_scenes.py
+          tests/sim_smoke/test_pass2_render_impl.py
+          tests/sim_smoke/test_g1_gl_backend.py
+        env:
+          ROBOSEARCH_WORKERS: "2"

@@ -1,0 +1,12 @@
+# Tiny Pass 1 corpus for smoke runs and quick local checks (task P1-08).
+# `robosearch pass1 --config configs/sim/pass1/smoke.yaml` (CLI wiring: P1-13) or, from Python,
+# `run_pass1(load_pass1_config(Path("configs/sim/pass1/smoke.yaml")), run_id=...)`.
+# Both robots and both tasks of the default DR spec; 8-12 s episodes (~0.5 s each per core).
+description: "Pass 1 smoke corpus: 4 episodes, both robots, both tasks"
+dr_spec: configs/sim/dr/default.yaml
+robot_models: [franka_panda, ur5e_2f85]
+task_types: [pick_and_place, lift_and_hold_with_disturbance]
+n_episodes: 4
+run_seed: 1
+shard_size: 2
+catalog_batch_size: 4

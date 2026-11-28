@@ -1,0 +1,79 @@
+# Machine-readable descriptor of the Franka Panda embodiment (task P1-00).
+# Consumed by sim/mjcf_builder (P1-05), controllers (P1-07a/b) and Pass 1 (P1-08).
+# Paths are repo-root relative. Names are the names in the COMPILED scene.
+robot_model: franka_panda          # value of Episode.robot_model
+description: Franka Emika Panda 7-DoF arm with the stock 2-finger hand (Menagerie)
+scene_file: configs/sim/scenes/franka_panda_pick.xml
+robot_file: configs/sim/robots/franka_panda.xml
+timestep_sec: 0.002
+
+menagerie_root: third_party/mujoco_menagerie
+menagerie_commit: 79a68d43c43bf2a2b281495be4c0fe7759506db2
+# Why the Panda and not FR3: no FR3 variant in the pinned checkout ships a hand/gripper.
+source_models:
+  - dir: franka_emika_panda
+    files: [panda_nohand.xml, hand.xml]
+    license: Apache-2.0
+    derived_file: configs/sim/robots/franka_panda.xml   # derived from panda_nohand.xml
+# Directories whose files feed the asset-manifest hash (P1-05). Meshes only; the XML
+# itself is covered by mjcf_sha256.
+asset_dirs:
+  - third_party/mujoco_menagerie/franka_emika_panda/assets
+
+# ---- kinematics / actuation -------------------------------------------------
+arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+arm_actuators: [actuator1, actuator2, actuator3, actuator4, actuator5, actuator6, actuator7]
+arm_ctrl_mode: position             # Menagerie "general" actuators with an affine bias = PD position servos
+gripper_joints: [hand_finger_joint1, hand_finger_joint2]
+# One actuator drives both fingers through the tendon `hand_split` (joints are also equality-coupled).
+gripper_actuators: [hand_actuator8]
+gripper_open_ctrl: 255.0            # ctrlrange [0, 255] maps to finger opening 0 .. 0.04 m per finger
+gripper_closed_ctrl: 0.0
+# Multiplier on the gripper actuator force (gainprm[0], biasprm[1:3], forcerange). The stock
+# Menagerie hand closes with ~3 N of tendon force; the real Franka hand holds far more. x5 (~15 N)
+# is what lets the DR mass range 0.05-1.5 kg produce a 30-80% success rate (P1-07a measurement).
+gripper_force_scale: 5.0
+gripper_note: >-
+  Stock hand: ctrl 255 = fully open (0.04 m per finger), ctrl 0 = closed. The gripper actuator
+  forcerange is +-100 N (tendon force), the fingers are tendon-coupled so grasp force is the
+  actuator force, not per-finger.
+torque_limits:
+  # Canonical channels 12-13 (torque load ratio = |tau_i| / tau_i_max) use the compiled
+  # model's model.actuator_forcerange (gear = 1, so actuator force == joint torque) for the arm.
+  source: actuator_forcerange
+  arm_nm: [87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0]
+  gripper_n: [100.0]                # tendon force, excluded from the arm torque ratio
+
+# ---- stable attachment points (P1-05 injects <camera>/<sensor> on these) -----
+base_body: link0
+robot_mount_body: robot_mount       # static body at table-top height; robot base plane z = table_top_z_m
+ee_body: attachment                 # hand frame rotated 180 deg about z (hand = child of this body)
+ee_site: ee_site                    # tool centre point between the fingertips
+hand_body: hand_hand
+wrist_cam_mount: wrist_cam_mount    # site on `attachment`; site frame == camera frame (-z view axis, +y up)
+wrist_cam_mount_body: attachment
+third_person_cam_mount: third_person_cam_mount   # world-fixed site; same camera-frame convention
+flange_site: attachment_site        # stock Menagerie flange site
+
+# ---- environment --------------------------------------------------------------
+lights: [key_light, sun_light]
+floor_geom: floor
+table_geom: table_top
+table_top_z_m: 0.4
+objects:                            # placeholders (geometry, mass, friction) overridden by the builder
+  cylinder:
+    body: object_cylinder
+    joint: object_cylinder_joint
+    geom: object_cylinder_geom
+    shape: cylinder
+    home_pos_m: [0.5, 0.12, 0.4405]
+  box:
+    body: object_box
+    joint: object_box_joint
+    geom: object_box_geom
+    shape: box
+    home_pos_m: [0.55, -0.12, 0.4305]
+
+# ---- home pose ------------------------------------------------------------------
+home_keyframe: home                 # also resets the object free joints to their resting poses
+home_arm_qpos: [0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853]

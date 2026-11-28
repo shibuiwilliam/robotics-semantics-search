@@ -1,0 +1,11 @@
+# 20-episode throughput measurement corpus (P1-08 report; P1-15 re-measures). Both robots,
+# both tasks, default 8-12 s episodes. Run under the heavy lock with ROBOSEARCH_WORKERS=2.
+description: "Pass 1 throughput measurement: 20 episodes, both robots, both tasks"
+dr_spec: configs/sim/dr/default.yaml
+robot_models: [franka_panda, ur5e_2f85]
+task_types: [pick_and_place, lift_and_hold_with_disturbance]
+n_episodes: 20
+run_seed: 2024
+shard_size: 2
+workers: 2
+catalog_batch_size: 8

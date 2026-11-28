@@ -1,0 +1,99 @@
+# Provider selection by task (CLAUDE.md section 4.5). Model ids/revisions are CONFIG, not code.
+#
+# Scaffolding state: every task is the deterministic `mock` provider (no model, no network).
+# Real models and revisions are chosen by the Phase-2 bake-offs (ADR-0003..0006, docs/decisions/).
+# Changing a model/revision/dims here requires a re-index plan and an ADR note (CLAUDE.md 9.2,
+# "Provider rule"): embedding spaces must never be mixed (index manifest, invariant 12).
+#
+# Validation rules (robosearch.settings.load_providers_config):
+#   - the six tasks below are required; `router_llm_fallback` is optional; other names and
+#     duplicate keys are rejected (YAML anchors / `<<` merge keys are fine)
+#   - provider must match the tier: mock -> mock; local -> hf_local | mlx_local | ollama;
+#     api -> openai_api | gemini_api (so an API provider can never hide under `tier: local`)
+#   - provider must be able to serve the task (settings.PROVIDER_TASKS): mock serves all;
+#     hf_local: embeddings + LLM tasks; mlx_local: text_embed + LLM tasks; ollama: LLM tasks only
+#     (captioner/judge/router_llm/router_llm_fallback); openai_api/gemini_api: captioner, judge,
+#     router_llm_fallback. E.g. `video_embed: ollama` or `ts_embed: mlx_local` is rejected.
+#   - tier: mock  -> no model needed; the mock embedders (text/video/ts) require `dims`
+#   - tier: local -> `model` is required. `revision` is REQUIRED for the index embedders
+#                    (text_embed/video_embed/ts_embed: index manifest model@revision,
+#                    invariant 12). For hf_local/mlx_local a given revision must be a commit sha
+#                    (7-40 lowercase hex; "main" is rejected); ollama revisions are free-form tags.
+#                    Pinning is strongly recommended for captioner/router_llm/judge too.
+#   - tier: api   -> `model` and `budget_usd` (finite, >= 0) are required; also needs
+#                    ROBOSEARCH_ALLOW_API=1 / --allow-api and a key from env / .env
+#   - Budget precedence: the effective cap of an api task is min(budget_usd here,
+#     ROBOSEARCH_API_BUDGET_USD); the guard enforces both (ProviderTaskConfig.effective_budget).
+#   - `extra` is free-form but must not hold credentials: keys that look like secrets (api_key,
+#     *_token, secret, password, ...) are rejected. Keys live in env / the gitignored .env only
+#     (ROBOSEARCH_ENV_FILE overrides the .env path; empty value = do not read any .env).
+#   - the api tier is never allowed for the index-embedding tasks (invariant 11), nor for the
+#     primary `router_llm`: the API is only a router FALLBACK (`router_llm_fallback`, used when
+#     local output fails schema validation). `captioner`/`judge` may be api (one-off baselines /
+#     judge allowlist, CLAUDE.md 2.2).
+
+text_embed:
+  tier: mock
+  provider: mock
+  dims: 1024
+
+video_embed:
+  tier: mock
+  provider: mock
+  dims: 512
+
+ts_embed:
+  tier: mock
+  provider: mock
+  dims: 256
+
+captioner:
+  tier: mock
+  provider: mock
+
+router_llm:
+  tier: mock
+  provider: mock
+
+judge:
+  tier: mock
+  provider: mock
+
+# ---------------------------------------------------------------------------
+# Example: local tier (on-device Hugging Face / MLX / Ollama). Do not enable before the
+# corresponding bake-off ADR has been accepted.
+#
+# text_embed:
+#   tier: local
+#   provider: hf_local
+#   model: <hf model id>
+#   revision: <commit sha, 7-40 hex>
+#   dims: 1024
+#
+# captioner:
+#   tier: local
+#   provider: mlx_local          # darwin only
+#   model: <vlm id>
+#   revision: <commit sha>
+#
+# router_llm:
+#   tier: local
+#   provider: ollama             # user runs `ollama serve`
+#   model: <llm id>
+#
+# Example: router fallback (optional task; local or api, api needs budget_usd).
+#
+# router_llm_fallback:
+#   tier: api
+#   provider: gemini_api
+#   model: <model id>
+#   budget_usd: 1
+#
+# Example: api tier (opt-in; judge / router fallback / one-off bake-offs only, CLAUDE.md 2.2).
+# Requires budget_usd, ROBOSEARCH_ALLOW_API=1 (or --allow-api); keys come from env / .env only.
+#
+# judge:
+#   tier: api
+#   provider: gemini_api
+#   model: <model id>
+#   budget_usd: 5

@@ -1,0 +1,240 @@
+[project]
+name = "robosearch"
+version = "0.1.0"
+description = "Semantic search over robot simulation episodes (local-first)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "mujoco",
+    "numpy",
+    "scipy",
+    "numba",
+    "zarr>=3,<4",
+    "numcodecs",
+    "pyarrow",
+    "duckdb",
+    "pydantic>=2",
+    "pydantic-settings",
+    "fastapi",
+    "uvicorn",
+    "lightgbm",
+    "tantivy",
+    "httpx",
+    "fsspec",
+    "imageio[ffmpeg]",
+    "typer",
+    "mlflow",
+    "sudachipy",
+    "sudachidict-core",
+    "filelock",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+ml-local = [
+    "torch",
+    "transformers",
+    "sentence-transformers",
+    "safetensors",
+    "mlx; sys_platform == 'darwin'",
+    "mlx-lm; sys_platform == 'darwin'",
+    "mlx-vlm; sys_platform == 'darwin'",
+]
+api = ["openai", "google-genai"]
+vespa = ["pyvespa"]
+ray = ["ray"]
+# Linux/CUDA only. Never install on macOS (CLAUDE.md section 6).
+gpu = [
+    "jax[cuda]; sys_platform == 'linux'",
+    "mujoco-mjx; sys_platform == 'linux'",
+    "mujoco-warp; sys_platform == 'linux'",
+]
+
+[project.scripts]
+robosearch = "robosearch.cli:app"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "pyright",
+    "pytest",
+    "pytest-cov",
+    "import-linter",
+    "types-PyYAML",
+    "hypothesis",
+    "pytest-timeout",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/robosearch"]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "NPY", "RUF", "TID"]
+
+[tool.ruff.lint.per-file-ignores]
+# TID252 (parent-relative imports) is not requested; tests/unit/protocols/_helpers.py uses
+# `from ..schemas._examples import ...`. Scoped to tests only; src stays absolute-import.
+"tests/**" = ["TID252"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"random".msg = "invariant 9: use an explicit np.random.Generator"
+"mujoco_py".msg = "invariant 4: legacy mujoco-py is forbidden"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# -------------------------------------------------------------- pyright
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+# Untyped third-party libraries (mujoco, numba, zarr, tantivy, sudachipy, lightgbm) are meant
+# to be wrapped in thin typed modules (CLAUDE.md section 6). No relaxations are needed on the
+# empty skeleton; any later relaxation must be scoped via executionEnvironments/per-file
+# `# pyright:` comments and recorded here with its reason (PLAN risk R-7).
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 120
+addopts = "-ra --strict-markers --strict-config -m 'not gpu and not vespa and not api and not models'"
+markers = [
+    "unit: fast, hermetic unit tests (default)",
+    "sim: headless MuJoCo simulation tests",
+    "integration: backend/contract integration tests",
+    "models: needs cached HF/MLX weights; skipped when absent",
+    "gpu: Linux/CUDA only",
+    "vespa: needs a running Vespa (Docker)",
+    "api: hits a paid API; never run by default",
+]
+
+# ------------------------------------------------------- import-linter
+# Finalized by P0-10. Layer order, high -> low (CLAUDE.md 3.1, D-014, D-016):
+#   cli > api > ltr > search > pipeline > sim > {storage | providers | index} > settings > schemas
+# `|` marks independent siblings. `(cli)` is an optional layer (robosearch.cli exists since
+# P0-13; it is also listed in the C4/C5/C6 modules). `exhaustive = true` makes any NEW first-party top-level package that is not
+# listed in C1 a violation (intended: a new package must be placed in the DAG deliberately).
+# NOTE: `sim` sits above `storage` so sim may import storage (D-016); sim must not import
+# providers/index (C2). Verified with import-linter 2.17 / grimp 3.20.
+[tool.importlinter]
+root_package = "robosearch"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "C1 strict layers (CLAUDE.md 3.1, D-014, D-016)"
+type = "layers"
+containers = ["robosearch"]
+exhaustive = true
+layers = [
+    "(cli)",
+    "api",
+    "ltr",
+    "search",
+    "pipeline",
+    "sim",
+    "storage | providers | index",
+    "settings",
+    "schemas",
+]
+
+[[tool.importlinter.contracts]]
+name = "C2 sim never imports providers or index (D-016)"
+type = "forbidden"
+source_modules = ["robosearch.sim"]
+forbidden_modules = ["robosearch.providers", "robosearch.index"]
+
+[[tool.importlinter.contracts]]
+name = "C3 L1 (schemas, settings) imports no heavy third-party package (invariant 8)"
+type = "forbidden"
+source_modules = ["robosearch.schemas", "robosearch.settings"]
+forbidden_modules = [
+    "mujoco",
+    "numba",
+    "zarr",
+    "torch",
+    "duckdb",
+    "tantivy",
+    "lightgbm",
+    "fastapi",
+    "pyarrow",
+    "scipy",
+    "mlflow",
+    "sudachipy",
+    "ray",
+    "jax",
+    "glfw",
+    "imageio",
+    "fsspec",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C4 search never imports ltr or api"
+type = "forbidden"
+source_modules = ["robosearch.search"]
+forbidden_modules = ["robosearch.ltr", "robosearch.api", "robosearch.cli"]
+
+[[tool.importlinter.contracts]]
+name = "C5 mujoco/glfw only in sim (invariant 4)"
+type = "forbidden"
+source_modules = [
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.storage",
+    "robosearch.providers",
+    "robosearch.index",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["mujoco", "glfw"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C6 model SDKs only in providers (invariant 10, 11)"
+type = "forbidden"
+source_modules = [
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.sim",
+    "robosearch.storage",
+    "robosearch.index",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = [
+    "openai",
+    "google",
+    "transformers",
+    "sentence_transformers",
+    "mlx",
+    "mlx_lm",
+    "mlx_vlm",
+    # raw network / model-hub clients: a paid API must not be callable around the ApiGuard
+    "httpx",
+    "requests",
+    "aiohttp",
+    "urllib3",
+    "ollama",
+    "huggingface_hub",
+]
+allow_indirect_imports = true
