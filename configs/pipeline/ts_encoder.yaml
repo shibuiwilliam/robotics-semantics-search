@@ -1,0 +1,38 @@
+# Fit of the summary-statistics time-series embedder (ADR-0006, D-022); loaded by
+# pipeline/ts_encoder.py (`robosearch train-ts`). The embedder has NO model weights: the fit only
+# estimates the constants of the artifact (per-channel log-standardisation + 80 feature
+# standardisation constants) from TRAIN episodes. There is no random state besides the split.
+# Changing anything here (or the lake) may change the artifact hash = the `ts_embed` revision of
+# configs/providers.yaml => full re-embed and re-index (CLAUDE.md 9.2, invariant 12).
+
+# Catalog `run_id`s the fit pool is drawn from (ADR-0006: the 700 `video-500` episodes; the
+# bake-off split them 490 train / 210 val).
+corpora: [video-500]
+
+# Corpora that must never feed the fit: `bench-small` is the held-out test set of the bake-off.
+# The fit refuses to run when a name is listed in both places.
+holdout_corpora: [bench-small]
+
+split:
+  # hash:        an episode is TRAIN when sha256("<seed>:<episode_id>") (first 8 bytes, big-endian,
+  #              divided by 2^64) is < train_fraction. Stable under a changing pool (adding or
+  #              removing episodes never moves the others); ~70% +- sampling noise.
+  # permutation: the bake-off split (P2-S5 `common.split_episodes`): numpy default_rng(seed)
+  #              permutation of the SORTED pool ids, first round(train_fraction * n) = train.
+  #              Reproduces the bake-off's exact 490 train episodes; depends on the whole pool.
+  method: hash
+  seed: 20261128
+  train_fraction: 0.7
+
+# Windows = the `sliding_2s` windows of the finished segmenter cut from canonical_50hz (window_len
+# rows at sample_rate_hz); the end-anchored tail window (window_len - 1 labelled rows) is
+# right-aligned to window_len rows; other ragged windows and windows with NaN/inf are dropped.
+windowing: configs/pipeline/windowing.yaml
+window_len: 100
+sample_rate_hz: 50.0
+
+# Episodes with these failure modes are skipped (no valid telemetry tail).
+exclude_failure_modes: [divergence]
+
+# Artifact (committed data), relative to the repository root; written only when the bytes differ.
+output: configs/pipeline/ts_summary.json

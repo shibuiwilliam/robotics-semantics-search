@@ -1,0 +1,50 @@
+# Tier 2 (Silver+) judge labeling: retries, run-level limits, strata and prompt options.
+# Validated by robosearch.ltr._labels.judge.load_judge_config (unknown keys are rejected).
+# The judge MODEL/PROVIDER is NOT configured here: it comes from the `judge` row of
+# configs/providers.yaml (mock | local | api tier); this file only shapes the labeling run.
+# Cache partition = judge model@revision + prompt version + the `prompt` options below, so
+# changing any of them starts a fresh set of labels instead of mixing old ones.
+
+# Retries AFTER the first attempt on invalid / non-JSON / out-of-range output (calls per pair <= 1 + max_retries).
+# When they run out the pair is recorded as `failed` (never a made-up grade).
+max_retries: 2
+
+# Run-level cap on provider calls (retries count). null = no cap. A run stops cleanly at the cap;
+# re-running resumes from the cache.
+max_calls: null
+
+# Per-call timeout passed to the provider (seconds); null = no limit.
+timeout_sec: 120
+
+# On resume, re-judge pairs whose cached entry is `failed`.
+retry_failed: true
+
+# Stop the run (JudgeRunAbortedError) after this many consecutive failed pairs: the judge is unusable.
+abort_after_consecutive_failures: 10
+
+# Dry-run heuristic for the answer size (grade + rationale of <= 10 words; measured ~18 tokens
+# with v2s on the local judge, 60 stays a conservative bound for other judges).
+est_output_tokens_per_call: 60
+
+# What the judge sees besides the always-present physics facts.
+prompt:
+  # Content variant of the instructions (judge_prompt.PromptVariant): v2 (legacy, one-sentence
+  # rationale) | v2s (v2 content, English-only rationale of <= 10 words; default) | v3a (strict
+  # checklist + hard caps) | v3b (v3a + worked examples) | v3c (v3a, verdict-first rationale) |
+  # v3d (v3a + field map) | v3e (v3d, fixed rationale template). The A/B (P3-06f1) found none of
+  # the v3 variants better than v2 beyond noise on the 7B judge, see judge_prompt.DEFAULT_VARIANT.
+  variant: v2s
+  include_rubric: true        # 0-4 anchors + strict JSON answer format in the request text
+  include_caption_ja: false   # English caption is canonical
+  include_keyframes: false    # only for rendered segments and with a caller-supplied keyframe source
+  max_keyframes: 4
+
+# Per-query sample sizes of the strata sampler.
+strata:
+  top: 5
+  mid: 3
+  hard_negative: 3
+  mid_band: [0.25, 0.75]      # rank-position window the `mid` sample is drawn from
+  hard_negative_pool: 30      # hard negatives come from the first N ranks (outside top)
+
+sampler_seed: 0

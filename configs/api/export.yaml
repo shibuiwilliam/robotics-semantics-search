@@ -1,0 +1,17 @@
+# Dataset export (POST /v1/export; PLAN.md P4-03). Loaded and validated by
+# robosearch.storage.export_types.load_export_config (unknown keys are rejected). A missing or
+# invalid file switches the export OFF (503 export_unavailable): there are no code defaults.
+version: 1
+
+directory: exports   # one directory name under the data dir; archives are <export id>.zip
+fps: 30              # frame grid of LeRobot rows and re-encoded clips; equals the render fps
+
+# Hard caps, all inclusive. Sized from CLAUDE.md 2.4 (about 4-6k 500 Hz steps and 250-360 frames
+# per episode, about 2.6 MB telemetry per episode); operator choices, not measured limits.
+limits:
+  max_items: 100              # requested episode or segment ids
+  max_episodes: 50            # distinct source episodes
+  max_steps: 400000           # 500 Hz telemetry rows over all items
+  max_frames: 25000           # frames of the fps grid over all items (per camera)
+  max_bytes: 1073741824       # 1 GiB per export (estimate before writing, then files and archive)
+  max_stored_bytes: 5368709120  # 5 GiB of retained exports; nothing is deleted automatically

@@ -1,0 +1,17 @@
+# Dual segmentation (CLAUDE.md 4.1); loaded by pipeline/segmenter.py. See that module's docstring
+# for the exact rules (microsecond integer grid, end-anchored tail window, phase state machine).
+time_atol_sec: 1.0e-9   # tolerance of the searchsorted window location (same as storage.zarr_store)
+
+sliding_2s:
+  enabled: true
+  window_sec: 2.0
+  stride_sec: 0.5
+
+sliding_6s:             # optional (CLAUDE.md 4.1): off by default
+  enabled: false
+  window_sec: 6.0
+  stride_sec: 2.0
+
+event_phase:
+  lift_duration_sec: 1.0   # GRASP_LIFT lasts this long after GRASP_ACQUIRED, then MANIPULATE
+  min_phase_sec: 0.02      # shorter phase intervals are absorbed by their neighbour (0.02 = 10 steps @ 500 Hz)

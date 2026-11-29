@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import multiprocessing
 import os
@@ -60,7 +61,24 @@ def _environ_unchanged_after_module() -> Iterator[None]:
 
 runner = CliRunner()
 
-COMMANDS = ("pass1", "pass2", "corpus", "annotate", "index", "train", "status", "doctor", "version")
+COMMANDS = (
+    "pass1",
+    "pass2",
+    "corpus",
+    "annotate",
+    "index",
+    "search",
+    "train-ts",
+    "serve",
+    "train",
+    "eval",
+    "simulate",
+    "retrain",
+    "promote",
+    "status",
+    "doctor",
+    "version",
+)
 
 
 def _probe_allow_api() -> bool:
@@ -93,29 +111,9 @@ def test_unknown_command_exits_2() -> None:
 
 
 # --------------------------------------------------------------------------- stage stubs
-# (pass1, pass2 and corpus are real since P1-13: see tests/unit/test_cli_phase1.py)
-@pytest.mark.parametrize(
-    ("argv", "stage", "tasks"),
-    [
-        (["annotate", "--run-id", "latest"], "annotate", "P2-09"),
-        (["index", "--run-id", "latest", "--backend", "local"], "index", "P2-09/P2-10"),
-        (["index", "--backend", "vespa", "--export-vespa"], "index", "P2-09/P2-10"),
-        (["train", "--profile", "sensor_anomaly_debug"], "train", "P3-07"),
-    ],
-)
-def test_stage_stub_exits_zero_with_task_ids_on_stderr(
-    argv: list[str], stage: str, tasks: str
-) -> None:
-    result = runner.invoke(app, argv)
-    assert result.exit_code == 0, result.output
-    assert f"{stage} is not implemented yet (planned in PLAN.md {tasks})" in result.stderr
-    assert result.stdout == ""
-    assert len(result.stderr.strip().splitlines()) == 1
-
-
-@pytest.mark.parametrize("profile", ["scene_discovery", "training_data_mining", "sim_config_match"])
-def test_train_accepts_every_ranking_profile(profile: str) -> None:
-    assert runner.invoke(app, ["train", "--profile", profile]).exit_code == 0
+# (no stage is a stub any more: pass1/pass2/corpus since P1-13 in tests/unit/test_cli_phase1.py;
+# annotate, index, search, train-ts and serve since P2-17 in test_cli_phase2.py; train and eval
+# since P3-15 in test_cli_train_eval.py)
 
 
 @pytest.mark.parametrize(
@@ -632,3 +630,202 @@ def test_doctor_leaves_environment_unchanged() -> None:
     assert runner.invoke(app, ["doctor"]).exit_code == 0
     after = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
     assert after == before
+
+
+# --------------------------------------------------------------------------- RV-2 fixes (P2-16f1)
+_SECRET_PATH = "/Users/someone/private/data/lake/episodes/x"
+_PROVIDERS_YAML = """\
+text_embed: {tier: mock, provider: mock, dims: 16}
+video_embed: {tier: mock, provider: mock, dims: 8}
+ts_embed: {tier: mock, provider: mock, dims: 8}
+captioner: {tier: mock, provider: mock}
+router_llm: {tier: mock, provider: mock}
+judge: {tier: mock, provider: mock}
+"""
+
+
+def _error_lines(stderr: str) -> list[str]:
+    return [ln for ln in stderr.splitlines() if ln.startswith("error:")]
+
+
+def _echoed(payload: object) -> str:
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        cli_module._echo_json(payload)  # pyright: ignore[reportPrivateUsage]
+    return buf.getvalue()
+
+
+def test_echo_json_scrubs_every_string_value_but_not_keys_or_layout() -> None:
+    payload = {
+        "nested": [{"msg": f"see {_SECRET_PATH}\n  and  more"}, 3, None, True, 1.5],
+        "caption": "Franka lifts the box; 摩擦 0.3 and/or slip",
+        "uri": "file:///Users/someone/lake/episodes/x",
+        "secret": "token=abcd1234efgh5678ijkl",
+    }
+    body = json.loads(_echoed(payload))
+    assert body["nested"][0]["msg"] == "see <path>\n  and  more"  # whitespace is kept
+    assert body["nested"][1:] == [3, None, True, 1.5]
+    assert body["caption"] == payload["caption"] and "摩擦" in _echoed(payload)
+    assert body["uri"] == "<path>"
+    assert body["secret"] == "token=<redacted>"
+    long_text = "word " * 400  # reports are scrubbed, never truncated
+    assert json.loads(_echoed({"t": long_text}))["t"] == long_text
+
+
+def test_annotate_and_index_json_reports_are_scrubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from robosearch.pipeline.annotator import AnnotateReport
+    from robosearch.pipeline.indexer import IndexReport
+
+    annotate = AnnotateReport(
+        run_id="r",
+        annotation_config_sha256="ab" * 32,
+        episodes_total=1,
+        failed={"e9": f"OSError: cannot read {_SECRET_PATH} or file:///Users/x/lake/a.mp4"},
+    )
+    index = IndexReport(
+        index_name="r",
+        run_id="r",
+        annotation_config_sha256="cd" * 32,
+        vector_fields={},
+        failed={"e1": f"OSError: {_SECRET_PATH}"},
+        errors=[f"bad doc in {_SECRET_PATH}"],
+    )
+
+    def fake_annotate(*_a: object, **_k: object) -> AnnotateReport:
+        return annotate
+
+    def fake_index(*_a: object, **_k: object) -> IndexReport:
+        return index
+
+    monkeypatch.setattr("robosearch.pipeline.annotator.annotate_run", fake_annotate)
+    monkeypatch.setattr("robosearch.pipeline.indexer.index_run", fake_index)
+    out = runner.invoke(app, ["annotate", "--run-id", "r", "--json"])
+    assert out.exit_code == 1  # a failed episode still fails the command
+    assert "/Users" not in out.stdout
+    assert json.loads(out.stdout)["failed"]["e9"] == "OSError: cannot read <path> or <path>"
+    out = runner.invoke(app, ["index", "--run-id", "r", "--json"])
+    assert out.exit_code == 1 and "/Users" not in out.stdout
+    body = json.loads(out.stdout)
+    assert body["failed"] == {"e1": "OSError: <path>"} and body["errors"] == ["bad doc in <path>"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cannot read '/Users/John Doe/My Repo/ship.yaml' (gone)",
+        "cannot read /Users/John Doe/My Repo/ship.yaml (gone)",
+        'in "/Users/John Doe/My Repo/ship.yaml" (gone)',
+        "cannot read file:///Users/John Doe/My Repo/ship.yaml (gone)",
+    ],
+)
+def test_cli_errors_and_json_never_keep_the_tail_of_a_path_with_spaces(text: str) -> None:
+    for out in (
+        cli_module._scrub(text),  # pyright: ignore[reportPrivateUsage]
+        json.loads(_echoed({"t": text}))["t"],
+    ):
+        for leak in ("John", "Doe", "Repo", "ship.yaml", "/Users"):
+            assert leak not in out, (leak, out)
+        assert "<path>" in out and out.endswith("(gone)")
+
+
+def test_cli_error_lines_keep_prose_and_service_urls() -> None:
+    scrub = cli_module._scrub  # pyright: ignore[reportPrivateUsage]
+    url = "cannot reach http://127.0.0.1:11434/api and/or retry 3/4"
+    assert scrub(url) == url
+    assert scrub("cannot create /data and/or exit") == "cannot create <path> and/or exit"
+
+
+@pytest.mark.parametrize("name", ["../evil", "a/b", "..", ".", "", "x y", "/abs/path", "a\\b"])
+@pytest.mark.parametrize("command", ["index", "search", "serve"])
+def test_an_invalid_index_name_is_a_usage_error_for_every_command(
+    monkeypatch: pytest.MonkeyPatch, command: str, name: str
+) -> None:
+    importlib.import_module("robosearch.api.app")  # BEFORE patching: app.py binds the name
+
+    called: list[str] = []
+
+    def fake_index_run(*_a: object, **_k: object) -> None:
+        called.append("index")
+
+    def fake_build(*_a: object, **_k: object) -> None:
+        called.append("build")
+
+    monkeypatch.setattr("robosearch.pipeline.indexer.index_run", fake_index_run)
+    monkeypatch.setattr("robosearch.api.state.build_default_services", fake_build)
+    argv = {
+        "index": ["index", "--run-id", "r", "--index-name", name],
+        "search": ["search", "franka", "--index-name", name],
+        "serve": ["serve", "--check", "--index-name", name],
+    }[command]
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 2, result.output
+    assert "invalid index name" in result.stderr and "Traceback" not in result.output
+    assert called == []  # nothing was opened or built
+
+
+def _mock_index_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    from robosearch.settings import clear_settings_cache
+
+    providers = tmp_path / "providers.yaml"
+    providers.write_text(_PROVIDERS_YAML, encoding="utf-8")
+    monkeypatch.setenv("ROBOSEARCH_PROVIDERS_CONFIG_PATH", str(providers))
+    clear_settings_cache()
+    return get_settings()
+
+
+def _build_index(settings: Settings, **manifest_update: Any) -> None:
+    from robosearch.index.local_backend import LocalIndexBackendFactory
+    from robosearch.schemas import uri_from_local_path
+    from tests.integration.contract_support import (
+        base_manifest,
+        make_doc,
+        replace_vector_field,
+    )
+
+    manifest = base_manifest()
+    for vf in manifest.vector_fields:
+        manifest = replace_vector_field(manifest, vf.field, model="mock", revision="mock")
+    manifest = manifest.model_copy(update=manifest_update)
+    backend = LocalIndexBackendFactory()(
+        uri_from_local_path(settings.index_dir / "default"), manifest, create=True
+    )
+    assert backend.feed([make_doc(i, episode=i) for i in range(3)]).n_failed == 0
+    backend.close()
+
+
+def test_search_and_serve_refuse_an_index_written_by_other_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _mock_index_settings(tmp_path, monkeypatch)
+    _build_index(settings, feature_spec_hash="2" * 64)
+    result = runner.invoke(app, ["search", "franka"])
+    assert result.exit_code == 1
+    [line] = _error_lines(result.stderr)
+    assert "feature_spec_hash" in line and line.count("--rebuild") == 1  # hint is not doubled
+    assert str(settings.data_dir) not in result.output
+    serve = runner.invoke(app, ["serve", "--check"])
+    assert serve.exit_code == 1 and "manifest_mismatch" in serve.stdout
+    assert str(settings.data_dir) not in serve.output
+
+
+def test_search_refuses_changed_embedding_options_and_accepts_an_absent_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robosearch.pipeline._embed.integrity import embedding_options_digest
+    from robosearch.pipeline._index.sidecar import write_sidecar
+
+    settings = _mock_index_settings(tmp_path, monkeypatch)
+    _build_index(settings)
+    index_path = settings.index_dir / "default"
+    absent = runner.invoke(app, ["search", "franka"])  # no sidecar: accepted (warned in the log)
+    assert absent.exit_code == 0, absent.output
+    write_sidecar(index_path, embedding_options_digest(settings.load_providers()))
+    assert runner.invoke(app, ["search", "franka"]).exit_code == 0
+    write_sidecar(index_path, "0" * 64)
+    result = runner.invoke(app, ["search", "franka"])
+    assert result.exit_code == 1
+    [line] = _error_lines(result.stderr)
+    assert "embedding" in line and line.count("--rebuild") == 1

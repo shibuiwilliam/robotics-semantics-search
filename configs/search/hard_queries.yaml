@@ -1,0 +1,369 @@
+# Router HARD SET: regression set of task P2-13r (decision D-023), copied from the router
+# LLM bake-off P2-S4 (data/reports/p2-s4/hard_set.yaml). 119 queries that the rule router handled
+# poorly; the expected plans were written BEFORE any model or router ran on them.
+#
+# The block between the two '#== ORIGINAL' marker lines is the ORIGINAL file, byte for byte;
+# its sha256 is 7e1f686957769804c8f88dfdb7eb005df8d4c5f7ccfeba43e46a3282c1fef63d
+# (tests/unit/search/test_router_hard_set.py verifies it). Never edit an expected plan; a
+# documented erratum is fixed by a note in the test baseline, not by editing the frozen block.
+# The 'splits' block after the frozen block is the deterministic dev / held-out split of the
+# bake-off (stratified per category, seed 20261128): tune on 'dev' only; 'heldout' is read once
+# at the end of a rule change round, never studied.
+#
+# ---- Expectation conventions of the bake-off (conventions.md, verbatim) ----
+#
+# # P2-S4 expectation conventions (C1..C8), fixed before any model ran on the hard set
+#
+# The hard set's expected plans (`hard_set.yaml`) follow these rules. They mirror the project's
+# existing conventions where one exists (gold set / router config) and say so; where the spec is
+# silent they are decided here and are the thing a reviewer should challenge.
+#
+# - C1 Units are SI (kg, N, m/s, ratios 0..1). Strict comparators ("under", "over", 未満, 超) are
+#   written as the plain bound (gold-set convention; the router encodes strictness with
+#   `math.nextafter`, the scorer tolerates 1e-3 relative).
+# - C2 "about / around / roughly / 前後 / ほぼ X" is a SOFT boost on the interval [0.9 X, 1.1 X]
+#   (router `approx.rel_tol = 0.1`); the scorer accepts a boost interval that contains X with
+#   half-width <= 0.25 X. "exactly" is `eq`.
+# - C3 One failure word (slip, drop/fall, collision, timeout, divergence) naming what happened to
+#   the episode gives `params.failure_mode = <it>` AND `params.task_success = false`; for slip, drop
+#   and collision also a single-token `event_query` (`max_gap` 0, ordered). A bare failure word
+#   ("failed", "失敗") gives only `task_success = false`; a success word gives true. (gold set:
+#   x-ja-02/03/06, m-ja-04/05.) Paraphrases follow the SEMANTIC meaning (slid out of the gripper =
+#   slip; tumbled to the floor = drop; hit something unintended = collision).
+# - C3b A failure word inside an event CHAIN of two or more events gives NO `failure_mode`
+#   filter (gold e-ja-06). `GRASP_LOSS`, torque saturation, joint limit, force spike, contact
+#   start/end are events only, never failure modes.
+# - C4 Enumeration disjunction ("Franka or UR5e", "slip or drop") -> `in` list. Numeric
+#   disjunction of two values -> numeric `in`. A disjunction of two disjoint RANGES on one numeric
+#   field ("friction under 0.3 or over 0.8") is INEXPRESSIBLE (one range per field): the expected
+#   plan has NO filter on that field (an `inexp` field; any filter on it counts as hallucinated);
+#   every other clause is still extracted. Event alternatives -> no `event_query`.
+# - C5 Negated failure mode / event ("not dropped", "no slip", していない) produces nothing (the
+#   schema has no `!=`). A negated outcome flips: "didn't fail" -> `task_success = true`; "did not
+#   succeed" -> false.
+# - C6 Event chains list tokens in occurrence order; `max_gap`: 2 for immediacy (right after, just
+#   before, 直後, 直前, 途端, すぐ), 5 for a plain sequence (then, after, before, first/second/third,
+#   順), 0 for a single event; `ordered` true. "force spike" without an axis is `FORCE_SPIKE_Z`
+#   (CLAUDE.md 4.6 example), X/Y only if the axis is named.
+# - C7 Profile (CLAUDE.md 1.3 + router config): `sensor_anomaly_debug` for an ordered chain of >= 2
+#   events, a force-spike / slip / torque-saturation / joint-limit event, or oscillation / waveform /
+#   instability cues; `training_data_mining` for dataset / demonstration / imitation-learning /
+#   fine-tuning cues; `sim_config_match` for "same / similar parameters or settings"; otherwise
+#   `scene_discovery`. Borderline queries have `profile: null` and are not scored on profile.
+# - C8 `lexical_query` is free text, scored only as the recall of a few expected English words
+#   (`lex`); `vector_queries` are never LLM output (the adapter derives
+#   `text_to_text_emb` from the raw query) and are not scored.
+# - `soft` absent = boosts not scored (the router adds implied boosts such as force-spike
+#   PF >= 40 N; those are neither required nor penalized).
+# - `alts`: two queries (ja-p01, en-p01) are genuinely ambiguous between two readings; the
+#   best-scoring reading counts.
+# - Known ambiguity left in the frozen set (errata, not fixed after freezing): en-p10 "the grip
+#   failed ..." expects no `task_success` filter (an event description), but the C3 rule "failed
+#   gives task_success=false" also fits; a model that adds it is penalised by one hallucinated
+#   filter on that query.
+#
+#== ORIGINAL hard_set.yaml BEGIN (byte-exact) ==
+# P2-S4 HARD SET: queries that rules handle poorly. Authored from the schema and the spec
+# (CLAUDE.md 1.3, 4.1, 4.4, 4.6) BEFORE any model or router was run on it; frozen by the sha256
+# recorded in README.md. Expected plans follow the CONVENTIONS in README.md (C1..C8).
+#
+# Per query:
+#   id, lang (ja|en|mixed), cat, text
+#   hard     list of {f, gte|lte|eq|in}   expected hard_filters (always given; [] = none)
+#   soft     list of {f, gte, lte}        expected soft_boosts; key ABSENT = not checked
+#   ev       null | {t: [tokens], ordered: bool, gap: int}   expected event_query (always given)
+#   profile  expected ranking_profile, or null = not checked (borderline)
+#   lex      English words that should appear in lexical_query (recall only; may be empty)
+#   inexp    fields on which the user intent is a DISJUNCTION that the schema cannot express;
+#            ANY filter on such a field counts as hallucinated (C4)
+#   alts     alternative acceptable expectations (hard/soft/ev only) for genuinely ambiguous
+#            wording; the best-scoring alternative counts
+# Field aliases (expanded by common.py): F surface_friction, M object_mass_kg, G gravity_mps2,
+#   D disturbance_force_n, ST physics_stability_score (params.*); PF peak_contact_force_n,
+#   SV peak_slip_velocity_mps (sensor_stats.*); ROBOT robot_model, TASK task_type, CTRL ctrl_mode,
+#   OK task_success, FAIL failure_mode (params.*).
+# Robots: franka_panda, ur5e_2f85. Tasks: pick_and_place, lift_and_hold_with_disturbance.
+version: 1
+queries:
+  # ------------------------------------------------------------- paraphrased events (JA)
+  - {id: ja-p01, lang: ja, cat: paraphrase, text: "ものがするりと抜け落ちた", hard: [{f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, profile: null, lex: [], alts: [{hard: [{f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}}]}
+  - {id: ja-p02, lang: ja, cat: paraphrase, text: "握っていた箱が手から外れてしまった", hard: [], ev: {t: [GRASP_LOSS], ordered: true, gap: 0}, profile: null, lex: [box]}
+  - {id: ja-p03, lang: ja, cat: paraphrase, text: "モーターが限界まで頑張ってトルクが頭打ちになった", hard: [], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-p04, lang: ja, cat: paraphrase, text: "関節が可動範囲の端まで行き着いた", hard: [], ev: {t: [JOINT_LIMIT_HIT], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-p05, lang: ja, cat: paraphrase, text: "意図せず何かにガツンとぶつけてしまった", hard: [{f: FAIL, eq: collision}, {f: OK, eq: false}], ev: {t: [COLLISION_UNEXPECTED], ordered: true, gap: 0}, profile: null, lex: []}
+  - {id: ja-p06, lang: ja, cat: paraphrase, text: "しっかり握れた後で力がガクッと跳ね上がった", hard: [], ev: {t: [GRASP_ACQUIRED, FORCE_SPIKE_Z], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-p07, lang: ja, cat: paraphrase, text: "床にポトッと落ちた箱", hard: [{f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, profile: null, lex: [box, floor]}
+  - {id: ja-p08, lang: ja, cat: paraphrase, text: "把持が成立してすぐ、持ち上げ中に力が急上昇した", hard: [], ev: {t: [GRASP_ACQUIRED, FORCE_SPIKE_Z], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-p09, lang: ja, cat: paraphrase, text: "触れた途端に力が跳ね上がった", hard: [], ev: {t: [CONTACT_START, FORCE_SPIKE_Z], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-p10, lang: ja, cat: paraphrase, text: "物を離した後にそのまま下へ落ちた", hard: [], ev: {t: [CONTACT_END, OBJECT_DROP], ordered: true, gap: 5}, profile: null, lex: []}
+  # ------------------------------------------------------------- colloquial units / ranges (JA)
+  - {id: ja-u01, lang: ja, cat: units, text: "重さ半キロ以上", hard: [{f: M, gte: 0.5}], ev: null, profile: null, lex: []}
+  - {id: ja-u02, lang: ja, cat: units, text: "1キロ半より重い", hard: [{f: M, gte: 1.5}], ev: null, profile: null, lex: []}
+  - {id: ja-u03, lang: ja, cat: units, text: "摩擦は0.2から0.4の間で、重さは軽めの1キロ以内", hard: [{f: F, gte: 0.2, lte: 0.4}, {f: M, lte: 1.0}], ev: null, profile: null, lex: []}
+  - {id: ja-u04, lang: ja, cat: units, text: "外乱力が10ニュートンを超えない", hard: [{f: D, lte: 10.0}], ev: null, profile: null, lex: []}
+  - {id: ja-u05, lang: ja, cat: units, text: "接触力が百ニュートン以上", hard: [{f: PF, gte: 100.0}], ev: null, profile: null, lex: []}
+  - {id: ja-u06, lang: ja, cat: units, text: "滑り速度が毎秒5センチ未満", hard: [{f: SV, lte: 0.05}], ev: null, profile: null, lex: []}
+  - {id: ja-u07, lang: ja, cat: units, text: "重さ300グラム前後で摩擦はほぼ0.5", hard: [], soft: [{f: M, gte: 0.27, lte: 0.33}, {f: F, gte: 0.45, lte: 0.55}], ev: null, profile: null, lex: []}
+  - {id: ja-u08, lang: ja, cat: units, text: "ペイロードが2kgから5kgまで、摩擦係数は0.3を下回らないもの", hard: [{f: M, gte: 2.0, lte: 5.0}, {f: F, gte: 0.3}], ev: null, profile: null, lex: []}
+  - {id: ja-u09, lang: ja, cat: units, text: "安定性が9割以上", hard: [{f: ST, gte: 0.9}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- disjunctions (JA)
+  - {id: ja-d01, lang: ja, cat: disjunction, text: "摩擦が0.3以下か0.8以上", hard: [], ev: null, profile: null, lex: [], inexp: [F]}
+  - {id: ja-d02, lang: ja, cat: disjunction, text: "フランカかUR5eで失敗したもの", hard: [{f: ROBOT, in: [franka_panda, ur5e_2f85]}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: ja-d03, lang: ja, cat: disjunction, text: "滑りまたは落下で失敗したエピソード", hard: [{f: FAIL, in: [slip, drop]}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: ja-d04, lang: ja, cat: disjunction, text: "質量が1kgか2kgのどちらか", hard: [{f: M, in: [1.0, 2.0]}], ev: null, profile: null, lex: []}
+  - {id: ja-d05, lang: ja, cat: disjunction, text: "トルク制御か速度制御のどちらか", hard: [{f: CTRL, in: [torque, velocity]}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- negations (JA)
+  - {id: ja-n01, lang: ja, cat: negation, text: "物体を落としていないエピソード", hard: [], ev: null, profile: null, lex: []}
+  - {id: ja-n02, lang: ja, cat: negation, text: "衝突していないのに失敗したエピソード", hard: [{f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: ja-n03, lang: ja, cat: negation, text: "成功しなかったUR5eの試行", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: ja-n04, lang: ja, cat: negation, text: "失敗していないエピソード", hard: [{f: OK, eq: true}], ev: null, profile: null, lex: []}
+  - {id: ja-n05, lang: ja, cat: negation, text: "滑りが起きていないフランカの動画", hard: [{f: ROBOT, eq: franka_panda}], ev: null, profile: null, lex: []}
+  - {id: ja-n06, lang: ja, cat: negation, text: "力覚スパイクはあるが滑りはない", hard: [], ev: {t: [FORCE_SPIKE_Z], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- typos (JA)
+  - {id: ja-t01, lang: ja, cat: typo, text: "質量が2kgいじょうでまさつが0.3いか", hard: [{f: M, gte: 2.0}, {f: F, lte: 0.3}], ev: null, profile: null, lex: []}
+  - {id: ja-t02, lang: ja, cat: typo, text: "フランカーのピックアンドプレース失敗", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: pick_and_place}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- long multi-clause (JA)
+  - {id: ja-l01, lang: ja, cat: long, text: "フランカで、摩擦が0.3以下、質量が2kg以上の条件で、把持した後に滑って、最終的に物体を落とした失敗エピソードを探してほしい", hard: [{f: ROBOT, eq: franka_panda}, {f: F, lte: 0.3}, {f: M, gte: 2.0}, {f: OK, eq: false}], ev: {t: [GRASP_ACQUIRED, TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-l02, lang: ja, cat: long, text: "UR5eのトルク制御で、外乱力が5N以上、接触力が80Nを超えて、トルク飽和が起きたものを見たい", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: CTRL, eq: torque}, {f: D, gte: 5.0}, {f: PF, gte: 80.0}], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-l03, lang: ja, cat: long, text: "模倣学習用に、成功していて物理的に安定したフランカのエピソードを、できるだけ多様に集めたい", hard: [{f: ROBOT, eq: franka_panda}, {f: OK, eq: true}], ev: null, profile: training_data_mining, lex: []}
+  - {id: ja-l04, lang: ja, cat: long, text: "手首カメラの映像で、赤い円柱を掴もうとして失敗しているシーンが見たい", hard: [{f: OK, eq: false}], ev: null, profile: scene_discovery, lex: [red, cylinder]}
+  - {id: ja-l05, lang: ja, cat: long, text: "重力が9.8以上でインピーダンス制御、質量1kgから3kg、摩擦0.5以上の設定に近いものを探したい", hard: [{f: G, gte: 9.8}, {f: CTRL, eq: impedance}, {f: M, gte: 1.0, lte: 3.0}, {f: F, gte: 0.5}], ev: null, profile: sim_config_match, lex: []}
+  - {id: ja-l06, lang: ja, cat: long, text: "衝突して失敗したUR5eの試行のうち、衝突の直前に力覚スパイクが出ているもの", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: OK, eq: false}], ev: {t: [FORCE_SPIKE_Z, COLLISION_UNEXPECTED], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- implicit event order (JA)
+  - {id: ja-o01, lang: ja, cat: order, text: "まず把持、次に力覚スパイク、最後に滑り", hard: [], ev: {t: [GRASP_ACQUIRED, FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-o02, lang: ja, cat: order, text: "力覚スパイクが先で、滑りはそのずっと後", hard: [], ev: {t: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-o03, lang: ja, cat: order, text: "落下の手前で滑りが起きていた", hard: [], ev: {t: [TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 2}, profile: null, lex: []}
+  - {id: ja-o04, lang: ja, cat: order, text: "接触開始、把持成立、トルク飽和の順", hard: [], ev: {t: [CONTACT_START, GRASP_ACQUIRED, TORQUE_SATURATION], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-o05, lang: ja, cat: order, text: "関節限界に達した直後に把持を失った", hard: [], ev: {t: [JOINT_LIMIT_HIT, GRASP_LOSS], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: ja-o06, lang: ja, cat: order, text: "衝突の前に力覚スパイクがあり、衝突のあとで把持を失った", hard: [], ev: {t: [FORCE_SPIKE_Z, COLLISION_UNEXPECTED, GRASP_LOSS], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- enumerations by description (JA)
+  - {id: ja-e01, lang: ja, cat: enum, text: "ユニバーサルロボットのアームで速度制御", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: CTRL, eq: velocity}], ev: null, profile: null, lex: []}
+  - {id: ja-e02, lang: ja, cat: enum, text: "パンダアームでリフトアンドホールド", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: lift_and_hold_with_disturbance}], ev: null, profile: null, lex: []}
+  - {id: ja-e03, lang: ja, cat: enum, text: "位置制御で外乱ありの保持タスク", hard: [{f: CTRL, eq: position}, {f: TASK, eq: lift_and_hold_with_disturbance}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- profile cues (JA)
+  - {id: ja-r01, lang: ja, cat: profile, text: "このエピソードと同じパラメータで撮った別の結果", hard: [], ev: null, profile: sim_config_match, lex: []}
+  - {id: ja-r02, lang: ja, cat: profile, text: "VLAのファインチューニング用に、発散していない綺麗なデモを集めたい", hard: [], ev: null, profile: training_data_mining, lex: []}
+  - {id: ja-r03, lang: ja, cat: profile, text: "センサの波形が振動していて不安定なエピソード", hard: [], ev: null, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- visual / lexical (JA)
+  - {id: ja-v01, lang: ja, cat: visual, text: "ガラスのコップをつかむ手元の映像", hard: [], ev: null, profile: scene_discovery, lex: [glass, cup]}
+  - {id: ja-v02, lang: ja, cat: visual, text: "上から全体を見た青い立方体の動画", hard: [], ev: null, profile: scene_discovery, lex: [blue, cube]}
+  # ------------------------------------------------------------- mixed JA/EN
+  - {id: mx-01, lang: mixed, cat: mixed, text: "Frankaで gripper が slip した直後に object drop", hard: [{f: ROBOT, eq: franka_panda}], ev: {t: [TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: mx-02, lang: mixed, cat: mixed, text: "UR5e の force spike のあとに slip が出たもの", hard: [{f: ROBOT, eq: ur5e_2f85}], ev: {t: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: mx-03, lang: mixed, cat: mixed, text: "friction 0.3以下 で mass 2kg以上 のサンプル", hard: [{f: F, lte: 0.3}, {f: M, gte: 2.0}], ev: null, profile: null, lex: []}
+  - {id: mx-04, lang: mixed, cat: mixed, text: "wrist camera で見た gripper の close-up 動画", hard: [], ev: null, profile: scene_discovery, lex: [gripper]}
+  - {id: mx-05, lang: mixed, cat: mixed, text: "imitation learning 用に clean な success エピソード", hard: [{f: OK, eq: true}], ev: null, profile: training_data_mining, lex: []}
+  - {id: mx-06, lang: mixed, cat: mixed, text: "torque saturation が出た Franka の failure", hard: [{f: ROBOT, eq: franka_panda}, {f: OK, eq: false}], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: mx-07, lang: mixed, cat: mixed, text: "impedance control で disturbance 10N 以上", hard: [{f: CTRL, eq: impedance}, {f: D, gte: 10.0}], ev: null, profile: null, lex: []}
+  - {id: mx-08, lang: mixed, cat: mixed, text: "mass 2kg以上の box を drop した", hard: [{f: M, gte: 2.0}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, profile: null, lex: [box]}
+  # ------------------------------------------------------------- paraphrased events (EN)
+  - {id: en-p01, lang: en, cat: paraphrase, text: "the box slid out of the gripper", hard: [{f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, profile: null, lex: [box, gripper], alts: [{hard: [], ev: {t: [GRASP_LOSS], ordered: true, gap: 0}}]}
+  - {id: en-p02, lang: en, cat: paraphrase, text: "the arm lost its hold on the cylinder", hard: [], ev: {t: [GRASP_LOSS], ordered: true, gap: 0}, profile: null, lex: [cylinder]}
+  - {id: en-p03, lang: en, cat: paraphrase, text: "the object tumbled to the floor", hard: [{f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, profile: null, lex: [floor]}
+  - {id: en-p04, lang: en, cat: paraphrase, text: "the gripper hit something it shouldn't have", hard: [{f: FAIL, eq: collision}, {f: OK, eq: false}], ev: {t: [COLLISION_UNEXPECTED], ordered: true, gap: 0}, profile: null, lex: [gripper]}
+  - {id: en-p05, lang: en, cat: paraphrase, text: "the motor maxed out its torque", hard: [], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-p06, lang: en, cat: paraphrase, text: "a joint ran into the end of its range of motion", hard: [], ev: {t: [JOINT_LIMIT_HIT], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-p07, lang: en, cat: paraphrase, text: "the force jumped right after it got a firm grip", hard: [], ev: {t: [GRASP_ACQUIRED, FORCE_SPIKE_Z], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-p08, lang: en, cat: paraphrase, text: "it touched the object for the first time and then immediately gripped it", hard: [], ev: {t: [CONTACT_START, GRASP_ACQUIRED], ordered: true, gap: 2}, profile: null, lex: []}
+  - {id: en-p09, lang: en, cat: paraphrase, text: "first the gripper let go, and afterwards the part fell", hard: [], ev: {t: [CONTACT_END, OBJECT_DROP], ordered: true, gap: 5}, profile: null, lex: []}
+  - {id: en-p10, lang: en, cat: paraphrase, text: "the grip failed and the object ended up on the floor immediately", hard: [], ev: {t: [GRASP_LOSS, OBJECT_DROP], ordered: true, gap: 2}, profile: null, lex: [floor]}
+  - {id: en-p11, lang: en, cat: paraphrase, text: "bumped into the table unexpectedly, then lost the part", hard: [], ev: {t: [COLLISION_UNEXPECTED, GRASP_LOSS], ordered: true, gap: 5}, profile: null, lex: [table]}
+  - {id: en-p12, lang: en, cat: paraphrase, text: "a sudden jump in the vertical force", hard: [], ev: {t: [FORCE_SPIKE_Z], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-p13, lang: en, cat: paraphrase, text: "force spiked sideways along x", hard: [], ev: {t: [FORCE_SPIKE_X], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- colloquial units / ranges (EN)
+  - {id: en-u01, lang: en, cat: units, text: "objects weighing half a kilo or more", hard: [{f: M, gte: 0.5}], ev: null, profile: null, lex: []}
+  - {id: en-u02, lang: en, cat: units, text: "a kilo and a half or heavier", hard: [{f: M, gte: 1.5}], ev: null, profile: null, lex: []}
+  - {id: en-u03, lang: en, cat: units, text: "friction somewhere from 0.2 to 0.4, mass no more than a kilogram", hard: [{f: F, gte: 0.2, lte: 0.4}, {f: M, lte: 1.0}], ev: null, profile: null, lex: []}
+  - {id: en-u04, lang: en, cat: units, text: "disturbance not exceeding ten newtons", hard: [{f: D, lte: 10.0}], ev: null, profile: null, lex: []}
+  - {id: en-u05, lang: en, cat: units, text: "contact force of a hundred newtons or beyond", hard: [{f: PF, gte: 100.0}], ev: null, profile: null, lex: []}
+  - {id: en-u06, lang: en, cat: units, text: "slip velocity under 5 cm per second", hard: [{f: SV, lte: 0.05}], ev: null, profile: null, lex: []}
+  - {id: en-u07, lang: en, cat: units, text: "roughly 300 g with friction close to 0.5", hard: [], soft: [{f: M, gte: 0.27, lte: 0.33}, {f: F, gte: 0.45, lte: 0.55}], ev: null, profile: null, lex: []}
+  - {id: en-u08, lang: en, cat: units, text: "stability of nine tenths or better", hard: [{f: ST, gte: 0.9}], ev: null, profile: null, lex: []}
+  - {id: en-u09, lang: en, cat: units, text: "payload between two and five kilograms, friction coefficient not lower than 0.3", hard: [{f: M, gte: 2.0, lte: 5.0}, {f: F, gte: 0.3}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- disjunctions (EN)
+  - {id: en-d01, lang: en, cat: disjunction, text: "friction under 0.3 or over 0.8", hard: [], ev: null, profile: null, lex: [], inexp: [F]}
+  - {id: en-d02, lang: en, cat: disjunction, text: "either Franka or UR5e runs that failed", hard: [{f: ROBOT, in: [franka_panda, ur5e_2f85]}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: en-d03, lang: en, cat: disjunction, text: "failed by slipping or by dropping", hard: [{f: FAIL, in: [slip, drop]}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: en-d04, lang: en, cat: disjunction, text: "mass of 1 kg or 2 kg", hard: [{f: M, in: [1.0, 2.0]}], ev: null, profile: null, lex: []}
+  - {id: en-d05, lang: en, cat: disjunction, text: "torque or velocity control", hard: [{f: CTRL, in: [torque, velocity]}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- negations (EN)
+  - {id: en-n01, lang: en, cat: negation, text: "episodes where the object was not dropped", hard: [], ev: null, profile: null, lex: []}
+  - {id: en-n02, lang: en, cat: negation, text: "failed runs without any collision", hard: [{f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: en-n03, lang: en, cat: negation, text: "UR5e trials that did not succeed", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: OK, eq: false}], ev: null, profile: null, lex: []}
+  - {id: en-n04, lang: en, cat: negation, text: "runs that didn't fail", hard: [{f: OK, eq: true}], ev: null, profile: null, lex: []}
+  - {id: en-n05, lang: en, cat: negation, text: "Franka videos with no slipping", hard: [{f: ROBOT, eq: franka_panda}], ev: null, profile: null, lex: []}
+  - {id: en-n06, lang: en, cat: negation, text: "a force spike but no slip", hard: [], ev: {t: [FORCE_SPIKE_Z], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- typos (EN)
+  - {id: en-t01, lang: en, cat: typo, text: "frcition below 0.3", hard: [{f: F, lte: 0.3}], ev: null, profile: null, lex: []}
+  - {id: en-t02, lang: en, cat: typo, text: "slip rigth after a forse spike", hard: [], ev: {t: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-t03, lang: en, cat: typo, text: "grasp aquired then grasp lossed", hard: [], ev: {t: [GRASP_ACQUIRED, GRASP_LOSS], ordered: true, gap: 5}, profile: null, lex: []}
+  - {id: en-t04, lang: en, cat: typo, text: "Frnaka pick and plcae epsiodes", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: pick_and_place}], ev: null, profile: null, lex: []}
+  - {id: en-t05, lang: en, cat: typo, text: "torqe saturaton in impedence control", hard: [{f: CTRL, eq: impedance}], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-t06, lang: en, cat: typo, text: "mass abvoe 2 kg and frictoin under 0.4", hard: [{f: M, gte: 2.0}, {f: F, lte: 0.4}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- long multi-clause (EN)
+  - {id: en-l01, lang: en, cat: long, text: "I need Franka episodes with friction at most 0.3 and mass of 2 kg or more where the grasp was acquired, then the object slipped, and finally dropped", hard: [{f: ROBOT, eq: franka_panda}, {f: F, lte: 0.3}, {f: M, gte: 2.0}], ev: {t: [GRASP_ACQUIRED, TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-l02, lang: en, cat: long, text: "show me UR5e torque controlled runs with a disturbance of at least 5 N and a peak contact force over 80 N that ended in torque saturation", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: CTRL, eq: torque}, {f: D, gte: 5.0}, {f: PF, gte: 80.0}], ev: {t: [TORQUE_SATURATION], ordered: true, gap: 0}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-l03, lang: en, cat: long, text: "collect clean successful Franka demonstrations for imitation learning, as diverse as possible", hard: [{f: ROBOT, eq: franka_panda}, {f: OK, eq: true}], ev: null, profile: training_data_mining, lex: []}
+  - {id: en-l04, lang: en, cat: long, text: "find scenes through the wrist camera where the gripper tries to pick up a red cylinder but fails", hard: [{f: OK, eq: false}], ev: null, profile: scene_discovery, lex: [gripper, red, cylinder]}
+  - {id: en-l05, lang: en, cat: long, text: "episodes configured like gravity 9.8 or above, impedance control, mass between 1 and 3 kg and friction no lower than 0.5", hard: [{f: G, gte: 9.8}, {f: CTRL, eq: impedance}, {f: M, gte: 1.0, lte: 3.0}, {f: F, gte: 0.5}], ev: null, profile: null, lex: []}
+  - {id: en-l06, lang: en, cat: long, text: "among UR5e attempts that failed by collision, those where a force spike came right before the collision", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: OK, eq: false}], ev: {t: [FORCE_SPIKE_Z, COLLISION_UNEXPECTED], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- implicit event order (EN)
+  - {id: en-o01, lang: en, cat: order, text: "first a firm grasp, second a force spike, third a slip", hard: [], ev: {t: [GRASP_ACQUIRED, FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-o02, lang: en, cat: order, text: "a drop preceded by a slip", hard: [], ev: {t: [TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-o03, lang: en, cat: order, text: "the force spike came first, the slip only much later", hard: [], ev: {t: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-o04, lang: en, cat: order, text: "slip happened prior to the drop, with a force spike before both", hard: [], ev: {t: [FORCE_SPIKE_Z, TANGENTIAL_SLIP, OBJECT_DROP], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-o05, lang: en, cat: order, text: "contact start, grasp acquired, and torque saturation in that order", hard: [], ev: {t: [CONTACT_START, GRASP_ACQUIRED, TORQUE_SATURATION], ordered: true, gap: 5}, profile: sensor_anomaly_debug, lex: []}
+  - {id: en-o06, lang: en, cat: order, text: "joint limit hit coming just before the grasp loss", hard: [], ev: {t: [JOINT_LIMIT_HIT, GRASP_LOSS], ordered: true, gap: 2}, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- enumerations by description (EN)
+  - {id: en-e01, lang: en, cat: enum, text: "Panda arm doing lift and hold with disturbance", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: lift_and_hold_with_disturbance}], ev: null, profile: null, lex: []}
+  - {id: en-e02, lang: en, cat: enum, text: "UR5e or Franka performing pick and place under impedance control", hard: [{f: ROBOT, in: [franka_panda, ur5e_2f85]}, {f: TASK, eq: pick_and_place}, {f: CTRL, eq: impedance}], ev: null, profile: null, lex: []}
+  - {id: en-e03, lang: en, cat: enum, text: "Universal Robots arm, velocity controlled", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: CTRL, eq: velocity}], ev: null, profile: null, lex: []}
+  # ------------------------------------------------------------- profile cues (EN)
+  - {id: en-r01, lang: en, cat: profile, text: "same parameters as the previous run", hard: [], ev: null, profile: sim_config_match, lex: []}
+  - {id: en-r02, lang: en, cat: profile, text: "build a dataset of diverse high-quality demonstrations for behavior cloning", hard: [], ev: null, profile: training_data_mining, lex: []}
+  - {id: en-r03, lang: en, cat: profile, text: "episodes with an oscillating, unstable force trace", hard: [], ev: null, profile: sensor_anomaly_debug, lex: []}
+  # ------------------------------------------------------------- visual / lexical (EN)
+  - {id: en-v01, lang: en, cat: visual, text: "overhead footage of a blue cube being moved", hard: [], ev: null, profile: scene_discovery, lex: [blue, cube]}
+  - {id: en-v02, lang: en, cat: visual, text: "close-up of a wooden box sitting on a table", hard: [], ev: null, profile: scene_discovery, lex: [wooden, box, table]}
+#== ORIGINAL hard_set.yaml END ==
+splits:
+  dev:
+    - ja-p04
+    - ja-p05
+    - ja-p09
+    - ja-p10
+    - ja-u01
+    - ja-u04
+    - ja-u06
+    - ja-u08
+    - ja-d01
+    - ja-d02
+    - ja-d03
+    - ja-d04
+    - ja-n02
+    - ja-n03
+    - ja-n06
+    - ja-t02
+    - ja-l02
+    - ja-l06
+    - ja-o01
+    - ja-o02
+    - ja-o03
+    - ja-o06
+    - ja-e03
+    - ja-r01
+    - ja-r03
+    - ja-v02
+    - mx-02
+    - mx-03
+    - mx-05
+    - mx-08
+    - en-p02
+    - en-p03
+    - en-p04
+    - en-p05
+    - en-p08
+    - en-p09
+    - en-p10
+    - en-p13
+    - en-u03
+    - en-u04
+    - en-u06
+    - en-u08
+    - en-u09
+    - en-d05
+    - en-n01
+    - en-n04
+    - en-n06
+    - en-t03
+    - en-t05
+    - en-t06
+    - en-l01
+    - en-l02
+    - en-l03
+    - en-l04
+    - en-o05
+    - en-o06
+    - en-e01
+    - en-e02
+    - en-r01
+    - en-v02
+  heldout:
+    - ja-p01
+    - ja-p02
+    - ja-p03
+    - ja-p06
+    - ja-p07
+    - ja-p08
+    - ja-u02
+    - ja-u03
+    - ja-u05
+    - ja-u07
+    - ja-u09
+    - ja-d05
+    - ja-n01
+    - ja-n04
+    - ja-n05
+    - ja-t01
+    - ja-l01
+    - ja-l03
+    - ja-l04
+    - ja-l05
+    - ja-o04
+    - ja-o05
+    - ja-e01
+    - ja-e02
+    - ja-r02
+    - ja-v01
+    - mx-01
+    - mx-04
+    - mx-06
+    - mx-07
+    - en-p01
+    - en-p06
+    - en-p07
+    - en-p11
+    - en-p12
+    - en-u01
+    - en-u02
+    - en-u05
+    - en-u07
+    - en-d01
+    - en-d02
+    - en-d03
+    - en-d04
+    - en-n02
+    - en-n03
+    - en-n05
+    - en-t01
+    - en-t02
+    - en-t04
+    - en-l05
+    - en-l06
+    - en-o01
+    - en-o02
+    - en-o03
+    - en-o04
+    - en-e03
+    - en-r02
+    - en-r03
+    - en-v01
+
+# ---- baseline of the router regression test (tests/unit/search/test_router_hard_set.py) ----
+# Every query NOT listed here must keep passing (exact-core plan match). A listed query is an
+# expected failure (xfail strict): fixing one makes the test fail until its line is removed here.
+baseline:
+  known_failures:
+    ja-p02: "held-out, category paraphrase: class not studied (the held-out half is not read for tuning)"
+    ja-p03: "held-out, category paraphrase: class not studied (the held-out half is not read for tuning)"
+    ja-p06: "held-out, category paraphrase: class not studied (the held-out half is not read for tuning)"
+    ja-u02: "held-out, category units: class not studied (the held-out half is not read for tuning)"
+    ja-t01: "held-out, category typo: class not studied (the held-out half is not read for tuning)"
+    ja-o04: "held-out, category order: class not studied (the held-out half is not read for tuning)"
+    en-p10: "implicit order: 'A and B immediately' (an 'and' joined pair with a trailing adverb); also the known C3 erratum on this query"
+    en-p11: "held-out, category paraphrase: class not studied (the held-out half is not read for tuning)"
+    en-u02: "held-out, category units: class not studied (the held-out half is not read for tuning)"
+    en-u05: "held-out, category units: class not studied (the held-out half is not read for tuning)"
+    en-t03: "typo: inflected misspelling two edits away ('lossed' for 'lost/loss'); the repair is deliberately limited to one edit for short words"
+    en-o03: "held-out, category order: class not studied (the held-out half is not read for tuning)"
+    en-o04: "held-out, category order: class not studied (the held-out half is not read for tuning)"

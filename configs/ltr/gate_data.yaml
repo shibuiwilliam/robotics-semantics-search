@@ -1,0 +1,55 @@
+# Data of the first fresh gate set (ADR-0013 D-9, task P4-10): the Tier 1 build and the location of
+# the new Tier 2 queries. Read by robosearch.ltr.gate_data (loader
+# ltr/_promotion/gate_data_config.py, unknown keys rejected, pinned by
+# tests/unit/ltr/test_gate_data_config.py). It is NOT part of the rule-config hash of a look: the
+# registered gate set pins the files themselves by sha256.
+#
+#   uv run python scripts/heavy_lock.py --label p4-10-tier1 -- \
+#       uv run --no-sync python -m robosearch.ltr.gate_data tier1
+#   uv run --no-sync python -m robosearch.ltr.gate_data check-tier2
+#
+# A later gate set needs a new corpus name, a new corpus run seed and new Tier 2 queries.
+version: 1
+adr: "0013"
+
+corpus: bench-gate        # catalog run_id of configs/sim/bench-gate.yaml (run_seed 4001)
+index_name: bench-gate    # data/index/<index_name>, the index the gate evaluates
+
+tier1:
+  # Tier 1 generator seed of the gate queries; must differ from the collection seed 42 (D-9 rule 3).
+  seed: 4101
+  # Queries generated per profile. Pool scope is always the whole corpus (set in code). A query is
+  # only scored when the production recall pool holds a positive, so generate with a margin.
+  queries_per_profile:
+    scene_discovery: 300
+    sensor_anomaly_debug: 300
+    training_data_mining: 300
+    sim_config_match: 300
+  # The build fails below these counts of queries with at least one positive (the upper bound of the
+  # queries with a defined NDCG@10). ADR-0013 Consequences recommends at least the Phase 3 test
+  # counts for the shipped profiles; the hard minimum of condition P is 50.
+  required_with_positive:
+    scene_discovery: 50
+    sensor_anomaly_debug: 163
+    training_data_mining: 199
+    sim_config_match: 50
+
+tier2:
+  # Hand-written bilingual queries (relative to the data directory), written without access to model
+  # outputs (D-9 rule 4); at least 40 per profile in 20 EN/JA twin pairs (promotion.yaml).
+  queries: labels/tier2/queries/gate-v1/queries.yaml
+
+# `smoke-runtime`: loads the gate's native libraries (search stack on the CPU, LightGBM, then the
+# local judge) on data that is NOT of a gate set, to find crashes BEFORE a counted look. It reads
+# a burned corpus (promotion.yaml gate_set.burned_corpora) and the burned v1 Tier 2 queries, and
+# writes nothing of the gate (no ledger, no gate set; the judge cache is a temporary directory).
+#
+#   uv run python scripts/heavy_lock.py --label p4-smoke -- \
+#       env OMP_NUM_THREADS=1 HF_HUB_OFFLINE=1 \
+#       uv run --no-sync python -m robosearch.ltr.gate_data smoke-runtime
+smoke:
+  corpus: bench-medium
+  index_name: bench-medium        # opened with the writer lock: stop the server first
+  tier1_queries_per_profile: 2    # val-split Tier 1 queries of the newest qrels (waveform / DTW)
+  tier2_queries_per_profile: 2    # v1 Tier 2 text queries
+  judge_pairs: 2

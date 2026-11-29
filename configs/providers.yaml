@@ -1,7 +1,7 @@
 # Provider selection by task (CLAUDE.md section 4.5). Model ids/revisions are CONFIG, not code.
 #
-# Scaffolding state: every task is the deterministic `mock` provider (no model, no network).
-# Real models and revisions are chosen by the Phase-2 bake-offs (ADR-0003..0006, docs/decisions/).
+# Phase 2 state: text_embed, video_embed, ts_embed and captioner are pinned local models (the
+# bake-off ADRs 0003, 0004, 0006); router_llm and judge stay `mock` until ADR-0005 / Phase 3.
 # Changing a model/revision/dims here requires a re-index plan and an ADR note (CLAUDE.md 9.2,
 # "Provider rule"): embedding spaces must never be mixed (index manifest, invariant 12).
 #
@@ -32,32 +32,49 @@
 #     local output fails schema validation). `captioner`/`judge` may be api (one-off baselines /
 #     judge allowlist, CLAUDE.md 2.2).
 
-text_embed:
-  tier: mock
-  provider: mock
-  dims: 1024
+# Phase 2 pins (user-approved 2026-11-28, Q-5; evidence in docs/decisions/0003, 0004, 0006).
+# Changing any row below changes an embedding space: rebuild the index (invariant 12).
+text_embed:                        # ADR-0003 (tie-break vs paraphrase-multilingual-MiniLM)
+  tier: local
+  provider: hf_local
+  model: intfloat/multilingual-e5-base
+  revision: d128750597153bb5987e10b1c3493a34e5a4502a
+  dims: 768
+  extra: {query_prefix: "query: ", document_prefix: "passage: ", batch_size: 32}
 
-video_embed:
-  tier: mock
-  provider: mock
-  dims: 512
+video_embed:                       # ADR-0003
+  tier: local
+  provider: hf_local
+  model: google/siglip2-base-patch16-224
+  revision: 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2
+  dims: 768
+  extra: {batch_size: 16}
 
-ts_embed:
-  tier: mock
-  provider: mock
-  dims: 256
+ts_embed:                          # ADR-0006: weight-free summary statistics (80 d)
+  tier: local
+  provider: hf_local
+  model: robosearch-ts-summary
+  revision: b63e4b066cbe88724a253d36bf3c10c96cd27f84   # sha256[:40] of the artifact
+  dims: 80
+  extra: {artifact: configs/pipeline/ts_summary.json}  # `robosearch train-ts` regenerates it
 
-captioner:
-  tier: mock
-  provider: mock
+captioner:                         # ADR-0004: optional, OFF by default in the pipeline
+  tier: local
+  provider: mlx_local
+  model: mlx-community/Qwen2-VL-2B-Instruct-4bit
+  revision: 01af461cdb9574acc09084a0ef94e216e142b085
+  extra: {max_new_tokens: 96}
 
 router_llm:
   tier: mock
   provider: mock
 
-judge:
-  tier: mock
-  provider: mock
+judge:                             # Phase 3 (user-approved 2026-11-28, Q-6): local 7B judge for the
+  tier: local                      # Tier 2 labels; only the labeler uses it, never the index
+  provider: mlx_local
+  model: mlx-community/Qwen2.5-7B-Instruct-4bit
+  revision: c26a38f6a37d0a51b4e9a1eb3026530fa35d9fed
+  extra: {max_new_tokens: 160}
 
 # ---------------------------------------------------------------------------
 # Example: local tier (on-device Hugging Face / MLX / Ollama). Do not enable before the

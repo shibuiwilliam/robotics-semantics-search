@@ -88,6 +88,7 @@ GPUサーバーやコンテナ上で動画を生成する際、環境変数 `MUJ
 
 ```python
 import os
+
 os.environ["MUJOCO_GL"] = "egl"  # GPUなし環境では "osmesa"
 
 import mujoco
@@ -126,7 +127,6 @@ with mujoco.Renderer(model, height=480, width=640) as renderer:
 # 動画と数値ログの保存
 media.write_video("rollout.mp4", frames, fps=fps)
 np.savez_compressed("trajectory.npz", **{k: np.array(v) for k, v in log.items()})
-
 ```
 
 ---

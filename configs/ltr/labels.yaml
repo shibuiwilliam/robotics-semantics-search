@@ -1,0 +1,121 @@
+# Tier 1 Silver labels (CLAUDE.md 4.6 "Labels"; src/robosearch/ltr/labeler.py, P3-04).
+# Loaded and validated by robosearch.ltr._labels.tier1_config.load_tier1_config (unknown keys
+# rejected). The label RULES (formulas, rationale, ground-truth fields read) are documented in
+# the module docstring of robosearch.ltr._labels.tier1_rules; this file only holds thresholds,
+# paraphrase switches and counts. Changing any value changes `config_sha256`, which is recorded
+# in the qrels manifest (a qrels version is a function of (generator, corpus, seed, config)).
+#
+# Label-leakage guard: every threshold below is applied to ground-truth scenario metadata
+# (episode parameters, outcomes, GT event tokens, phases), never to a value that is also an LTR
+# feature computed from a query/candidate pair (DTW distance, BM25, cosine, ...).
+version: 1
+
+# Event tokens that mark "something went wrong / notable" in a segment. Used (a) to pick the
+# seed segments of sensor_anomaly_debug queries and (b) by training_data_mining to cap the grade
+# of segments that contain an anomaly. Must be PhysicsEventType values.
+anomaly_tokens:
+  - FORCE_SPIKE_X
+  - FORCE_SPIKE_Y
+  - FORCE_SPIKE_Z
+  - TANGENTIAL_SLIP
+  - GRASP_LOSS
+  - OBJECT_DROP
+  - COLLISION_UNEXPECTED
+  - TORQUE_SATURATION
+  - JOINT_LIMIT_HIT
+
+# Episode -> split by stable hash: fold = sha256(f"{seed}|{episode_id}") mod n_folds; the last fold
+# is `test`, the one before it `val`, the rest `train` (n_folds=5 -> 60/20/20). Hash assignment
+# keeps an episode in its split when the corpus grows.
+splits:
+  n_folds: 5
+  seed: 0
+
+# A query's own seed episode is excluded from its candidates and qrels (the query is a mutated
+# copy of it, so including it would hand out free grade-4 pairs). The harness must drop seed
+# episode candidates from retrieved lists too (label_candidates does).
+exclude_seed_episode: true
+
+# split: candidates of a query come from episodes of the query's own split only (no episode is in
+# two splits). corpus: whole corpus (diagnostics only; never use for held-out evaluation).
+pool_scope: split
+
+# A sliding segment has no phase of its own: its phase is the event phase with the largest
+# temporal overlap (ties: earliest). `phase_min_overlap_frac` is the minimum share of the
+# segment covered by that phase, below which the segment has no phase.
+phase_min_overlap_frac: 0.5
+
+queries:
+  per_profile:
+    scene_discovery: 100
+    sensor_anomaly_debug: 100
+    training_data_mining: 60
+    sim_config_match: 100
+  p_ja: 0.5                  # share of Japanese texts (scene_discovery, anomaly, mining, sim text)
+
+  scene_discovery:
+    p_robot: 0.8             # mention the robot
+    p_task: 0.3              # mention the task type
+    p_shape: 0.6             # mention the object shape (from mjcf_entities)
+    p_phase: 0.6             # mention the (dominant) phase of the seed segment
+    p_events: 0.6            # mention GT events of the seed segment
+    max_event_tokens: 3
+    p_param_words: 0.25      # flavour words (heavy/light, slippery/grippy); never label-bearing
+    heavy_mass_kg: 0.8
+    light_mass_kg: 0.2
+    slippery_friction: 0.5
+    grippy_friction: 1.1
+
+  sensor_anomaly_debug:
+    kind_weights: {event: 0.3, waveform: 0.3, event_waveform: 0.4}
+    max_signature_len: 6     # GT event signature = first N tokens of the seed segment sequence
+    phrase_len_range: [1, 3] # tokens of the exposed phrase (a subsequence of the signature)
+    max_gap_choices: [0, 1, 2]
+    waveform:
+      time_warp_range: [0.8, 1.25]   # log-uniform resampling factor
+      noise_rel_range: [0.02, 0.10]  # noise std relative to the per-channel std of the cut
+      amp_scale_range: [0.9, 1.1]
+
+  training_data_mining:
+    p_robot: 0.8
+    p_task: 0.5
+    p_shape: 0.3
+
+  sim_config_match:
+    p_mass: 0.85             # keep the mass target (at least one numeric target is always kept)
+    p_friction: 0.85
+    p_ctrl_mode: 0.5
+    mass_sigma_log: 0.15     # multiplicative log-normal perturbation of the seed mass
+    friction_sigma: 0.08     # additive perturbation of the seed friction
+    mass_bounds_kg: [0.05, 1.5]    # DR bounds (configs/sim/dr/default.yaml); targets are clipped
+    friction_bounds: [0.2, 1.5]
+    p_robot_filter: 0.25     # add a hard filter params.robot_model == target robot
+    p_text: 0.3              # also give a natural-language rendering of the targets
+
+rules:
+  # scene_discovery has no thresholds: it is a categorical ladder (see tier1_rules docstring).
+  sensor_anomaly_debug:
+    # Normalised event-sequence similarity s = 1 - lev(signature, segment_tokens) / max(len):
+    # s == 1 -> 4, s >= grade3_min_sim -> 3, s >= grade2_min_sim -> 2, s > 0 -> 1, else 0.
+    grade2_min_sim: 0.5
+    grade3_min_sim: 0.75
+  training_data_mining:
+    corrupt_stability_below: 0.8     # stability under this is a corrupted rollout (grade 0)
+    clean_stability_at_least: 0.99   # grade 4 needs at least this stability
+    core_phases: [GRASP_LIFT, MANIPULATE]
+    contact_phases: [CONTACT, RELEASE]
+  sim_config_match:
+    # Normalised parameter distance d = max over the mentioned numeric targets of
+    #   mass:     |ln(mass / target)| / mass_log_range
+    #   friction: |friction - target|  / friction_range
+    # grade 4 if d <= band4, 3 if d <= band3, 2 if d <= band2, 1 if d <= band1, else 0.
+    mass_log_range: 3.4011973816621555   # ln(1.5 / 0.05), the DR span
+    friction_range: 1.3                  # 1.5 - 0.2, the DR span
+    band4: 0.05
+    band3: 0.10
+    band2: 0.20
+    band1: 0.35
+
+leakage:
+  near_rule_abs_rho: 0.8     # |Spearman| above this is a "near-rule" warning
+  max_pairs_per_profile: 200000

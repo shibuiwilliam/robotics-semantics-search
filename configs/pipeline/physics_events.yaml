@@ -1,0 +1,70 @@
+# Hysteresis thresholds of the post-hoc physics-event detector (robosearch.pipeline.physics_events).
+# Every number the detector uses lives here; units are in the key names. Frames: contact_summary
+# and canonical channels are world-frame scalars / world-axis velocities (CLAUDE.md 4.1, 4.3).
+#
+# Calibration (P2-02): thresholds were tuned on the `video-500` corpus (500+ episodes) and
+# evaluated, held-out, on `bench-small`; see tests/unit/pipeline/test_physics_events_lake.py.
+#
+# Common run rules: a run enters at `enter_*` and leaves below `exit_*` (hysteresis, exit <= enter);
+# runs separated by <= `merge_gap_sec` are merged (refractory / anti-chatter); a merged run shorter
+# than `min_duration_sec` is dropped. A run still open at the end of the data is judged on the
+# observed part only.
+
+# CONTACT_START / CONTACT_END: gripper (hand or finger) against an object geom, i.e. the stored
+# contact_summary column `ee_contact_flag`.
+contact:
+  enter_flag: 0.5
+  exit_flag: 0.5
+  min_duration_sec: 0.02
+  merge_gap_sec: 0.1            # = contact_loss_sec of the outcome monitor (configs/sim/controllers)
+
+# GRASP_ACQUIRED / GRASP_LOSS / OBJECT_DROP: derived from the contact runs above.
+grasp:
+  confirm_sec: 0.1              # = grasp_confirm_sec of the outcome monitor
+  min_mean_normal_force_n: 1.0  # mean total normal force over the confirmation window
+  release_max_ee_speed_mps: 0.05   # a deliberate release happens with a (nearly) stopped end effector
+  release_speed_window_sec: 0.05   # window before the contact end over which the EE speed is the max
+  loss_lookback_sec: 0.3        # a slip run ending this close before the contact end marks a loss
+  release_max_height_m: 0.02    # a put-down ends contact within this height of the grasp-onset height
+  drop_min_height_m: 0.05       # EE this far above its grasp-onset height when contact ends => drop
+
+# FORCE_SPIKE_Z (total normal force) and FORCE_SPIKE_X/Y (total tangential force): excess over a
+# running-median baseline, so steady squeezing and steps are not spikes.
+force_spike:
+  baseline_window_sec: 0.5
+  min_duration_sec: 0.004
+  merge_gap_sec: 0.04
+  normal_enter_n: 40.0
+  normal_exit_n: 20.0
+  tangent_enter_n: 30.0
+  tangent_exit_n: 12.0
+  axis_min_speed_mps: 0.02      # below this EE speed the tangential spike has no horizontal axis
+
+# TANGENTIAL_SLIP: sustained sliding of at least `min_slide_m` accumulated slip distance.
+tangential_slip:
+  enter_mps: 0.1
+  exit_mps: 0.03
+  min_duration_sec: 0.0
+  merge_gap_sec: 0.1
+  min_slide_m: 0.006
+
+# COLLISION_UNEXPECTED: the stored unexpected_collision_flag (already episode-gated by the simulator).
+collision:
+  enter_flag: 0.5
+  exit_flag: 0.5
+  min_duration_sec: 0.01
+  merge_gap_sec: 0.05
+
+# TORQUE_SATURATION: max_torque_load_ratio (canonical channel 12) at the actuator bound.
+torque_saturation:
+  enter_ratio: 0.99
+  exit_ratio: 0.9
+  min_duration_sec: 0.02
+  merge_gap_sec: 0.1
+
+# JOINT_LIMIT_HIT (needs qpos + joint limits from the caller): distance to the nearest limit.
+joint_limit:
+  enter_margin_rad: 0.01
+  exit_margin_rad: 0.03
+  min_duration_sec: 0.02
+  merge_gap_sec: 0.1

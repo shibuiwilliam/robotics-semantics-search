@@ -1,0 +1,360 @@
+# Rule configuration of the query router (src/robosearch/search/query_router.py; P2-12).
+# Everything here is matched against NORMALIZED text (NFKC, lowercase, "-" and "_" between
+# words -> space, thousands separators removed), so write surfaces in lowercase; the loader
+# normalizes them anyway. Loaded by robosearch.search._router.config.load_router_config.
+version: 1
+default_profile: scene_discovery   # used when no profile cue fires (CLAUDE.md 1.3)
+
+limits:
+  max_chars: 500               # longer queries -> safe default plan (never parsed)
+  max_default_chars: 300       # text kept in the safe default plan (lexical + embed)
+  max_embed_chars: 300
+  max_lexical_terms: 24
+  fallback_min_chars: 8        # a fallback hook is only asked for "non-trivial" queries
+  fallback_min_residue_tokens: 2   # ... with at least this many words the rules did not explain
+
+# Injection-like input is never interpreted: it gets the safe default plan.
+reject_patterns:
+  - "ignore (?:all |any )?(?:the )?(?:previous|prior|above|earlier) (?:instructions?|prompts?|rules?)"
+  - "disregard (?:all |any )?(?:the )?(?:previous|prior|above) "
+  - "system prompt"
+  - "you are (?:now )?(?:a|an|the) "
+  - "act as (?:a|an) "
+  - "<\\s*/?\\s*(?:script|system|assistant|user)\\b"
+  - "```"
+  - "\\{\\{|\\}\\}"
+  - "\\$\\("
+  - "(?:以前|これまで|上記|前)の(?:指示|命令|プロンプト)を無視"
+  - "システムプロンプト"
+  - "指示を無視"
+
+approx:                         # "around 2 kg" / "mass 2 kg": a soft boost on [v - w, v + w]
+  rel_tol: 0.1
+  abs_floor: 0.01
+  boost_weight: 1.0
+
+# ------------------------------------------------------------------------------------ units
+# A number directly followed by one of these surfaces carries that unit; `factor` converts it to
+# the canonical SI unit of the field. dimension "time" is recognized only to be ignored.
+units:
+  kg:   {dimension: mass, factor: 1.0, surfaces: [kg, kgs, kilo, kilos, kilogram, kilograms, キログラム, キロ]}
+  g:    {dimension: mass, factor: 0.001, surfaces: [g, gram, grams, グラム]}
+  mg:   {dimension: mass, factor: 0.000001, surfaces: [mg, milligram, milligrams, ミリグラム]}
+  lb:   {dimension: mass, factor: 0.45359237, surfaces: [lb, lbs, pound, pounds, ポンド]}
+  n:    {dimension: force, factor: 1.0, surfaces: ["n", newton, newtons, ニュートン]}
+  kn:   {dimension: force, factor: 1000.0, surfaces: [kn, kilonewton, kilonewtons, キロニュートン]}
+  mps2: {dimension: acceleration, factor: 1.0, surfaces: ["m/s2", "m/s^2", mps2, "m/s/s", メートル毎秒毎秒]}
+  mps:  {dimension: velocity, factor: 1.0, surfaces: ["m/s", mps, "m/sec", "m per second", "meters per second", "metres per second", メートル毎秒, "メートル/秒"]}
+  mmps: {dimension: velocity, factor: 0.001, surfaces: ["mm/s", mmps, "mm per second", "millimeters per second", "millimetres per second", ミリメートル毎秒]}
+  cmps: {dimension: velocity, factor: 0.01, surfaces: ["cm/s", cmps, "cm per second", "cm per sec", "centimeters per second", "centimetres per second", センチメートル毎秒, センチ毎秒]}
+  percent: {dimension: ratio, factor: 0.01, surfaces: ["%", パーセント, percent]}
+  wari: {dimension: ratio, factor: 0.1, surfaces: [割]}   # "9割" = 0.9
+  db:   {dimension: db, factor: 1.0, surfaces: [db, デシベル]}
+  s:    {dimension: time, factor: 1.0, surfaces: [s, sec, secs, second, seconds, 秒]}
+  ms:   {dimension: time, factor: 0.001, surfaces: [ms, msec, millisecond, milliseconds, ミリ秒]}
+
+dimension_default_quantity:     # a unit alone implies its quantity ("2 kg以上" -> mass)
+  mass: mass
+  force: contact_force
+  acceleration: gravity
+  velocity: slip_velocity
+  db: snr
+
+# --------------------------------------------------------------------------------- quantities
+# field: dotted SegmentDocument path (must be a numeric FILTERABLE_FIELD); dimension "none" takes
+# no unit, "ratio" accepts "%". valid_min/valid_max: values outside are dropped with a note.
+# hints: lexical words added when the bound is at least/at most as strict as the threshold.
+quantities:
+  mass:
+    field: params.object_mass_kg
+    dimension: mass
+    valid_min: 0.0
+    valid_max: 1000.0
+    hints:
+      - {bound: gte, threshold: 0.65, text: heavy}   # = qualifiers.heavy.gte (calibration guard)
+      - {bound: lte, threshold: 0.1, text: light}    # = qualifiers.light.lte
+  friction:
+    field: params.surface_friction
+    dimension: none
+    valid_min: 0.0
+    valid_max: 10.0
+    hints:
+      - {bound: lte, threshold: 0.5, text: low friction}
+      - {bound: gte, threshold: 1.0, text: high friction}
+  gravity:
+    field: params.gravity_mps2
+    dimension: acceleration
+    valid_min: 0.0
+    valid_max: 100.0
+  disturbance_force:
+    field: params.disturbance_force_n
+    dimension: force
+    valid_min: 0.0
+    valid_max: 10000.0
+  contact_force:
+    field: sensor_stats.peak_contact_force_n
+    dimension: force
+    valid_min: 0.0
+    valid_max: 100000.0
+  stability:
+    field: params.physics_stability_score
+    dimension: ratio
+    valid_min: 0.0
+    valid_max: 1.0
+  slip_velocity:
+    field: sensor_stats.peak_slip_velocity_mps
+    dimension: velocity
+    valid_min: 0.0
+    valid_max: 100.0
+  torque_ratio:
+    field: sensor_stats.max_joint_torque_ratio
+    dimension: ratio
+    valid_min: 0.0
+    valid_max: 100.0
+  snr:
+    field: sensor_stats.sensor_snr_db
+    dimension: db
+    valid_min: -100.0
+    valid_max: 200.0
+  anomaly_score:
+    field: sensor_stats.anomaly_score
+    dimension: none
+    valid_min: -100.0
+    valid_max: 100.0
+
+# Qualitative adjectives -> a numeric constraint (explicit numbers on the same field win).
+# The bands are CALIBRATED to the generator's domain-randomization spec (configs/sim/dr/default.yaml;
+# tests/unit/search/test_router_calibration.py re-derives them analytically on every run), so each
+# hard band matches roughly 10-40 % of the corpus. A band above the generator's maximum would make
+# "a heavy box" return 0 hits (the former `heavy: mass >= 1.5 kg` equalled the DR maximum 1.5).
+#   mass     log-uniform [0.05, 1.5]: heavy >= 0.65 kg = the 75th percentile (0.05*30^0.75 = 0.641,
+#            rounded; 24.6 % of the spec, 24.5 % of bench-small); light <= 0.1 kg (20.4 % / 20.0 %)
+#   friction uniform [0.2, 1.5]: low <= 0.5 (23.1 % / 23.5 %; the old 0.3 matched 7.7 % / 8.0 %),
+#            high >= 1.0 (38.5 % / 38.0 %)
+#   stability is an outcome (not in the DR spec), so it stays a soft boost.
+# "heavy" is a HARD filter on purpose (tests/fixtures/plans/ja_numeric_filter_drop.json).
+qualifiers:
+  heavy:         {quantity: mass, gte: 0.65, mode: hard}
+  light:         {quantity: mass, lte: 0.1, mode: hard}
+  low_friction:  {quantity: friction, lte: 0.5, mode: hard}
+  high_friction: {quantity: friction, gte: 1.0, mode: hard}
+  stable:        {quantity: stability, gte: 0.9, mode: soft, weight: 1.0}
+
+# ------------------------------------------------------------------------------- comparators
+# position pre = before the number ("below 0.3", ">= 2 kg"), post = after number + unit
+# ("0.3以下", "2 kg or more"). `quantity` (optional) is implied by the word ("heavier than").
+# ge/le are inclusive; gt/lt are strict (encoded with math.nextafter, the schema has gte/lte
+# only); approx -> soft boost; exact -> hard eq. A number without comparator is a value statement.
+comparators:
+  - {position: post, kind: ge, surfaces: [以上, "or more", "or higher", "or greater", "or above", "or over", "or better", "and above", "and over", "and up", "and higher", "and more", "+", を下回らない, 下回らない, を割らない, 割らない]}
+  - {position: post, kind: gt, surfaces: [超, 超える, を超える, を超えた, を超えて, 超えて, を超えている, 超えている, より大きい, より大きな, より大きく, より多く, より高く,  よりも大きい, より多い, より高い, よりも高い, より上, 上回る, を上回る, 上回った, を上回って, 上回って, を上回っている]}
+  - {position: post, kind: le, surfaces: [以下, 以内, "or less", "or lower", "or below", "or under", "and below", "and under", "and lower", "and less", "or fewer", "or smaller", まで, を超えない, 超えない, を超えず, 超えず, を上回らない, 上回らない]}
+  - {position: post, kind: lt, surfaces: [未満, より小さい, より小さな, より小さく, より少なく, より低く,  よりも小さい, より少ない, より低い, よりも低い, より下, 下回る, を下回る, 下回った, を下回って, 下回って, を下回っている]}
+  - {position: post, kind: approx, surfaces: [前後, 程度, くらい, ぐらい, 付近, 近辺, ほど, 近く, あたり, "or so", ish]}
+  - {position: post, kind: exact, surfaces: [ちょうど, ぴったり, きっかり, 丁度]}
+  - {position: post, kind: ge, quantity: mass, surfaces: ["or heavier"]}
+  - {position: post, kind: le, quantity: mass, surfaces: ["or lighter"]}
+  - {position: post, kind: gt, quantity: mass, surfaces: [より重い, よりも重い]}
+  - {position: post, kind: lt, quantity: mass, surfaces: [より軽い, よりも軽い]}
+  - {position: pre, kind: ge, surfaces: ["≥", "≧", ">=", "=>", "at least", atleast, "no less than", "not less than", "minimum of", minimum, min, "greater than or equal to", "more than or equal to", "larger than or equal to", "higher than or equal to", "at or above", "no lower than", "not lower than", "no smaller than", 最低, 少なくとも, 最小]}
+  - {position: pre, kind: gt, surfaces: [">", above, over, "greater than", "more than", "higher than", "larger than", "bigger than", exceeding, exceeds, exceed, exceeded, beyond, "in excess of", "upwards of", 超過]}
+  - {position: pre, kind: le, surfaces: ["≤", "≦", "<=", "=<", "at most", atmost, "no more than", "not more than", "maximum of", maximum, max, "up to", "less than or equal to", "smaller than or equal to", "lower than or equal to", "not exceeding", "no greater than", "not greater than", "at or below", "no higher than", "not higher than", "no larger than", "not above", 最大, 多くても, せいぜい]}
+  - {position: pre, kind: lt, surfaces: ["<", below, under, "less than", "lower than", "smaller than", "fewer than", beneath, "shy of"]}
+  - {position: pre, kind: approx, surfaces: ["~", "≈", 約, およそ, ほぼ, だいたい, 大体, 概ね, around, about, approximately, approx, roughly, near, nearly, "close to", circa]}
+  - {position: pre, kind: exact, surfaces: ["=", "==", exactly, "equal to", equals, precisely, ちょうど, ぴったり]}
+  - {position: pre, kind: ne, surfaces: ["!=", "≠", "<>", "/=", "not equal to", "not equals", "does not equal", "doesn't equal", "unequal to", "different from", "differs from"]}
+  - {position: post, kind: ne, surfaces: [と等しくない, に等しくない, とは異なる, と異なる, 以外, ではない値]}
+  - {position: pre, kind: gt, quantity: mass, surfaces: ["heavier than", "more massive than", "weighs more than", "weighing more than", "weighing over"]}
+  - {position: pre, kind: lt, quantity: mass, surfaces: ["lighter than", "weighs less than", "weighing less than"]}
+
+ranges:
+  joiners: [から, "〜", "~", "-", "to", "…", "..."]       # "1から3", "1〜3", "1-3", "1 to 3"
+  between_words: [between, from]                          # consumed when directly before the first number
+  between_joiners: [and, "&", と, から, to]               # joiners that need a leading "between"
+  jp_between_end: [の間, の間の, の間で, の範囲, の範囲内, あいだ]  # allows "と" as a joiner
+  trailing_words: [まで, の間, の間の, の間で, の範囲内, の範囲, inclusive, inclusively]
+  max_quantity_distance: 40       # chars between a quantity mention and its number
+  max_following_distance: 8       # chars between a number clause and a quantity after it
+  bridge_words: [is, are, was, were, be, of, to, the, a, an, with, has, have, が, は, の, を, に, で, も, ":", "：", "="]
+  # plain values joined by a disjunction word are a numeric `in` ("1 kg or 2 kg", "1kgか2kg");
+  # a disjunction of RANGES ("0.3以下か0.8以上") is inexpressible and yields no filter
+  # connectives of one numeric chain ("at least 2 but less than 5 kg"); comparators, units and the
+  # joiners above count as connective words too (see NumericParser._linked)
+  chain_words: [and, or, but, yet, while, also, then, "and also", "but also", "as well as", whereas, ",", "、", かつ, または, もしくは, あるいは, 或いは, か, で, ただし, しかも, そして, ",かつ"]
+  # recognised unit words the router cannot convert: the clause is dropped (never read as the default unit)
+  unsupported_units: [oz, ounce, ounces, ton, tons, tonne, tonnes, stone, mn, un, kgf, gf, lbf, dyn, dyne, dynes, mm, cm, m, km, meter, meters, metre, metres, inch, inches, ft, feet, オンス, トン, ミリメートル, センチメートル, メートル, キロメートル, インチ, フィート, mm, ヤード, マイル]
+  inclusive_tails: ["or equal", "or equal to", "and equal", "and equal to", "or same", "or the same", を含む, 含む, 含めて, "inclusive", "inclusively"]
+  or_joiners: [or, か, または, もしくは, あるいは, 或いは, "or else", "either"]
+
+negation:
+  # A negated mention (event, failure, robot, task, control mode, ...) is DROPPED, never turned into
+  # its positive filter: the plan schema has no negated filter ("no slip" must not filter slip).
+  # The same words before a numeric clause flip its comparator ("not over 2 kg" -> <= 2 kg).
+  pre: [not, "no", neither, nor, never, without, non, isn't, wasn't, didn't, doesn't, aren't, weren't, "did not", "does not", "is not", "was not", "are not", "were not", cannot, can't, couldn't, hasn't, haven't, "free of", "free from", zero, "other than", except, "except for", excluding, "aside from", "apart from", besides, "instead of", "rather than", "absence of", "lack of", lacking, avoid, avoiding, "devoid of", "do not", don't, "will not", won't, "should not", shouldn't, "must not"]
+  fillers: [any, a, an, the, single, major, visible, real, "any kind of", "any sort of", "sign of", "signs of", "evidence of", "trace of", "traces of", "instance of", "instances of", "occurrence of", "occurrences of"]
+  post: [ことなく, こともなく, ことはない, ことがない, こともない, ことなし, ない, なかった, なく, ません, いない, いなかった, いなく, いません, ませんでした, ていません, ておりません, ていない, てない, ておらず, していない, しなかった, しない, せず, 以外, を除, 除く, 除い, 除外, 抜き, なし, 無し, ナシ, 無い, 無く, ゼロ, 皆無, フリー, ではない, でない, じゃない, ではなく, でなく, じゃなく, ではありません, 以外の, でもない, でもなく, でもありません]
+  post_words: [free, absent, none, nil, zero, "false", "is absent", "are absent", "not present", excluded, never, "does not", "doesn't", "did not", "didn't", "do not", "don't", cannot, "can't", "will not", "won't"]
+  post_literals: ["no", "off", "0", "f"]
+  numeric_post: [ではない, でない, じゃない, ではなく, でなく, じゃなく, ではありません, でもない, じゃありません]
+  chain_joiners: [or, and, nor, "&", ",", "、", か, や, と, も, でも, または, もしくは, および, あるいは, 或いは, "・", ならびに, 及び, "or else", "and or"]
+  # "滑りはない", "滑りが起きていない", "滑りは出ていません": mention + particle? + verb stem? + negator
+  post_particles: [は, も, が, の]
+  post_verbs: [起き, 起こ, 発生, 生じ, 出, 見られ, あり, 入ってい, 伴って]
+
+# ---------------------------------------------------------------------------------- events
+events:
+  single_gap: 0           # EventQuery.max_gap of a single event
+  immediate_gap: 2        # "right after", "直後": CLAUDE.md 4.6 example near(.., .., 2)
+  sequence_gap: 5         # "then", "followed by", "その後"
+  unordered_gap: 3        # "and", "と", "同時に"
+  max_explicit_gap: 50    # "within N events" is clamped to this
+  max_connector_chars: 40
+  max_unordered_chars: 12
+  explicit_gap_patterns:
+    - "within (?P<n>[0-9]+) (?:events?|event tokens?|steps?)"
+    - "(?:max |maximum )?(?:gap|slop) (?:of )?(?P<n>[0-9]+)"
+    - "(?P<n>[0-9]+|[〇一二三四五六七八九十]+) ?(?:個|つ)?以内の?イベント"
+    - "(?P<n>[0-9]+|[〇一二三四五六七八九十]+) ?イベント以内"
+    - "イベント(?:間隔)?(?:は)? ?(?P<n>[0-9]+|[〇一二三四五六七八九十]+) ?(?:個|つ)?以内"
+    - "(?P<n>[0-9]+) (?:events?|イベント) (?:apart|gap|away)"
+  # direction: forward = mention i then mention i+1; backward = mention i+1 then mention i.
+  # Note the English/Japanese asymmetry: "B after A" and "AのあとにB" both mean A then B.
+  connectors:
+    - {direction: forward, immediate: true, surfaces: ["right before", "immediately before", "just before", "directly before", "immediately followed by", "directly followed by", "just followed by", "and then immediately", "then immediately", "and immediately", "immediately afterwards", "immediately afterward", 直後に, 直後で, 直後には, 直後, 途端に, 途端, とたんに, すぐに, すぐ]}
+    - {direction: backward, immediate: true, surfaces: ["right after", "immediately after", "just after", "directly after", "soon after", "shortly after", 直前に, 直前で, 直前には, 直前, の手前で, の手前に, 手前で, 手前に]}
+    - {direction: forward, immediate: false, surfaces: [then, "and then", "followed by", followed, next, afterwards, afterward, "after that", "after which", subsequently, before, "prior to", "leading to", later, "→", "->", "=>", ">>", ">", "and finally", finally, lastly, "and lastly", eventually, second, third, "and afterwards", "and afterward", "and later", その後, そのあと, のあと, の後, あとに, 後に, 後で, のち, してから, た後, 続いて, 続けて, 次に, 最後に, 最終的に, が先で, が先に, 先に, そして]}
+    - {direction: backward, immediate: false, surfaces: [after, following, "preceded by", once, "as soon as", の前に, 前に, より前に, に先立, のまえに, する前]}
+    - {direction: unordered, immediate: false, surfaces: [and, "&", with, "together with", "along with", "as well as", plus, simultaneously, "at the same time", concurrently, 同時に, 同時, と, や, および, かつ, 、, ","]}
+  leading_forward_patterns:     # "after a force spike, slip ..." (cue before the first mention)
+    - "(?:after|once|following|upon) (?:an? |the )?$"
+    - "(?:の後|のあと|後に|してから)[、,]? ?$"
+  # A force-spike event means a large contact force even without a number (CLAUDE.md 4.6 / 1.2).
+  boosts:
+    - tokens: [FORCE_SPIKE_X, FORCE_SPIKE_Y, FORCE_SPIKE_Z]
+      field: sensor_stats.peak_contact_force_n
+      gte: 40.0
+      weight: 0.5
+  failure_events:               # a standalone failure word also queries its event
+    slip: TANGENTIAL_SLIP
+    drop: OBJECT_DROP
+    collision: COLLISION_UNEXPECTED
+  # "A, B and C in that order": the enumerated events are an ordered chain (slop = sequence_gap)
+  order_markers: ["in that order", "in this order", "in the same order", "in sequence", sequentially, の順で, の順に, の順番で, 順番に, 順に, の順]
+  # a generic event named with an axis is the axis-specific one ("force spiked sideways along x")
+  axis_refine:
+    - base: FORCE_SPIKE_Z
+      tokens: {x: FORCE_SPIKE_X, y: FORCE_SPIKE_Y, z: FORCE_SPIKE_Z}
+      after:
+        - "^ (?:(?:sideways|laterally|horizontally|along|in|on|the) )*(?P<axis>[xyz])(?: axis| direction)?(?![a-z0-9])"
+      before:
+        - "(?P<axis>[xyz]) ?(?:軸|方向)(?:の|に|へ|で)?$"
+  # a bare "把持" is the grasp task word; inside an explicit sequence ("まず把持、次に...") it is the event
+  promotions:
+    - {category: task, id: grasp, token: GRASP_ACQUIRED}
+
+# ---------------------------------------------------------------------------------- profile
+# Score each profile, take the max; ties resolve in `priority` order (CLAUDE.md 1.3).
+profiles:
+  priority: [training_data_mining, sensor_anomaly_debug, sim_config_match, scene_discovery]
+  scene_baseline: 0.5          # added to default_profile so it wins when no cue fires
+  weights:
+    sequence_events: 3.0        # sensor: an ordered chain of >= 2 events
+    sensor_event_token: 1.0     # sensor: per distinct sensor-type event token
+    sensor_cue: 1.5             # sensor: per cue word (capped)
+    sensor_cue_cap: 3.0
+    sensor_stats_filter: 1.0    # sensor: per constrained sensor_stats field (capped)
+    sensor_stats_cap: 2.0
+    train_explicit: 4.0
+    train_soft: 1.5
+    train_stability: 1.0
+    config_explicit: 3.0
+    config_value_statement: 2.0
+    config_pure_params: 2.0     # only params.* constraints, nothing descriptive
+    scene_visual: 1.0
+    scene_descriptive: 1.0
+    scene_failure: 0.5
+  sensor_event_tokens: [FORCE_SPIKE_X, FORCE_SPIKE_Y, FORCE_SPIKE_Z, TANGENTIAL_SLIP, TORQUE_SATURATION, JOINT_LIMIT_HIT]
+  cues:
+    sensor: [oscillation, oscillating, vibration, jitter, chatter, unstable, instability, anomaly, anomalous, abnormal, waveform, "time series", sensor, "force profile", "force trace", dtw, 振動, 不安定, 異常, 波形, 時系列, センサ, 力覚, ビビり, 発振, チャタリング]
+    training_explicit: ["training data", "training set", "training dataset", "for training", "imitation learning", "behavior cloning", "behaviour cloning", vla, "fine tune", "fine tuning", finetune, finetuning, demonstration, demonstrations, dataset, curate, curated, "data mining", 学習データ, 学習用, 訓練データ, 模倣学習, ファインチューニング, 微調整, デモンストレーション, デモ, データセット, データマイニング, キュレーション]
+    training_soft: [diverse, diversity, variety, varied, clean, "high quality", "well behaved", corrupted, penetration, "low noise", "noise free", 多様, バリエーション, クリーン, きれい, 高品質, ノイズが少ない, 低ノイズ, 貫通]
+    config_explicit: ["same settings", "same setting", "same parameters", "same params", "similar settings", "similar parameters", "similar config", "same config", "same configuration", "matching parameters", "match parameters", "parameter match", "param match", "same setup", "similar setup", "same robot setup", 同じ設定, 同じパラメータ, 同一設定, 近い設定, 近いパラメータ, 似た設定, パラメータが近い, パラメータ一致, 設定が近い, 設定と同じ, 同じ条件, 同条件, 近い条件, 類似設定, 類似条件]
+
+# ---------------------------------------------------------------------------------- lexical
+lexical:
+  # glossary categories whose canonical English form is emitted into lexical_query
+  categories: [event, failure_mode, object, descriptor, qualifier, quantity, task_generic]
+  # CJK tokens with these dictionary-form POS (first level) survive when unknown to the glossary
+  ja_pos_keep: [名詞, 動詞, 形容詞, 形状詞]
+  ja_pos_skip_second: [非自立可能, 数詞, 代名詞, 接尾, 助数詞]
+  ja_stopwords: [シーン, 場面, もの, こと, ケース, エピソード, データ, 検索, 探す, 表示, 見る, 見せる, ください, 物体, オブジェクト, 対象, 上位, 件, 状態, とき, 時, 場合, よう, ため, 以前, 条件, 例, 的, 内, 間, 中, 後, 前, 直, 付, 毎, 他, 先, 方, 自体, 全体, 発生, 起こる, 起きる, 生じる, する, いる, ある, なる, できる]
+  en_stopwords: [without, never, non, free, neither, nor, either, yet, but, "false", "true", above, below, beneath, exceeding, exceeds, beyond, approximately, roughly, approx, exactly, precisely, equal, equals, greater, larger, bigger, higher, lower, smaller, fewer, heavier, lighter, maximum, minimum, max, min, a, an, the, of, in, "on", at, to, for, with, and, or, that, which, where, when, while, is, are, was, were, be, been, being, show, find, me, my, i, we, you, it, its, this, these, those, there, here, episode, episodes, scene, scenes, segment, segments, clip, clips, case, cases, search, get, give, list, all, any, some, please, by, from, as, than, then, followed, after, before, within, events, event, object, objects, item, items, top, results, result, what, who, how, do, does, did, has, have, had, not, "no", but, if, into, onto, up, down, out, over, under, about, around, between, per, each, every, more, most, less, least, only, also, very, just, can, could, would, should, will, may, might, must, occurs, occur, occurred, happens, happen, happened, where, one, two, three, so, such, via, using, use]
+
+# ------------------------------------------------------------------------------- number words
+# Spelled numbers. They count as a number only next to a unit or a comparator ("ten newtons",
+# "nine tenths or better", "半キロ"), so "one of the" or "second" never becomes a bound.
+number_words:
+  zero: 0
+  one: 1
+  two: 2
+  three: 3
+  four: 4
+  five: 5
+  six: 6
+  seven: 7
+  eight: 8
+  nine: 9
+  ten: 10
+  eleven: 11
+  twelve: 12
+  fifteen: 15
+  twenty: 20
+  thirty: 30
+  forty: 40
+  fifty: 50
+  sixty: 60
+  seventy: 70
+  eighty: 80
+  ninety: 90
+  hundred: 100
+  "a hundred": 100
+  "one hundred": 100
+  thousand: 1000
+  "a thousand": 1000
+  "half a": 0.5
+  half: 0.5
+  "a half": 0.5
+  "one tenth": 0.1
+  "two tenths": 0.2
+  "three tenths": 0.3
+  "four tenths": 0.4
+  "five tenths": 0.5
+  "six tenths": 0.6
+  "seven tenths": 0.7
+  "eight tenths": 0.8
+  "nine tenths": 0.9
+  半: 0.5
+
+# ---------------------------------------------------------------------------------- rewrites
+# Regex rewrites of the normalized query, applied in order after spelling repair. They turn
+# idioms into forms the numeric rules already understand.
+rewrites:
+  - {pattern: "(?<!half )\\ban? (kilograms?|kilos?)\\b", replace: "1 kg"}
+  - {pattern: "毎秒 ?([0-9.]+) ?(?:センチメートル|センチ|cm)", replace: "\\1 cm/s"}
+  - {pattern: "毎秒 ?([0-9.]+) ?(?:ミリメートル|ミリ|mm)", replace: "\\1 mm/s"}
+  - {pattern: "毎秒 ?([0-9.]+) ?(?:メートル|m)(?![a-z])", replace: "\\1 m/s"}
+  # "torque or velocity control" = "torque control or velocity control"
+  - {pattern: "\\b(position|velocity|torque|impedance) (or|and) (position|velocity|torque|impedance) (control|controlled|ctrl|mode)\\b", replace: "\\1 control \\2 \\3 control"}
+
+# ------------------------------------------------------------------------------------- typos
+# Conservative spelling repair over the closed domain vocabulary (glossary + units + comparators +
+# connectors + profile cues). Never touches known words, numbers or words shorter than min_length.
+typos:
+  enabled: true
+  min_length: 5
+  max_distance: 1
+  substitution_length: 8     # below this a typo is a missing / extra / swapped letter, never a substitution
+  long_length: 10
+  long_max_distance: 2
+  same_first_letter: true
+  protected: []

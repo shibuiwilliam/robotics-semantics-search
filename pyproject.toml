@@ -29,6 +29,7 @@ dependencies = [
     "sudachidict-core",
     "filelock",
     "pyyaml",
+    "h5py>=3.16.0",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +38,8 @@ ml-local = [
     "transformers",
     "sentence-transformers",
     "safetensors",
+    "torchvision",  # SmolVLM2 processor (captioner bake-off, ADR-0004)
+    "num2words",    # SmolVLM2 processor
     "mlx; sys_platform == 'darwin'",
     "mlx-lm; sys_platform == 'darwin'",
     "mlx-vlm; sys_platform == 'darwin'",
@@ -64,6 +67,7 @@ dev = [
     "types-PyYAML",
     "hypothesis",
     "pytest-timeout",
+    "pytest-playwright>=0.10.0",
 ]
 
 [build-system]
@@ -78,6 +82,9 @@ packages = ["src/robosearch"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+# Never lint or reformat the vendored Menagerie submodule, docs, or notebooks (an accidental
+# repo-wide `ruff format` once rewrote third_party files and IDEATION.md).
+extend-exclude = ["third_party", "*.md", "*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "NPY", "RUF", "TID"]
@@ -120,6 +127,8 @@ markers = [
     "gpu: Linux/CUDA only",
     "vespa: needs a running Vespa (Docker)",
     "api: hits a paid API; never run by default",
+    "ranking_eval: ranking, skew and latency evaluation (real-data parts also carry `models`)",
+    "ui: browser smoke tests (Playwright); skipped when the browser binaries are not installed",
 ]
 
 # ------------------------------------------------------- import-linter

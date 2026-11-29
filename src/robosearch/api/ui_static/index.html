@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoboSearch</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>RoboSearch</h1>
+    <p class="subtitle">Search, inspect and rate simulation segments on this machine.</p>
+  </header>
+
+  <div id="server-banner" class="banner banner-error" role="alert" hidden></div>
+  <div id="feedback-banner" class="banner" role="status" hidden></div>
+  <noscript><p class="banner banner-error">This page needs JavaScript.</p></noscript>
+
+  <main>
+    <form id="search-form" novalidate>
+      <div class="row">
+        <label for="query">Query (English or <span lang="ja">日本語</span>)</label>
+        <input id="query" class="grow" type="search" autocomplete="off"
+               placeholder="grasp then slip / 滑ったエピソード">
+        <button type="submit" id="search-button">Search</button>
+      </div>
+      <div class="row">
+        <label for="profile">Ranking profile</label>
+        <select id="profile">
+          <option value="">auto (chosen from the query)</option>
+          <option value="scene_discovery">scene_discovery</option>
+          <option value="sensor_anomaly_debug">sensor_anomaly_debug</option>
+          <option value="training_data_mining">training_data_mining</option>
+          <option value="sim_config_match">sim_config_match</option>
+        </select>
+        <label for="top-k">Results</label>
+        <input id="top-k" type="number" min="1" max="50" step="1" value="10">
+      </div>
+      <details id="filters">
+        <summary>Parameter filters (exact)</summary>
+        <div class="filter-grid">
+          <fieldset>
+            <legend>Object mass [kg]</legend>
+            <label>min <input type="number" step="any" data-filter="params.object_mass_kg" data-bound="gte"></label>
+            <label>max <input type="number" step="any" data-filter="params.object_mass_kg" data-bound="lte"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Surface friction</legend>
+            <label>min <input type="number" step="any" data-filter="params.surface_friction" data-bound="gte"></label>
+            <label>max <input type="number" step="any" data-filter="params.surface_friction" data-bound="lte"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Disturbance force [N]</legend>
+            <label>min <input type="number" step="any" data-filter="params.disturbance_force_n" data-bound="gte"></label>
+            <label>max <input type="number" step="any" data-filter="params.disturbance_force_n" data-bound="lte"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Peak contact force [N]</legend>
+            <label>min <input type="number" step="any" data-filter="sensor_stats.peak_contact_force_n" data-bound="gte"></label>
+            <label>max <input type="number" step="any" data-filter="sensor_stats.peak_contact_force_n" data-bound="lte"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Physics stability (0 to 1)</legend>
+            <label>min <input type="number" step="any" data-filter="params.physics_stability_score" data-bound="gte"></label>
+            <label>max <input type="number" step="any" data-filter="params.physics_stability_score" data-bound="lte"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Robot and task</legend>
+            <label>robot model <input type="text" data-filter="params.robot_model" data-bound="eq"></label>
+            <label>task type <input type="text" data-filter="params.task_type" data-bound="eq"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Outcome</legend>
+            <label>task success
+              <select data-filter="params.task_success" data-bound="eq" data-kind="boolean">
+                <option value="">any</option>
+                <option value="true">success</option>
+                <option value="false">failure</option>
+              </select>
+            </label>
+            <label>failure mode
+              <select data-filter="params.failure_mode" data-bound="eq">
+                <option value="">any</option>
+                <option value="none">none</option>
+                <option value="slip">slip</option>
+                <option value="drop">drop</option>
+                <option value="collision">collision</option>
+                <option value="timeout">timeout</option>
+                <option value="divergence">divergence</option>
+              </select>
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Control mode</legend>
+            <label>ctrl mode
+              <select data-filter="params.ctrl_mode" data-bound="eq">
+                <option value="">any</option>
+                <option value="position">position</option>
+                <option value="velocity">velocity</option>
+                <option value="torque">torque</option>
+                <option value="impedance">impedance</option>
+              </select>
+            </label>
+          </fieldset>
+        </div>
+      </details>
+    </form>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <p id="summary" class="summary"></p>
+
+    <div class="layout">
+      <section aria-label="Search results">
+        <div class="row">
+          <label for="export-format">Download format</label>
+          <select id="export-format">
+            <option value="parquet">Parquet</option>
+            <option value="hdf5">HDF5</option>
+            <option value="lerobot_v3">LeRobot v3.0 style (not verified with lerobot)</option>
+          </select>
+        </div>
+        <ol id="results" class="results"></ol>
+      </section>
+      <aside id="viewer" aria-label="Segment viewer" hidden>
+        <h2 id="viewer-title"></h2>
+        <video id="video" controls muted playsinline preload="metadata"></video>
+        <div class="row">
+          <label><input type="checkbox" id="loop"> Loop the segment</label>
+        </div>
+        <p id="video-status" class="status" role="status"></p>
+        <canvas id="plot" width="640" height="440" role="img"
+                aria-label="Telemetry of the selected segment"></canvas>
+        <p id="plot-status" class="status" role="status"></p>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

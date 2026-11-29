@@ -1,0 +1,64 @@
+# Exact Subsequence DTW reranking (src/robosearch/search/dtw_reranker.py; P3-01; CLAUDE.md 4.6 C).
+# Loaded and validated by robosearch.search._dtw.config.load_dtw_config.
+#
+# Normalization policy (documented in src/robosearch/search/_dtw/__init__.py):
+#   feature(c, t) = canonical_50hz(c, t) / scale_c          (NO z-normalization of the window)
+#   cost(i, j)    = sum_c weight_c * min(|q(i,c) - x(j,c)|, cost_clip)   (weights sum to 1)
+# i.e. amplitude-aware: a 40 N force spike is far from a 2 N one (20 N scale -> 1.9 units),
+# while channels of different units become comparable through their scale. Scales are fixed
+# corpus constants (never derived from the query or the candidate), so the distance is comparable
+# across queries and candidates. Rounded typical amplitudes of canonical_50hz measured on the
+# first 100 bench-small episodes (p90..p99 of the active range; the std is dominated by spikes).
+version: 1
+
+sample_rate_hz: 50          # canonical_50hz; the query waveform has the same rate
+
+band_ratio: 0.15            # Sakoe-Chiba radius r = floor(band_ratio * M) around the path's OWN
+                            # start diagonal (see _dtw/__init__.py), M = query length in samples
+cost_clip: 4.0              # per-sample, per-channel |dq - dx| is truncated at this many scales
+
+channels:                   # canonical channel (or the derived ee_lin_vel_norm) -> scale, weight
+                            # total_normal_force_n is REQUIRED here and as xcorr.channel: the
+                            # force features read it (a missing distance would read as 0.0)
+  total_normal_force_n:    {scale: 20.0, weight: 1.0}   # N
+  total_tangent_force_n:   {scale: 8.0,  weight: 0.5}   # N
+  max_slip_vel_mps:        {scale: 0.05, weight: 1.0}   # m/s
+  max_torque_load_ratio:   {scale: 0.3,  weight: 0.5}   # unitless
+  ee_lin_vel_norm:         {scale: 0.15, weight: 1.0}   # m/s, derived from ee_lin_vel_{x,y,z}
+
+query:
+  min_len_samples: 10       # shorter query (0.2 s at 50 Hz) -> no match
+  max_len_sec: 4.0         # longer query -> no match (cost grows ~ M^3)
+  inactive_level_scaled: 0.001  # a channel whose query is ~0 everywhere (max |q| / scale below
+                                # this) was not supplied by the caller and is dropped from the cost
+  min_range_scaled: 0.001   # an active channel varies if (max - min) / scale >= this; a query in
+                            # which no active channel varies is flat -> no match
+
+window:
+  pad_sec: 0.5              # candidate window = segment interval +- pad_sec ...
+  min_query_ratio: 1.15     # ... extended symmetrically to >= min_query_ratio * query duration
+  max_window_sec: 7.0       # ... capped here, centred (>= min_query_ratio * max_len_sec; 7 s = a 6 s
+                            # segment + 2 x pad_sec, so no sliding_6s segment is cut). Then, at an
+                            # episode boundary, SHIFTED into the episode (length is kept at
+                            # min(episode length, window length)), never shrunk.
+
+unmeasured:                 # raw values for a configured channel the query did not supply (its
+                            # query is ~0 everywhere, see query.inactive_level_scaled): these are
+                            # emitted explicitly instead of being left out (a missing entry reads
+                            # as 0.0 = 'perfect' downstream)
+  distance_fill: 4.0        # channel_distances[channel] = this; must be >= cost_clip (the worst)
+  xcorr_fill: 0.0           # xcorr_peak[xcorr.channel] when the correlation is undefined (no query
+                            # force, flat query/window): 0.0 = no evidence
+
+xcorr:
+  channel: total_normal_force_n
+  max_lag_sec: 0.2          # peak normalized cross-correlation is searched over |lag| <= this
+
+io:
+  workers: 8                # threads reading episodes + running the (nogil) kernel
+
+cache:                      # in-memory LRU of whole-episode canonical_50hz arrays (data only,
+                            # no open handles); 0 disables it. A rewritten episode (same URI,
+                            # new content) is only seen after DtwReranker.clear_cache().
+  max_mb: 256
+  max_episode_samples: 20000   # longer episodes (400 s) are read per window and never cached

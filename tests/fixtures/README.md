@@ -89,3 +89,9 @@ platform build; the unit tests therefore compare decoded arrays with tolerances 
 drift from signal drift.
 
 `README.md` (this file) is hand-written and is **not** part of `MANIFEST.json`.
+
+## Hand-curated directories
+
+`vlm/` (captioner bake-off data) and `phase4/` (feedback contract fixtures, validated by
+`tests/unit/schemas/test_feedback.py`) are not produced by `make_fixtures.py` and are skipped by its
+`--check`.

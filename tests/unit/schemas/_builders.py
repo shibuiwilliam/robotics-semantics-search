@@ -60,12 +60,22 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
     from datetime import UTC, datetime
 
     from robosearch.schemas import (
+        AssignmentArm,
+        AssignmentRecord,
         CandidateInputs,
         DomainRandParams,
+        EntryPoint,
         EpisodeRecord,
         EventQuery,
         FeatureLog,
+        FeedbackAction,
+        FeedbackEvent,
+        FeedbackOutcome,
+        FeedbackStatus,
+        FeedbackSubmission,
         FeedReport,
+        ImpressionItem,
+        ImpressionRecord,
         IndexManifest,
         LTRFeatureVector,
         ParsedSearchPlan,
@@ -90,6 +100,7 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         TimeInterval,
         VectorFieldManifest,
         VectorQuery,
+        assignment_bucket,
         feature_names,
         feature_spec_hash,
         query_hash_of,
@@ -137,7 +148,47 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         for n in feature_names()
     }
     features |= {"channel_hit_count": 2.0, "rrf_rank_score": 0.031}
+    event_id = "0123456789abcdef0123456789abcdef"
+    shown = ImpressionItem(segment_id="seg-1", episode_id=EPISODE_ID, rank=1)
+    bucket = assignment_bucket("0123456789ab", "q-1")
     instances: list[BaseModel] = [
+        FeedbackSubmission(
+            event_id=event_id,
+            query_id="q-1",
+            segment_id="seg-1",
+            action=FeedbackAction.play,
+            watched_sec=2.5,
+            client_timestamp=when,
+        ),
+        FeedbackEvent(
+            event_id=event_id,
+            query_id="q-1",
+            segment_id="seg-1",
+            action=FeedbackAction.export,
+            received_at=when,
+        ),
+        FeedbackOutcome(event_id=event_id, status=FeedbackStatus.accepted),
+        shown,
+        ImpressionRecord(
+            query_id="q-1",
+            timestamp=when,
+            entry_point=EntryPoint.search,
+            ranking_profile=RankingProfile.scene_discovery,
+            model_version=None,
+            corpus_name="bench",
+            items=(shown,),
+        ),
+        AssignmentRecord(
+            query_id="q-1",
+            timestamp=when,
+            ranking_profile=RankingProfile.scene_discovery,
+            experiment_id="0123456789ab",
+            treatment_share_bp=5000,
+            bucket=bucket,
+            arm=AssignmentArm.treatment if bucket < 5000 else AssignmentArm.control,
+            control_model_version=None,
+            treatment_model_version="model-t",
+        ),
         EpisodeRecord.model_validate(episode_data()),
         SimConfig.model_validate(sim_config_data()),
         DomainRandParams.model_validate(sim_config_data()["params"]),

@@ -1,0 +1,56 @@
+# VLM captioner stage (CLAUDE.md 2.2 cost-saving rule + 4.4 item 3, ADR-0004, risk R-4);
+# loaded by pipeline/vlm_captioner.py (validated pydantic loader, unknown keys rejected).
+#
+# The template caption stays canonical. This stage is OPTIONAL and OFF by default. When it runs,
+# only RENDERED segments that are `event_phase` or contain >= 1 physics event reach the VLM, a
+# rule-based post-check (R1-R9, Q1-Q5) vets the answer, and a rejected or failed caption is
+# replaced by the template caption. Model id / revision / max_new_tokens are NOT here: they are the
+# `captioner` row of configs/providers.yaml (ADR-0004: mlx_local, Qwen2-VL-2B-Instruct-4bit).
+
+enabled: false            # master switch: false -> no segment is eligible, no model is ever called
+event_phase_only: true    # ADR-0004: event_phase segments first; false adds sliding segments with events
+camera: third_person_cam  # lake camera of the keyframes (video_third_person_uri)
+fps: 30.0                 # container frame rate of the persisted mp4 (storage.video_io.DEFAULT_FPS)
+keyframes: 6              # frames per segment (CLAUDE.md 4.4: 4..8; ADR-0004 ablation: 6)
+event_frames: 4           # at most this many slots go to event times (earliest first); the rest are
+                          # uniform and include the first and last frame of the window (k - 2)
+min_frames: 2             # fewer persisted frames inside the window -> template fallback
+timeout_sec: 30.0         # per caption (the slowest observed Qwen2-VL caption took 0.86 s)
+max_new_tokens: 96        # the provider's decode cap (documented here: a caption without a final
+                          # sentence mark is treated as truncated, rule Q3)
+
+prompt:
+  # Prompt A2 (ADR-0004 decision 4): positive instruction only, human-readable facts (template
+  # vocabulary), no "do not mention" sentence (prompt B made the model invent events: 28/100 vs 6/100).
+  # Placeholders: {n_frames} {times} {max_words} {robot} {entities} {events} {peak_force} {success}.
+  max_words: 60
+  template: |-
+    These {n_frames} images are keyframes of one robot manipulation segment, taken at {times} from the episode start. Write a caption in English: 1 to 3 sentences, at most {max_words} words, describing what the robot does and what happens to the objects. The caption MUST be consistent with these ground-truth physics facts and must not contradict them:
+    - robot: {robot}
+    - scene entities: {entities}
+    - physics events in time order: {events}
+    - peak contact force: {peak_force}
+    - task success: {success}
+    Output only the caption text.
+
+check:
+  # Q2: more than this many words (60 + 10 %).
+  max_words: 66
+  # Q1: a sentence twice, or a shingle of this many words repeated; plus two loop guards: a short
+  # shingle occurring too often and the same word repeated back to back.
+  repeat_shingle_words: 6
+  loop_shingle_words: 3     # a shingle of this length occurring loop_shingle_min_count times
+  loop_shingle_min_count: 4
+  max_word_run: 3           # the same word this many times in a row
+  # Q5: more than this share of non-ASCII letters, or any CJK / kana / hangul character.
+  max_non_ascii_ratio: 0.05
+  # R9 tolerances: peak force in N (a value written as an integer gets the integer tolerance),
+  # keyframe / segment times in seconds, unitless numbers equal to a keyframe time or count.
+  force_tol_n: 0.06
+  force_tol_int_n: 0.5
+  time_tol_sec: 0.051
+  unitless_tol: 0.011
+  # Soft support (logged S4/S5 flags, never a rejection).
+  slip_stat_support_mps: 0.005   # opt-in via use_slip_stat (below): peak slip speed supports "slip" softly
+  contact_force_n: 1.0           # peak contact force at or above this supports the word "contact"
+  use_slip_stat: false           # strict (retrieval consistency): "slip" needs the TANGENTIAL_SLIP token

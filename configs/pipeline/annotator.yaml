@@ -1,0 +1,41 @@
+# Annotate stage options (CLAUDE.md 3.2 step 5); loaded by pipeline/annotator.py
+# (validated pydantic loader, unknown keys rejected). NO model ids here: the optional VLM captioner
+# is the `captioner` row of configs/providers.yaml, its prompt/checker are vlm_captioner.yaml.
+# Windowing, physics-event, SAX and caption-template parameters stay in their own files; the hash of
+# ALL of them (plus this file) is the annotation identity, so changing any of them re-annotates.
+
+# Segment families to annotate; a family must also be enabled in windowing.yaml (sliding_6s is
+# off there by default, event_phase is always produced).
+segment_types: [sliding_2s, sliding_6s, event_phase]
+
+# Episodes with these failure modes are never annotated (a diverged rollout is a poisoned partial
+# episode; the reason is reported and recorded in the stage manifest).
+skip_failure_modes: [divergence]
+
+stats:
+  # sensor_snr_db: moving-average length (s) that separates signal from noise on the EE speed.
+  snr_smooth_window_sec: 0.05
+  snr_min_db: -20.0
+  snr_max_db: 60.0
+  snr_default_db: 0.0          # motionless / too short: not computable
+  # anomaly_score: largest per-channel z of the segment peak within its episode, clipped.
+  anomaly_z_clip: 50.0         # bench-small: p50 4, p90 20, max 41 (a 1-sample spike caps at ~sqrt(N))
+  anomaly_min_sigma: 1.0e-6    # a channel with a smaller episode std is constant (contributes 0)
+
+vlm:
+  # Master switch of the optional VLM caption pass (CLAUDE.md 2.2: rendered, event-bearing segments
+  # only). OFF by default; turning it on needs the captioner weights (ADR-0004) and changes the
+  # annotation identity, hence a re-annotation and a re-index.
+  enabled: false
+
+mjcf:
+  object_body_prefix: object_  # <body name="object_..."> are the manipulated objects
+  surface_names: [table_top]   # appended when present in the model
+
+pointers:                      # cameras behind the segment media pointers of a rendered episode
+  wrist_camera: wrist_cam
+  third_person_camera: third_person_cam
+  depth_camera: third_person_cam
+
+claim_ttl_sec: 600.0           # stage-manifest claim lifetime per episode
+max_attempts: 3                # a failing episode is retried this often across runs

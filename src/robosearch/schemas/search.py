@@ -134,6 +134,12 @@ def _is_number(v: object) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+# NB: the docstrings of RangeFilter, SoftBoost and EventQuery are part of the pinned
+# ParsedSearchPlan JSON schema (tests/unit/schemas/test_sweep.py) and of the router's structured
+# output prompt, so the backend-contract notes live in these comments (ADR-0010 addendum):
+# RangeFilter ``gte`` / ``lte`` are INCLUSIVE bounds (an exclusive bound is the router's job via
+# ``math.nextafter``); a backend raises ``ValueError`` for a field outside FILTERABLE_FIELDS even if
+# this validator was bypassed.
 class RangeFilter(BaseModel):
     """Exact filter on one indexed field.
 
@@ -196,6 +202,8 @@ class RangeFilter(BaseModel):
                 raise ValueError(f"{self.field!r}: {v!r} is not one of {sorted(members)}")
 
 
+# Only the ``param_only`` recall channel applies soft boosts (score = sum of the weights of the
+# matched boosts); every other channel ignores them (ADR-0010 D-010).
 class SoftBoost(BaseModel):
     """A non-exclusive preference: docs matching ``filter`` get ``weight`` added in fusion."""
 
@@ -205,13 +213,19 @@ class SoftBoost(BaseModel):
     weight: FiniteFloat = Field(default=1.0, gt=0.0)
 
 
+# EventQuery semantics (ADR-0010 addendum A1, A2): ``max_gap`` is the maximum number of intervening
+# tokens between each ADJACENT pair of matched tokens (a per-gap bound, not a Lucene-style total
+# slop budget). With ``ordered=True`` the matched positions increase in query order; with
+# ``ordered=False`` the tokens may match in any order and every adjacent pair, in the matched
+# order, obeys the same per-gap bound. The ``event_phrase`` score is
+# ``1 / (1 + minimum total gap)`` over the valid matches of a document (adjacent phrase = 1.0).
 class EventQuery(BaseModel):
     """Phrase-with-slop query over ``event_sequence_tokens``."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tokens: tuple[PhysicsEventType, ...] = Field(min_length=1)
-    max_gap: int = Field(default=2, ge=0)  # slop: max intervening event tokens between matches
+    max_gap: int = Field(default=2, ge=0)  # max intervening event tokens per adjacent pair
     ordered: bool = True
 
 

@@ -1,0 +1,28 @@
+# LTR reranker (CLAUDE.md 3.2 step 4; src/robosearch/ltr/ranker.py, P3-09).
+# Loaded and validated by robosearch.ltr._ranker.config.load_ranker_config (unknown keys rejected).
+version: 1
+
+# Serving log, per query: ONE QueryLogRecord is written at rerank time; the per-candidate
+# FeatureLog rows are held in a bounded pending map until `Reranker.finalize` supplies the displayed
+# ranks (IPW uses rank_displayed). Rows are written at finalize, or, when finalize never comes
+# (crash, cancelled request), when the entry expires or is evicted, with rank_displayed = null.
+# A hard crash of the process loses only the still-pending queries (at most pending_max_queries);
+# close() / interpreter exit flushes them.
+pending_max_queries: 256      # size cap; the OLDEST entry is flushed (rank_displayed null) on overflow
+pending_ttl_sec: 120.0        # an entry older than this is flushed (rank_displayed null)
+reaper_interval_sec: 5.0      # background expiry sweep period; 0 disables it (lazy sweep on calls)
+
+# Data-collection mode / RRF baseline: score every query with the RRF order (IdentityReranker order,
+# model_version null) even when a model is loaded; features are still computed and logged.
+log_only: false
+
+# No model for the query's profile: "rrf" serves the RRF order (model_version null; the
+# data-collection default), "raise" fails the search with RerankerError.
+on_missing_model: rrf
+
+# A model raised or produced a non-finite score: "raise" fails the search with RerankerError (a
+# broken model must be noticed), "rrf" serves the RRF order and counts the fallback.
+on_model_error: raise
+
+# LightGBM threads per predict call; null = the num_threads recorded in the model sidecar.
+predict_num_threads: null

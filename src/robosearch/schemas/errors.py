@@ -62,6 +62,14 @@ class StructuredOutputError(ProviderError):
         )
 
 
+class FeedbackWriteError(RuntimeError):
+    """Feedback events could not be made durable; nothing of the batch is acknowledged.
+
+    Raised by ``FeedbackSink.record_events`` (ADR-0013 D-4: the API answers 503). The message
+    holds no absolute path and no secret (invariant 14).
+    """
+
+
 class ManifestMismatchError(ValueError):
     """Raised when two index manifests describe incompatible embedding spaces or schemas."""
 

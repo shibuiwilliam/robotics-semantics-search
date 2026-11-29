@@ -1,0 +1,45 @@
+{
+  "schema": "robosearch-promoted-v1",
+  "profile": "training_data_mining",
+  "action": "demotion",
+  "version": null,
+  "model_sha256": null,
+  "manifest_sha256": null,
+  "masked_model_sha256": null,
+  "evidence": null,
+  "experiment": null,
+  "demotions": [
+    {
+      "role": "served",
+      "version": "20261128T230243000000Z-d51aff2cc9e8",
+      "model_sha256": "d51aff2cc9e871a795316d75f81bb7e4b1e17f85a6fdb135a05c59719c3c9d06",
+      "rrf_verdict": "FAIL",
+      "reasons": [
+        "T1_strict false (illustrative fixture reason)"
+      ],
+      "eval_set_id": "fc766cf5dad2f249",
+      "run_id": "p4-gate-fixture-0002",
+      "report_sha256": "11646da1f3220a3ebc62f595ed0c89227ba57165465c0f4e68087d682ae472d8",
+      "look_no": 1
+    }
+  ],
+  "override": null,
+  "previous": {
+    "version": "20261128T230243000000Z-d51aff2cc9e8",
+    "model_sha256": "d51aff2cc9e871a795316d75f81bb7e4b1e17f85a6fdb135a05c59719c3c9d06",
+    "manifest_sha256": "a7476bf8bc512028d3c4784a4b346dadb4a4a06e670f177f56b8f68842928bf1",
+    "masked_model_sha256": "463091924693af65164ad1c2b46ba34ce9a6bbd83d688da9e89df4aad322cd03",
+    "evidence": {
+      "kind": "adr-0012-evidence",
+      "run_id": "p3-eval-cf330fdf543c",
+      "report_sha256": "2d998c5a5ff5827eb93d2dd195d055bc4abca6116bd086efb2b6f5604867ceaf",
+      "eval_set_id": null,
+      "look_no": null,
+      "fresh": false,
+      "rrf_verdict": "PASS"
+    },
+    "experiment": null
+  },
+  "written_at": "2026-11-29T08:30:00.000000Z",
+  "pointer_sha256": "03ed7b2778ee81777513a68e88efbed9343f01c53cf061e0d7007a6b435f4e8c"
+}

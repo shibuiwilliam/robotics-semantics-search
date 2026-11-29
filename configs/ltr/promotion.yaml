@@ -1,0 +1,68 @@
+# Promotion gate, gate sets, looks and automatic demotion (ADR-0013 D-7 to D-14; CLAUDE.md 3.2
+# step 6). Loaded and validated by robosearch.ltr._promotion.config.load_promotion_config and pinned
+# by tests/unit/ltr/test_promotion_config.py.
+#
+# FIXED BEFORE ANY PHASE 4 RESULT: every threshold below is the ADR-0013 value. The loader REFUSES a
+# looser value (it can only be made stricter, and a stricter value still needs an ADR addendum and a
+# changed pin test). The sha256 of this file's parsed content is part of every look key, so a change
+# starts a NEW look and consumes look budget.
+version: 1
+adr: "0013"
+
+# Condition P (D-8) and the not_evaluable rows of the served verdict (D-13.3), per profile.
+eligibility:
+  min_tier1_defined_ndcg: 50        # Tier 1 queries with a defined NDCG@10
+  min_tier2_evaluable: 30           # Tier 2 queries with a defined NDCG@10 (closes backlog B-36)
+  max_empty_pool_share: 0.15        # Tier 1 empty-pool share (more -> not_evaluable)
+  min_tier2_top10_coverage: 0.95    # mean top-10 judged share of EACH compared ranker
+
+# Condition A and the served verdict: the ADR-0012 D-2 table against RRF, margin zero.
+absolute:
+  rule: adr-0012-rev1
+  t2_no_harm_ci_upper_min: 0.0
+
+# Non-regression of the candidate against a model incumbent (paired deltas candidate - incumbent).
+non_regression:
+  n1_tier1_ndcg_mean_gt: 0.0        # N1: mean > this ...
+  n1_tier1_ndcg_ci_lo_gt: 0.0       #     ... and CI lower bound > this
+  n2_tier1_mrr_mean_ge: -0.01       # N2: mean >= this ...
+  n2_tier1_mrr_ci_hi_ge: 0.0        #     ... and CI upper bound >= this
+  n3_tier2_mean_ge: -0.02           # N3: each Tier 2 mean (NDCG@10, MRR) >= this ...
+  n3_tier2_ci_hi_ge: 0.0            #     ... and CI upper bound >= this
+  # N4 (every section 1.3 quality target the incumbent meets is met) has no number.
+  n5_max_corrupted: 0               # N5: training_data_mining shows no corrupted segment
+
+# Paired cluster bootstrap of the gate (ADR-0009 D6; D-8: seed prefix 0 against RRF, 1 against the
+# incumbent).
+bootstrap:
+  B: 10000
+  ci: 0.95
+  seed_prefix_rrf: 0
+  seed_prefix_incumbent: 1
+
+# Looks (D-9): distinct (candidate, served models, rule config) per (eval_set_id, profile).
+looks:
+  max_per_set_and_profile: 3
+
+# Fresh gate sets (D-9 rules 1 to 4), enforced at registration.
+gate_set:
+  min_episodes: 400
+  min_tier2_queries_per_profile: 40
+  min_tier2_twin_pairs_per_profile: 20
+  burned_corpora: [bench-medium]          # five G3 test looks and all Phase 3 training
+  training_run_seeds: [1003]              # configs/sim/bench-medium.yaml run_seed
+  collection_seed: 42                     # the Tier 1 seed of a gate set must differ
+  judge_partition_id: "mlx-community-Qwen2.5-7B-Instruct-4bit__c26a38f6a37d0a51__tier2-judge-v2s__aff82cd2__8cdc0dc01f"   # ADR-0011
+  tier2_v1_queries: labels/tier2/queries/v1/queries.yaml      # relative to the data dir
+  tier2_v1_queries_sha256: 8a4530259ab1b8b6e7a7322ff3be835eb75506883592be87b881504f1beac0b2
+
+# A/B (D-11): 10000 = no experiment.
+ab:
+  default_share_bp: 10000
+
+# Negative control (D-10.5): the seed of the within-query label shuffle.
+negative_control:
+  shuffle_seed: 1013
+
+# Operational (not an ADR value): how long a command waits for the promotion lock.
+lock_timeout_sec: 10.0

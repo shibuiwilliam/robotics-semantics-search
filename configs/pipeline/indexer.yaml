@@ -1,0 +1,19 @@
+# Index stage options (CLAUDE.md 3.2 step 6, 4.5); loaded by pipeline/indexer.py (validated pydantic
+# loader, unknown keys rejected). NO model ids and NO dims here: the vector spaces are the
+# text_embed / video_embed / ts_embed rows of configs/providers.yaml, and how segments are fed to
+# them (pooling mode, text template, window rules) is configs/pipeline/embedders.yaml. All of
+# those are part of the index build identity: changing one of them against an existing index is
+# refused, rebuild instead (`rebuild=True`; the index is rebuilt from the data lake, invariant 1).
+
+# Segment families fed to the index (a subset of what the annotate stage produced).
+segment_types: [sliding_2s, sliding_6s, event_phase]
+
+# Episodes embedded and fed together. The ledger (the `index-<name>` stage manifest) still advances
+# per episode; the local backend has a ~0.1 s per-feed floor (ADR-0002), so batching amortises it.
+# Performance only: not part of the build identity.
+episodes_per_batch: 8
+
+claim_ttl_sec: 1800.0      # ledger claim lifetime per episode (a batch holds up to
+                           # episodes_per_batch claims while it embeds and feeds)
+max_attempts: 3            # a failing episode is retried this often across runs
+max_reported_errors: 20    # backend feed errors kept in the report

@@ -1,0 +1,36 @@
+# Asynchronous serving log (CLAUDE.md 3.2 step 4; src/robosearch/ltr/feature_logger.py, P3-03).
+# Loaded and validated by robosearch.ltr._logging.config.load_logger_config (unknown keys rejected).
+#
+# Loss policy: calls enqueue and return. A SIGKILL / power loss loses at most the unflushed
+# contents (queued items + the partially filled partition buffers, bounded by queue_max_items,
+# max_rows_per_partition and flush_interval_sec). Visible partitions are always complete
+# (temp file -> fsync -> os.replace). A clean close() / interpreter exit flushes everything.
+version: 1
+
+# Log root, relative to the data directory (settings.data_dir). Default = data/logs/search.
+log_root: logs/search
+
+# Bounded hand-off queue between search threads and the single writer thread. One item is one
+# log_query call or one log_candidates call (a batch of FeatureLog rows).
+queue_max_items: 1024
+
+# What a producer does when the queue is full: "block" waits up to block_timeout_sec and then
+# drops the NEW record (counted in `dropped`, rate-limited warning); "drop" never waits.
+# Records already queued are never discarded in favour of newer ones.
+full_policy: block
+block_timeout_sec: 0.05
+
+# Partition rotation (whichever trips first): rows, estimated serialized bytes, age of the oldest
+# buffered row.
+max_rows_per_partition: 50000
+max_bytes_per_partition: 67108864
+flush_interval_sec: 5.0
+
+compression: zstd
+
+# close() waits at most this long for the writer to drain (it never hangs beyond it).
+close_timeout_sec: 30.0
+
+# Startup sweep removes a leftover temp file only if its owning process is gone OR it is older
+# than this (a live sibling process must keep its in-flight temp file).
+stale_temp_after_sec: 3600.0

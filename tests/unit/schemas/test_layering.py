@@ -42,7 +42,7 @@ def test_there_are_modules_to_check() -> None:
     assert {"uri.py", "events.py", "episode.py", "segment.py", "search.py"} <= names
     assert {"ltr.py", "index.py", "__init__.py"} <= names
     assert {"errors.py", "raw.py", "channels.py", "candidates.py", "recall.py"} <= names
-    assert {"feature_log.py", "_json.py"} <= names
+    assert {"feature_log.py", "feedback.py", "_json.py"} <= names
 
 
 def test_schemas_import_no_other_robosearch_subpackage() -> None:

@@ -1,0 +1,41 @@
+# Training-frame collection (CLAUDE.md 3.2 step 4, 4.6; src/robosearch/ltr/collect.py, P3-16).
+# Loaded and validated by robosearch.ltr._collect.config.load_collect_config (unknown keys rejected).
+#
+# Pipeline: Tier 1 queries + qrels of `corpus` -> every query runs through the REAL search stack
+# (production recall: K=200, fuse 300, the profile forced to the query's own) with the LTR reranker in
+# log-only mode (RRF order served, features logged for ALL fused candidates) -> the logged features
+# are joined with the Tier 1 grades -> one TrainingSet per profile + a manifest.
+version: 1
+
+corpus: bench-medium           # catalog run_id of the labelled corpus
+index_name: bench-medium       # data/index/<index_name> (opened with the exclusive writer lock)
+seed: 42                       # Tier 1 generation seed (queries + qrels are a function of it)
+queries_per_profile: 200       # Tier 1 queries per ranking profile (all four profiles)
+
+# Durability: every `checkpoint_every` queries the feature logger is flushed to visible partitions
+# and ONLY THEN the journal gets the finished queries. 1 = a crash loses just the running query.
+checkpoint_every: 1
+flush_timeout_sec: 60.0
+
+# Roots, relative to settings.data_dir. Collection logs live apart from the production search log:
+#   <log_root>/<run-id>/            feature log + collect_journal.jsonl + collect_run.json
+log_root: logs/collect
+labels_root: labels/tier1       # <labels_root>/<corpus>/<qrels version>/
+frames_root: labels/frames      # <frames_root>/<corpus>/<frames version>/<profile>.parquet
+
+# Queries that end without a usable candidate (search error, no candidate, every candidate of the
+# seed episode / another split) are excluded and listed in the manifest. If more than this share of
+# a profile's queries is excluded the run fails instead of silently training on a thinned query set
+# (not applied to pilots, `--limit-per-profile`, whose exclusions are only listed).
+max_excluded_share: 0.25
+
+# DTW hook: prewarm the episode cache with every episode of the corpus before the run.
+dtw_prewarm: true
+
+# verify_frames: features of a random sample of logged rows are recomputed from the stored
+# documents + persisted query vectors with ltr.features.compute_features and compared with the log.
+replay:
+  sample_rows: 600             # >= 500 on the real run
+  sample_queries: 60           # rows are drawn from this many random queries (stratified by profile)
+  seed: 0
+  tolerance: 1.0e-6            # CLAUDE.md 1.3 training-serving parity

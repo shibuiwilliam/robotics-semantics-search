@@ -1,0 +1,100 @@
+# Ranking-evaluation harness (ADR-0009 "Evaluation metrics and the G3 decision rule";
+# src/robosearch/ltr/evaluation.py, task P3-12). Loaded and validated by
+# robosearch.ltr._eval.config.load_eval_config (unknown keys rejected).
+#
+# FROZEN: every value below is fixed by ADR-0009 BEFORE any model is compared with the RRF baseline
+# and is pinned by tests/unit/ltr/test_eval_config.py. Change one only through a new ADR that
+# supersedes ADR-0009 and is dated before the result it affects; never tune a threshold after a
+# model has been scored.
+#
+# ADR-0012 (G3 revision rev1, decided by the user on 2026-11-29, AFTER five test-fold looks; see
+# its honesty clauses) revises ONLY the verdict rule (D6) and the evidence of the absolute targets
+# (D4): g3_rule and t2_no_harm below. Every metric, threshold, bootstrap and coverage value stays as
+# ADR-0009 fixed it.
+#
+# NOT stored here, read from their single source at run time (never copied):
+#   corrupt_stability_below      configs/ltr/labels.yaml  rules.training_data_mining
+#   PE spans (mass, friction)    configs/ltr/labels.yaml  rules.sim_config_match
+#   diversity numeric spans      configs/sim/dr/default.yaml (mass, friction, disturbance bounds)
+#   held-out fold (n_folds, seed) configs/ltr/labels.yaml splits
+#   production recall / NMS / MMR configs/search/profiles.yaml
+version: 1
+adr: "0009"
+
+# Verdict rule of NEW runs and re-derivations: "adr-0012-rev1" (shipped profiles only, Tier 2 as a
+# harm guard) or "adr-0009" (the original rule; a report without g3_rule is an adr-0009 report).
+g3_rule: adr-0012-rev1
+t2_no_harm:
+  ci_upper_min: 0.0           # Tier 2 harm guard, margin ZERO: both CI upper bounds must be >= 0.0
+
+# ------------------------------------------------------------------------------ metrics (D2, D3)
+relevance_threshold: 3        # grade >= 3 is "relevant" for MRR and Recall on both tiers
+mrr_diagnostic_threshold: 4   # MRR@>=4, reported on Tier 2 as a diagnostic only
+ndcg_k: 10
+recall_k: 50                  # Recall@50 (episode level, Tier 1 only); denominator capped at 50
+top_k_eval: 50                # displayed list length of every ranker during evaluation
+ndcg_clip_tolerance: 1.0e-9   # NDCG above 1 + tolerance is clipped to 1 and counted (n_clipped)
+
+# Parameter error (sim_config_match): tolerance as a share of the DR span (the band3 boundary).
+tau: 0.10
+
+# ------------------------------------------------------------------------ decision rule (D1, D5, D6)
+min_queries: 50               # Tier 1 test queries with a defined NDCG@10 per profile
+min_coverage: 0.95            # Tier 2 mean top-10 judged share, EACH ranker
+max_empty_pool_share: 0.15    # more empty pools than this -> profile not_evaluable (0.10 in D1.7; ADR-0009 addendum A1)
+bootstrap:
+  B: 10000
+  seed_prefix: 0              # rng = default_rng([seed_prefix, tier, profile_idx, metric_idx])
+  ci: 0.95                    # two-sided percentile interval (2.5 / 97.5)
+
+# --------------------------------------------------------------------------------- diversity (D3)
+diversity:
+  list_k: 10                  # diversity@10
+  random_pairs: 100000        # div_random: seeded random segment pairs of the held-out episodes
+  random_seed: 0
+  # Fixed gain targets: met iff point estimate >= value and the CI excludes 0 (D3, D4).
+  gain_target: 0.20
+
+# ------------------------------------------------------------------------------ absolute targets (D4)
+targets:
+  scene_discovery_ndcg10: 0.80          # Tier 1 test queries (the only set with a known ideal)
+  sensor_anomaly_recall50: 0.90         # Tier 1 test queries, episode-level
+  sensor_anomaly_mrr: 0.75              # Tier 1 test queries, grade >= 3
+  training_data_mining_div_gain: 0.20   # vs rrf_nms_only
+  training_data_mining_corrupted: 0.0   # exactly 0 corrupted displayed segments, both tiers
+  latency_p95_ms:
+    scene_discovery: 300
+    sensor_anomaly_debug: 800
+    sim_config_match: 150
+    training_data_mining: null          # no target, reported
+  dtw_p95_ms: 250                       # warm cache, >= dtw_min_candidates candidates
+
+# ------------------------------------------------------------------------------------ latency (D3)
+latency:
+  min_samples: 100            # measured samples per profile
+  min_passes: 2               # passes = max(min_passes, ceil(min_samples / n_queries))
+  production_top_k: 20        # production top_k (not the evaluation top_k)
+  percentile_method: higher   # np.percentile(x, 95, method="higher")
+  max_load_avg_start: 2.0     # a 1-minute load average above this -> latency_valid: false
+  dtw_min_candidates: 200
+  # Operational (not an ADR-0009 value): before each profile the harness polls the 1-minute load
+  # until it is <= max_load_avg_start, at most settle_max_wait_sec, then samples load_avg_start (its
+  # own work on the previous profile raises the load). The validity rule above is unchanged: a load
+  # that never settles leaves the block invalid. The wait is recorded in the block.
+  settle_max_wait_sec: 300    # 0 = do not wait
+  settle_poll_sec: 5
+
+# ------------------------------------------------------------------------------------------ inputs
+inputs:
+  # corpus / index_name / seed come from configs/ltr/collect.yaml. OPTIONAL: absent or null = the
+  # repository's configs/ltr/collect.yaml. A relative name is looked up beside THIS file first, then
+  # in the repository's configs/ltr/; an absolute path is used as is (a scratch config can live
+  # anywhere). The run records the sha256 of the collect config actually used, never its path.
+  collect_config: collect.yaml
+  tier1_version: null              # null = the newest qrels version (manifest mtime) of the corpus
+  tier2:
+    queries_dir: labels/tier2/queries/v1   # relative to the data dir
+    qrels_dir: labels/tier2/qrels/v5        # the judgments of the evidence run p3-eval-cf330fdf543c
+    queries_sha256: 8a4530259ab1b8b6e7a7322ff3be835eb75506883592be87b881504f1beac0b2
+  models_root: null                # null = Settings.models_dir; the model rows are not_run if absent
+  out_root: reports/p3-eval        # relative to the data dir

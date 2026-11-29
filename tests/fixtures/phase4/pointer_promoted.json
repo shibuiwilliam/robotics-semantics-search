@@ -1,0 +1,55 @@
+{
+  "schema": "robosearch-promoted-v1",
+  "profile": "sensor_anomaly_debug",
+  "action": "promotion",
+  "version": "20261129T010000000000Z-1aef029c6926",
+  "model_sha256": "1aef029c6926c10eb92d9ab62b44bff299dbe2b8ebdef7aa7434d1b0dbbf0611",
+  "manifest_sha256": "ec426cf5ff355b59f8044b272352d6251acb1c9e5bd878506759aeb7373f65dc",
+  "masked_model_sha256": "f39d5f55e378163c8ca4d12dab4ff72c7c4591b9a9b07795d5ab013c953889c3",
+  "evidence": {
+    "kind": "promotion-gate",
+    "run_id": "p4-gate-fixture-0001",
+    "report_sha256": "44363a9c958604f05c8a4e26524f171106ba0d9ce71025124b97c7981eff0e2e",
+    "eval_set_id": "fc766cf5dad2f249",
+    "look_no": 1,
+    "fresh": true,
+    "rrf_verdict": "PASS"
+  },
+  "experiment": {
+    "experiment_id": "8999c5e70df3",
+    "control_version": "20261128T230242000000Z-57e59ee1d6aa",
+    "control_model_sha256": "57e59ee1d6aa8a66363aecc30dc22339d8914005659de27fe3868521c7712dc0",
+    "control_manifest_sha256": "1da58df595d802b05d432f79c8af8791f090d1a6bb9a4c6d548b224065a874f3",
+    "control_masked_model_sha256": "4541fd17aab96f6177e8a625eedc14128cc6ebcd5993b9a4b4823f76659945ab",
+    "control_evidence": {
+      "kind": "adr-0012-evidence",
+      "run_id": "p3-eval-cf330fdf543c",
+      "report_sha256": "2d998c5a5ff5827eb93d2dd195d055bc4abca6116bd086efb2b6f5604867ceaf",
+      "eval_set_id": null,
+      "look_no": null,
+      "fresh": false,
+      "rrf_verdict": "PASS"
+    },
+    "treatment_share_bp": 5000
+  },
+  "demotions": [],
+  "override": null,
+  "previous": {
+    "version": "20261128T230242000000Z-57e59ee1d6aa",
+    "model_sha256": "57e59ee1d6aa8a66363aecc30dc22339d8914005659de27fe3868521c7712dc0",
+    "manifest_sha256": "1da58df595d802b05d432f79c8af8791f090d1a6bb9a4c6d548b224065a874f3",
+    "masked_model_sha256": "4541fd17aab96f6177e8a625eedc14128cc6ebcd5993b9a4b4823f76659945ab",
+    "evidence": {
+      "kind": "adr-0012-evidence",
+      "run_id": "p3-eval-cf330fdf543c",
+      "report_sha256": "2d998c5a5ff5827eb93d2dd195d055bc4abca6116bd086efb2b6f5604867ceaf",
+      "eval_set_id": null,
+      "look_no": null,
+      "fresh": false,
+      "rrf_verdict": "PASS"
+    },
+    "experiment": null
+  },
+  "written_at": "2026-11-29T08:00:00.000000Z",
+  "pointer_sha256": "584d6d6addb42f85114b543ee8cd19b7fff8f06b7ec2b007933311c29e30dd44"
+}

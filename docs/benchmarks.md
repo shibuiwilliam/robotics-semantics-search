@@ -2,7 +2,7 @@
 
 Measured numbers for RoboSearch. Targets come from CLAUDE.md section 1.3 and the gates in section 7; the capacity estimates in CLAUDE.md section 2.4 are replaced here by measured values at gate G1 (PLAN task P1-16).
 
-**Status: Phase 1 measurements recorded (G1). Phase 2/3 tables are still empty.**
+**Status: Phase 1 (G1) and Phase 2 (G2) measurements recorded. Phase 3: current final evaluation `p3-eval-cf330fdf543c` (the fifth test-split look), judged under the revised rule ADR-0012 rev1. Quality side: `sensor_anomaly_debug` and `training_data_mining` PASS(rev1) and shipped; `scene_discovery` and `sim_config_match` serve the RRF order (`rrf_fallback`). The rev1 G3 quality line is `pass`, but G3 is NOT closed: no latency or DTW measurement is valid (the recorded latency blocks have host load above 2.0). The previous final run `p3-eval-27ad7be18ac4` (G3 FAIL under ADR-0009) and the earlier runs are kept as history. See the section "Phase 3 exact TS reranking, features, labels and evaluation (bench-medium)".**
 
 Rules for filling this file:
 
@@ -60,8 +60,8 @@ Target column = estimate from CLAUDE.md section 2.4 (assumptions: 10 s episodes,
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Telemetry bytes per episode (compressed) | ~0.5–1 MB (estimate) | 2,600,839 B per episode, ≈ 2.6 MB (telemetry total 520,167,814 B over 200 episodes; bench-tiny 2,600,539 B per episode) | 2026-11-28 | `uv run --no-sync robosearch --data-dir <fresh dir> corpus build bench-small` | P1-15 |
 | Video bytes per camera per rendered episode | ~1–4 MB (estimate) | — per camera; both cameras together, per rendered episode: mp4 481,710 B, depth 3,681,814 B, seg 803,024 B | 2026-11-28 | `uv run --no-sync robosearch --data-dir <fresh dir> corpus build bench-small` | P1-15 |
-| Segments per episode | ~25 (estimate) | — | — | — | P1-15 |
-| Vector bytes per segment (float16) | ≤ ~7 KB (estimate) | — | — | — | P1-15 |
+| Segments per episode | ~25 (estimate) | 22.2 (4,438 segments over 200 bench-small episodes: 3,499 `sliding_2s` + 939 `event_phase`) | 2026-11-28 | `uv run --no-sync robosearch index --run-id bench-small --index-name bench-small-v2 --json` | P2-09f1 |
+| Vector bytes per segment (float16) | ≤ ~7 KB (estimate) | ≈ 2.0 KB on average (text 768 d + motion 80 d for every segment = 1.7 KB; wrist and third-person video 768 d only for the 455 segments of the 20 rendered episodes; 8.92 MB of vectors over 4,438 segments). Whole index directory (DuckDB + tantivy + vectors) 19,207,383 B ≈ 4.3 KB per segment, ≈ 96 KB per episode | 2026-11-28 | same command; sizes from the index report (`index_bytes`) | P2-09f1 |
 | Total bytes per 1,000 episodes | ~1.5–2.5 GB (estimate) | ≈ 3.13 GB (3,130,467 B per episode, averaged over all 200 bench-small episodes; corpus total 626,093,413 B) | 2026-11-28 | `uv run --no-sync robosearch --data-dir <fresh dir> corpus build bench-small` | P1-15 |
 | Total bytes for a 20,000-episode corpus | ~40–50 GB (estimate) | ≈ 62.6 GB (extrapolated: 3,130,467 B × 20,000; excludes any search index) | 2026-11-28 | extrapolation, no command; base measurement is the bench-small build above | P1-15 |
 
@@ -69,7 +69,7 @@ Notes:
 
 - The measured telemetry is larger than the estimate because Pass 1 stores qpos, qvel, qacc, ctrl, act, actuator_force, sensordata, canonical and contact_summary for 4,000–6,000 steps per episode (description of the stored arrays from CLAUDE.md section 4.1, not a new measurement).
 - The measured total (≈ 3.13 GB per 1,000 episodes) is above the estimate range of 1.5–2.5 GB per 1,000 episodes. The 20,000-episode extrapolation is ≈ 62.6 GB, above the 40–50 GB estimate.
-- Segments per episode and vector bytes per segment are not measurable in Phase 1. They stay `—` and are filled in Phase 2.
+- Segments per episode and vector bytes per segment were measured in Phase 2 on the bench-small index (rows above): the index adds ≈ 96 KB per episode (≈ 0.1 GB per 1,000 episodes at 10% rendered), small next to the ≈ 3.1 GB per 1,000 episodes of the lake.
 - `telemetry_bytes` in the CorpusReport is the on-disk size of the `telemetry.zarr` trees (Blosc zstd compressed), so the 2.6 MB per episode is the compressed size. The corpus total (626,093,413 B) is larger than the sum of the four itemised components (telemetry + mp4 + depth + seg = 619,498,753 B); the remaining 6,594,660 B are lake files the report does not itemise (for example `model.xml` and `ground_truth.json` per episode).
 
 ## Throughput
@@ -96,9 +96,24 @@ Notes:
 - Earlier checks, for context: the orchestrator's own probe gave a warm median of 2.87 ms (max 9.59 ms) on a 10 s episode of 5,000 steps. The P1-11 independent suite gave a median of 3.0 ms. command: `ROBOSEARCH_WORKERS=2 uv run --no-sync python scripts/heavy_lock.py -- uv run --no-sync pytest tests/sim_smoke -q -p no:cacheprovider` (78 passed, 2026-11-28, orchestrator re-run).
 - Segments and vector sizes are not in this table because they are not measurable in Phase 1.
 
+## Phase 2 annotation, index and search (bench-small, local backend)
+
+Measured on the reference machine at Gate G2 (2026-11-28) with the pinned models (e5-base, SigLIP2 base, summary-statistics ts embedder; VLM captions off). Latency here is on bench-small (4,438 segments), not on bench-medium, so it does not fill the table below (P3-12).
+
+| Metric | Measured | Command |
+| :--- | :--- | :--- |
+| Annotate (events, SAX, stats, template captions EN/JA), 200 episodes | 11.5 s wall, 0.058 s per episode, 4,438 segments | `uv run --no-sync robosearch annotate --run-id bench-small` |
+| Index build (embed + feed), 200 episodes | 98.5 s wall (embedding 90.7 s, feed 4.0 s), 45 segments/s, peak RSS 1.8 GB, 0 rejected | `uv run --no-sync python scripts/heavy_lock.py -- uv run --no-sync robosearch index --run-id bench-small --index-name bench-small-v2` |
+| Search, warm (EN/JA example queries, 1–5 legs) | 19–67 ms per query on the local backend | e2e probe over `data/index/bench-small-v2` |
+| Search, first query of a process | ≈ 15 s (e5-base weight load) | same probe |
+
+Note: a real-model run takes the first-query cost once per process; the API server pays it at start-up when the text embedder is built lazily.
+
 ## Search latency per profile
 
 Latency is measured on bench-medium (CLAUDE.md section 1.4) on the reference machine. Targets from CLAUDE.md section 1.3. `training_data_mining` has no latency target in section 1.3.
+
+The Phase 3 latency values of runs `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c` are **not valid** (`latency_valid: false`, host load above 2.0, ADR-0009 D3, ADR-0012 D-4). They are listed in the Phase 3 section below; the cells of this table stay `—`.
 
 | Profile | Percentile | Target | Measured | Date | Command | Task |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -116,6 +131,8 @@ Latency is measured on bench-medium (CLAUDE.md section 1.4) on the reference mac
 
 Labels: Tier 1 = physics Silver labels; Tier 2 = LLM-judge labels (CLAUDE.md section 4.6). CLAUDE.md section 4.6 requires NDCG and MRR to be reported for each tier separately, on held-out episodes; the section 1.3 targets are not tiered, so they are recorded per tier here. Each profile must beat the unweighted RRF baseline on NDCG@10 and MRR on both tiers (CLAUDE.md section 7, Phase 3). Metric definitions for diversity and corrupted rollouts are in ADR-0009 (P3-12). Where the spec does not name a tier, the Tier cell says "not specified".
 
+The measured values of the current final evaluation run `p3-eval-cf330fdf543c` (rev1 verdicts) and of the previous run `p3-eval-27ad7be18ac4` (ADR-0009 FAIL) are in the Phase 3 section below. This table is left as it was.
+
 | Profile | Metric | Tier | Target | Measured | Date | Command | Task |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `scene_discovery` | NDCG@10 | 1 | ≥ 0.80 | — | — | — | P3-14 |
@@ -128,6 +145,450 @@ Labels: Tier 1 = physics Silver labels; Tier 2 = LLM-judge labels (CLAUDE.md sec
 | `sim_config_match` | Parameter MAE | not specified | within tolerance (tolerance value not yet defined in CLAUDE.md) | — | — | — | P3-12 |
 | All profiles | NDCG@10 and MRR vs unweighted RRF | 1 and 2 | must win on both tiers | — | — | — | P3-14 |
 
+## Phase 3 exact TS reranking, features, labels and evaluation (bench-medium)
+
+Measured on the reference machine (table above) with the Phase 3 pins: `intfloat/multilingual-e5-base` (text), `google/siglip2-base-patch16-224` (video), the summary-statistics time-series embedder (ADR-0006) and the local Tier 2 judge `mlx-community/Qwen2.5-7B-Instruct-4bit` at revision `c26a38f6a37d0a51b4e9a1eb3026530fa35d9fed` (ADR-0011). Every row names its source: a report or manifest file, or an entry of `docs/plans/log-phase-3.md`. Where the repository does not record the exact command line, the Command cell says `not recorded` and gives the closest documented form (`form:`). `derived` marks a sum, ratio or arithmetic on a recorded value. The `generated_at` field of the final report is UTC.
+
+### Gate status
+
+Current status (2026-11-29, user decision D-035, ADR-0012): G3 is judged under the rule `adr-0012-rev1` on the fifth test-split evaluation `p3-eval-cf330fdf543c`. Shipped profiles: `sensor_anomaly_debug` PASS(rev1), `training_data_mining` PASS(rev1). `scene_discovery` and `sim_config_match` are `rrf_fallback`. The rev1 G3 quality line is `pass`. **G3 is not closed:** no latency or DTW measurement is valid (ADR-0012 D-4, D-037), so the latency items stay open. The section "Iteration 3 and the current final run" below has the numbers. The table "G3 verdict (history)" keeps the ADR-0009 verdict of the earlier final run `p3-eval-27ad7be18ac4` (G3 FAIL, fourth look). All latency and DTW values below carry `latency_valid: false` and cannot close a latency item.
+
+### Iteration 3 and the current final run (`p3-eval-cf330fdf543c`)
+
+Iteration 3 (PLAN D-033, 2026-11-29) changed code only for the defects of class (1) and chose the changes on Tier 1 validation data. Changes:
+
+| Item | Change | Where | Source |
+| :--- | :--- | :--- | :--- |
+| B-30 | Text-to-video query legs (`text_to_video_wrist`, `text_to_video_third`) for text queries whose final ranking profile is `scene_discovery`. The same rule applies in serving and in collection. Pilot collection: `cos_text_video` non-zero in 47 % of rows. | `configs/search/profiles.yaml` (`video_legs`), `configs/ltr/video_legs.yaml`, `search/_orchestrator/video_legs.py` | `docs/plans/log-phase-3.md` (P3-14 entries); the three files |
+| B-31 | DTW candidate windows are shifted into the episode at its boundaries instead of clipped. An unmeasured channel emits an explicit fill (`distance_fill` 4.0, equal to `cost_clip`; `xcorr_fill` 0.0) instead of 0.0. `max_window_sec` changed from 5.0 to 7.0. The 7.0 s value has no measurement in the repository (no latency or quality number for it). | `configs/search/dtw.yaml` | log P3-14 (B-31 entry); `dtw.yaml` |
+| B-32 | Tie-break changed to the ADR-0009 order (RRF position, then id, as B-32 states it). The behaviour was not re-read for this section. The rest of B-32 is still open (`docs/phase3-ltr.md` section 11). | LTR reranker | log P3-14 ("B-30 serving rule + B-32 tie-break DONE") |
+
+Chain: collection with run-id `q1000-vl-b31` (it wrote frames version `g2-s42-c251d80c1-fdb0bf2b0-q1000-kab7ce953`, all four profiles, per that version's manifest `run_id`), then `train all`, then `eval run --split val` (no test-split or Tier 2 number was looked at for the val run).
+
+Validation run `p3-eval-val-5371c3db4a2a` (`--split val`; no verdict; Tier 1 validation split; deltas vs RRF; CIs from its `report.md`):
+
+| Profile | Tier 1 val NDCG@10 delta [95 % CI] | Tier 1 val MRR delta [95 % CI] |
+| :--- | :--- | :--- |
+| `scene_discovery` | +0.1448 [+0.1019, +0.1905] | +0.1105 [+0.0398, +0.1816] |
+| `sensor_anomaly_debug` | +0.1875 [+0.1275, +0.2442] | +0.1867 [+0.1129, +0.2623] |
+| `training_data_mining` | +0.1440 [+0.1281, +0.1599] | +0.2770 [+0.2380, +0.3162] |
+| `sim_config_match` | +0.0999 [+0.0631, +0.1395] | +0.0573 [+0.0265, +0.0932] |
+
+The log gives the same values rounded (for example scene +0.145 / +0.111). Mining diversity gain on validation: 0.1446 (+14.5 %), corrupted 0. The validation report marks the diversity row `not_evaluable`, because the validation split computes no verdict.
+
+Final evaluation `p3-eval-cf330fdf543c` (fifth test-split look; `quality_digest` `b265651003721461a15829aea687fe28da8df4026fa99f2c6f22ccc31f805581`; Tier 2 qrels v5 with 660 judgments appended; Tier 2 top-10 coverage 1.000 for rrf, model and masked in every profile (mining `rrf_nms_only` 0.936); `generated_at` 2026-11-28T23:17:39+00:00, UTC). Paired deltas are model minus RRF; 95 % cluster-bootstrap CIs (ADR-0009 D6). Queries / clusters: scene Tier 1 180 / 127 (NDCG), 107 / 79 (MRR), Tier 2 60 / 30 and 54 / 29; anomaly 163 / 108 and 123 / 83, Tier 2 37 / 19 and 37 / 19; sim 153 / 130 and 121 / 107, Tier 2 23 / 12 and 21 / 12; mining 199 / 126 and 196 / 126, Tier 2 23 / 13 and 17 / 11.
+
+| Profile | T1 NDCG@10 delta [CI] | T1 MRR delta [CI] | T2 NDCG@10 delta [CI] | T2 MRR delta [CI] | Masked twin T1 NDCG / MRR delta [CI] | rule_relearning | rev1 verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `scene_discovery` | +0.1533 [+0.1106, +0.1996] | +0.0470 [-0.0366, +0.1284] (T1 not strict) | +0.0448 [+0.0077, +0.0830] | -0.0138 [-0.0842, +0.0531] | +0.0953 [+0.0584, +0.1332] / +0.0158 [-0.0612, +0.0882] | not raised | `rrf_fallback` (evidence FAIL) |
+| `sensor_anomaly_debug` | +0.1103 [+0.0587, +0.1596] | +0.1254 [+0.0455, +0.1976] | +0.0003 [-0.0518, +0.0542] | -0.0257 [-0.1236, +0.0716] | +0.0834 [+0.0339, +0.1313] / +0.0799 [-0.0032, +0.1551] | not raised | PASS(rev1), shipped |
+| `sim_config_match` | +0.0806 [+0.0450, +0.1190] | +0.0388 [+0.0115, +0.0728] | +0.0009 [-0.0638, +0.0660] | -0.0620 [-0.2147, +0.0614] | -0.0160 [-0.0425, +0.0106] / +0.0105 [-0.0209, +0.0422] | raised | `rrf_fallback` (evidence CONDITIONAL) |
+| `training_data_mining` | +0.1481 [+0.1330, +0.1625] | +0.2843 [+0.2387, +0.3305] | +0.0154 [-0.0239, +0.0597] | +0.0150 [-0.0620, +0.1257] | +0.0473 [+0.0340, +0.0605] / +0.1688 [+0.1222, +0.2162] | not raised | PASS(rev1), shipped (Tier 2 weak) |
+
+Tier 2 no-harm guard (rev1): the CI upper bounds are scene +0.0830 / +0.0531, anomaly +0.0542 / +0.0716, sim +0.0660 / +0.0614, mining +0.0597 / +0.1257 (NDCG@10 / MRR); all are at least 0.0, so `T2_no_harm` holds for all four. The rev1 verdicts (`verdict.adr-0012-rev1.json`): shipped `sensor_anomaly_debug` and `training_data_mining`; fallback `scene_discovery` (`T1_strict` false) and `sim_config_match` (`rule_relearning` raised). Stored `decisions.g3` = `pass`.
+
+Per-ranker values (`report.md`; Tier 2 values are those of the condensed list):
+
+| Profile | Ranker | T1 NDCG@10 | T1 MRR | T1 Recall_ep@50 | T2 NDCG@10 | T2 MRR |
+| :--- | :--- | --: | --: | --: | --: | --: |
+| `scene_discovery` | rrf (served) | 0.4932 | 0.5467 | 0.2934 | 0.7605 | 0.8690 |
+| `scene_discovery` | model (not served) | 0.6464 | 0.5937 | 0.2941 | 0.8052 | 0.8551 |
+| `scene_discovery` | masked | 0.5885 | 0.5626 | 0.2943 | 0.7995 | 0.8638 |
+| `sensor_anomaly_debug` | rrf | 0.5057 | 0.5125 | 0.3202 | 0.7847 | 0.8883 |
+| `sensor_anomaly_debug` | model (served) | 0.6160 | 0.6379 | 0.3031 | 0.7851 | 0.8626 |
+| `sensor_anomaly_debug` | masked | 0.5890 | 0.5924 | 0.3089 | 0.7634 | 0.8662 |
+| `sim_config_match` | rrf (served) | 0.9041 | 0.9612 | 0.2725 | 0.8175 | 0.7979 |
+| `sim_config_match` | model (not served) | 0.9847 | 1.0000 | 0.2725 | 0.8183 | 0.7359 |
+| `sim_config_match` | masked | 0.8881 | 0.9716 | 0.2725 | 0.7863 | 0.6598 |
+| `training_data_mining` | rrf | 0.6626 | 0.7131 | 0.2182 | 0.8127 | 0.7949 |
+| `training_data_mining` | model (served) | 0.8106 | 0.9974 | 0.2258 | 0.8280 | 0.8099 |
+| `training_data_mining` | masked | 0.7099 | 0.8819 | 0.2209 | 0.8484 | 0.8348 |
+
+Scene absolute NDCG fell against the previous run: the model went from 0.6829 (`p3-eval-27ad7be18ac4`) to 0.6464, and the RRF list from 0.5431 to 0.4932. D-034 attributes the change to the RRF baseline moving once the video legs run. No ablation was run, so the video-leg effect is not separated from other effects.
+
+Absolute targets (CLAUDE.md 1.3; ADR-0009 D4, revised by ADR-0012 D-3). Fallback profiles are measured on the RRF list (`ranker` recorded in the report).
+
+| Target | Ranker evidenced | Value | Reference values | Status in the report | Disposition |
+| :--- | :--- | --: | :--- | :--- | :--- |
+| `scene_discovery` NDCG@10 >= 0.80 (Tier 1 test) | rrf (served) | 0.4932 | model 0.6464 (not served); masked 0.5885 | `not_met` | known deviation, user-approved 2026-11-29 (D-037; `scene_discovery:ndcg@10`) |
+| `sensor_anomaly_debug` MRR >= 0.75 (Tier 1 test) | model (served) | 0.6379 | RRF 0.5125; masked 0.5924 | `not_met` | known deviation, user-approved 2026-11-29 (D-037; `sensor_anomaly_debug:mrr`) |
+| `sensor_anomaly_debug` Recall_ep@50 >= 0.90 | model | 0.3031 | RRF 0.3202; masked 0.3089; oracle 0.3348 | `unattainable_on_corpus` | known deviation, user-approved (D-3; `sensor_anomaly_debug:recall_episode@50`) |
+| `sim_config_match` parameter error <= 0.10 | rrf (served) | 0.1956 | model 0.1723; masked 0.1915; oracle 0.1715 | `unattainable_on_corpus` | known deviation, user-approved (D-3; `sim_config_match:param_error`) |
+| `training_data_mining` diversity gain >= +20 % | model | +13.3 % (value 0.1327; CI [0.1086, 0.1572]) | see note | `not_met` | known deviation, user-approved 2026-11-29 (D-037; `training_data_mining:diversity_gain`) |
+| `training_data_mining` corrupted rollouts 0 % | model | 0 of 1,982 shown (Tier 1), 0 of 241 (Tier 2) | — | `met` | met by the serving default filter, not by the model (D-032); not a deviation, not in `approved_deviations` |
+| Latency p95: scene < 300 ms, anomaly < 800 ms (with DTW), sim < 150 ms; DTW 200 candidates p95 < 250 ms | model path in the stored block (see note) | scene 172.4, anomaly 177.6, sim 66.5 ms; DTW warm 145.9 ms, cold 278.0 ms | — | `not_evaluable` (`latency_valid: false`) | NOT approved; one valid measurement is required (D-4, D-037) |
+
+Note on the mining diversity row: the value 0.1327 is the gain over the unranked reference list `rrf_nms_only` (`report.md` labels it "gain vs unranked"; on the val run 0.3315 / 0.2896 - 1 = 0.145 reproduces the same definition). The second figure, 0.0351, is the gain over the baseline that applies the same MMR.
+
+Note on the latency block: the stored block of `p3-eval-cf330fdf543c` records `reranker: "ltr (model)"` for scene and sim. ADR-0012 D-7.7 says those two are timed on the RRF path. The block was produced before that change (see the open items).
+
+Latency is NOT yet validly measured. Every latency block read for this update has `latency_valid: false`: the blocks of `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c`; the earlier runs are recorded as invalid in `docs/plans/log-phase-3.md` (P3-14, P3-21, P3-23) and in D-034. The 1-minute load average at the start of the cf330 latency blocks was 14.66 (scene), 9.85 (anomaly), 14.43 (sim) and 8.57 (mining); the limit is 2.0 (ADR-0009 D3). A wait job (`data/reports/p3-24/wait_latency.log`) sampled the load every minute from 11:08 and found no quiet window in the lines it recorded (loads 5.16 to 18.65, `ok=0`, up to 11:24). **G3 is therefore not closed.** The quality side is done only as the rev1 verdicts above.
+
+Honesty clauses (ADR-0012 D-5). The revision was adopted **after five looks** at the test split (the verdict file records `evaluated_after_test_looks: 5`). It changes the verdict, not the data. The Tier 2 guard has margin zero, and with the observed CI widths it detects a harm only below about -0.05 (NDCG@10) or -0.10 (MRR). The PASS(rev1) results are a shipping decision for the current models, not an unbiased estimate of their gain. The three approvals were given after the results were known.
+
+### Corpus, index and annotation (bench-medium)
+
+| Step | Measured | Date | Command | Task |
+| :--- | :--- | :--- | :--- | :--- |
+| Corpus build | 670 s; 2,000 episodes; fingerprint `db0bf2b013722e61...` in the Tier 1 manifests and the G3 report (the P3-00 log line prints `dbc5a8f8...`, see open items) | 2026-11-28 | not recorded; form `uv run --no-sync robosearch --data-dir <fresh dir> corpus build bench-medium` | P3-00 |
+| Annotate | 98 s; 44,340 segments (22.2 per episode, derived) | 2026-11-28 | not recorded; form `uv run --no-sync robosearch annotate --run-id bench-medium` | P3-00 |
+| Index build | 498 s wall; 89 segments/s; peak RSS 1.76 GB; 44,340 documents, 0 rejected; `data/index/bench-medium` 193 MB; vectors: text and motion 44,340 each, video 4,537 each | 2026-11-28 | not recorded; form `uv run --no-sync robosearch index --run-id bench-medium --index-name bench-medium` | P3-00 |
+
+Sources: `docs/plans/log-phase-3.md` (P3-00 entry); the segment count also in `data/labels/tier1/bench-medium/g2-s42-c251d80c1-fdb0bf2b0-q1000/manifest.json`.
+
+### Label sets
+
+Tier 1 (physics Silver labels, `ltr/_labels/tier1_rules.py`). Positives are pairs with grade >= 1 (derived: pairs minus grade-0 pairs, checked on the scene q200 counts).
+
+| Set | Queries | Pairs | Positives | Episodes test / train / val | Date | Command | Task |
+| :--- | :--- | ---: | ---: | :--- | :--- | :--- | :--- |
+| bench-small `g2-s42-c251d80c1-f1191f478` | 360 | 676,310 | 127,442 | 39 / 117 / 44 | 2026-11-28 | not recorded (P3-04 run) | P3-04 |
+| bench-medium `g2-s42-c251d80c1-fdb0bf2b0-q200` | 800 (200 per profile) | 15,234,609 (derived sum of the per-profile pairs) | 3,461,967 | 409 / 1,176 / 415 | 2026-11-29 | not recorded; form `uv run --no-sync python -m robosearch.ltr.collect tier1` | P3-16 |
+| bench-medium `g2-s42-c251d80c1-fdb0bf2b0-q1000` | 4,000 (1,000 per profile) | 75,567,370 (derived) | 17,143,713 | 409 / 1,176 / 415 | 2026-11-29 | not recorded; form as above | P3-16 follow-up |
+
+Source: `manifest.json` of each version (`counts`), and `docs/plans/log-phase-3.md` for bench-small. Test-fold queries of the final run (`report.json`, `inputs.tier1`): scene 205, sensor anomaly 258, sim_config_match 190, training_data_mining 199.
+
+Tier 2 (LLM judge, `ltr/_labels/judge.py`). 150 hand-written queries (74 EN, 76 JA; ADR-0011). Judgments are cached per partition `mlx-community-Qwen2.5-7B-Instruct-4bit__c26a38f6a37d0a51__tier2-judge-v2s__aff82cd2__8cdc0dc01f`.
+
+| Stage (qrels view) | Pairs judged | Failed | Wall s | s per call | Date | Source | Task |
+| :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
+| A (v1) | 1,764 | 0 | 1,043.2 | 0.59 | 2026-11-28 | `qrels/v4/manifest.json` (`stage_a`); ADR-0011 | P3-06 |
+| B (v2) | 1,795 | 0 | 1,132.1 | 0.63 | 2026-11-29 | `qrels/v4/manifest.json` (`stage_a.stage_b_prior`) | P3-06b |
+| C (v3) | 577 | 0 | 311.9 | 0.54 | 2026-11-29 | `qrels/v4/manifest.json` (`stage_a.stage_b_prior`, run `p3-eval-9b6f2c490c86`) | P3-21 |
+| D (v4) | 220 | 0 | 106.1 | 0.48 (derived) | 2026-11-29 | `qrels/v4/manifest.json` (`stage_b`, run `p3-eval-aa4516423a7b`) | P3-23 |
+| Total (v4) | 4,356 | 0 | 2,593.4 | — | 2026-11-29 | `qrels/v4/manifest.json`; `cost_usd` 0.0, local tier | — |
+
+Grades of the 4,356 v4 judgments: 0 = 508, 1 = 219, 2 = 762, 3 = 2,014, 4 = 853; share >= 3 = 65.8 % (derived). The stage A counts of ADR-0011 (4,136 at v3, share 65.8 %) are a different view and are kept as recorded. Stage commands: not recorded; the runs were scripts in `data/reports/p3-06/scripts/` (`full_label_run.py`, `stage_b_run.py`), and no CLI command judges pairs.
+
+### Serving path and DTW
+
+| Metric | Measured | Date | Command / source | Task |
+| :--- | :--- | :--- | :--- | :--- |
+| Feature computation | about 69 µs per candidate, so about 21 ms per 300 candidates (derived; no 300-candidate run recorded) | 2026-11-28 | not recorded; P3-02 log | P3-02 |
+| LTR rerank, 300 candidates | 21 ms without the logger; 35 ms p50 with the logger | 2026-11-28 | not recorded; P3-09 log | P3-09 |
+| Feature logger overhead | p95 0.03 to 0.07 ms | 2026-11-28 | not recorded; P3-03 log | P3-03 |
+| DTW, 200 candidates, warm episode cache (bench-medium probe, D-026) | 41 ms median with 8 workers; 122 ms single-thread compute; 23 to 80 ms warm in the P3-01 probe (12 planted queries among 200 candidates) | 2026-11-28 | not recorded; orchestrator probes, D-026 and P3-01 log | P3-01, D-026 |
+| DTW, 200 candidates, cold (every episode read from Zarr) | 577 to 956 ms (about 5 Zarr I/O hops per episode) | 2026-11-28 | not recorded; same probe, D-026 | P3-01 (B-25) |
+| DTW, final run latency block (sensor_anomaly_debug, >= 200 candidates) | warm p95 128.1 ms; cold p95 281.4 ms; `latency_valid: false` | 2026-11-29 | `p3-eval-27ad7be18ac4/report.json`, `latency` block | P3-23 |
+| Replay parity | feature deviation 0.0 on 600 logged rows (60 queries) of the q1000-df1 frames; reranker score deviation 0.0 on 320 bench-medium documents | 2026-11-29 | frames `manifest.json` (`verify`); P3-09 log | P3-16, P3-09 |
+
+### Training-frame collection (bench-medium)
+
+Log-only collection: the RRF order is served, the features of every fused candidate are logged.
+
+| Run | Queries | Wall | Outcome | Date | Command | Task |
+| :--- | ---: | :--- | :--- | :--- | :--- | :--- |
+| q200 (frames version not named in the log) | 800 | 95 s | 204,870 feature rows, 0 dropped, replay deviation 0 (bitwise) on 600 rows | 2026-11-29 | not recorded; form `uv run --no-sync python scripts/heavy_lock.py --timeout 1800 --label p3-16-collect -- env ROBOSEARCH_WORKERS=2 HF_HUB_OFFLINE=1 uv run --no-sync python -m robosearch.ltr.collect run` | P3-16 |
+| q1000 `...-q1000-k19cf8658` | 4,000 | 327 s | ok 3,956, empty 25, skipped 19; scene 117,735 rows, anomaly 98,114, mining 120,714, sim 97,254 | 2026-11-29 | not recorded (form as above) | P3-16 follow-up |
+| q1000-df1 `g2-s42-c251d80c1-fdb0bf2b0-q1000-df1` (default filters; the set the models use) | 4,000 | collect 545.6 s; total 604.2 s (open stack 18.6 s, Tier 1 12.0 s, build 14.6 s, verify 13.4 s) | ok 3,956, empty 25, skipped 19; rows 434,900 (scene 117,735, anomaly 98,114, mining 121,797, sim 97,254); verify max deviation 0.0 | 2026-11-29 | not recorded (form as above); manifest `timings_sec` | P3-19 |
+
+The 545.6 s is the collection step alone; the 604.2 s total includes start-up and verification (manifest `timings_sec`).
+
+### Training (LightGBM LambdaMART, val-only early stopping)
+
+| Run | Models | Wall s | Date | Source | Task |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| v1 (frozen round-3 config) | 4 full, 3 masked twins, 7 MLflow runs | total 82.31 (`tune_round3.json`); the log says 80 s; the 79.6 s figure of the brief is not in the repo (open items) | 2026-11-29 | `data/reports/p3-14/tune_round3.json`; log P3-14a | P3-14a |
+| v1.1 (threshold 3, label_gain [0,1,3,15,63]) | 4 full; masked twins of anomaly, sim, mining (scene empty mask at that time); 7 MLflow runs | total 74.56; per profile full + masked: scene 12.05, anomaly 14.83, mining 23.75, sim 18.53 | 2026-11-29 | `data/reports/p3-19/summary.json` (`total_wall_sec`, `train_wall_sec_full_plus_masked`) | P3-19 |
+
+The masked twins of scene and mining were retrained after the proxy masks of P3-22; their training wall time is not recorded (open items).
+
+### Harness runs (ADR-0009 harness, `robosearch eval run`)
+
+| Run | Models | Result | Date | Source |
+| :--- | :--- | :--- | :--- | :--- |
+| `p3-eval-25cf0b376d0d` | v1; Tier 2 not evaluable (coverage 0.17 to 0.45) | 150 s wall; no verdict | 2026-11-29 | log, first model-inclusive run |
+| `p3-eval-c0fba6629b5e` | v1; Tier 2 coverage 1.0 (qrels v2) | G3 FAIL (D-030) | 2026-11-29 | log; `report.json` |
+| `p3-eval-a56a100d9d42` | v1.1 full models; masked twins of mining and scene from before the P3-22 proxy masks; first final run; digest `fb0e8a11...` (deterministic across two runs) | G3 FAIL | 2026-11-29 | log, P3-21 |
+| `p3-eval-27ad7be18ac4` | v1.1 with the proxy-mask masked twins; Tier 2 qrels v4 (coverage 1.0 for every ranker) | G3 FAIL (history; ADR-0009 rule); `quality_digest` `6dc579b0c695b99d212718cb83dec66d7c78438cd398654141819f46cd14b757`; `generated_at` 2026-11-28T17:44:07+00:00 | 2026-11-29 | `data/reports/p3-eval/p3-eval-27ad7be18ac4/report.json` and `report.md`; log P3-23 |
+| `p3-eval-val-5371c3db4a2a` | iteration 3 models (B-30, B-31, B-32); `--split val` | Tier 1 validation deltas only; no verdict; `--split val` implies no Tier 2 | 2026-11-29 | `data/reports/p3-eval/p3-eval-val-5371c3db4a2a/report.json` and `report.md`; log P3-14 |
+| `p3-eval-cf330fdf543c` | iteration 3 models; fifth test-split look; Tier 2 qrels v5 (top-10 coverage 1.0 for rrf, model, masked) | G3 under `adr-0012-rev1`: quality line `pass` (shipped profiles PASS(rev1)); G3 not closed (latency invalid); `quality_digest` `b265651003721461a15829aea687fe28da8df4026fa99f2c6f22ccc31f805581`; ADR-0009 `decisions.g3` `fail` stored in `report.json` | 2026-11-29 | `data/reports/p3-eval/p3-eval-cf330fdf543c/report.json`, `report.md`, `verdict.adr-0012-rev1.json`; log P3-14 and D-035 |
+
+The wall time of the final run is not recorded in its report; the 364 s latency run time of the brief is not in the repo (open items). Commands: not recorded; form `uv run --no-sync python scripts/heavy_lock.py -- uv run --no-sync robosearch eval run` (the CLI holds the exclusive index lock, `robosearch eval run --help`).
+
+### G3 verdict (history: previous final run `p3-eval-27ad7be18ac4`, ADR-0009 rule, fourth look)
+
+Paired deltas are model minus RRF baseline; 95 % cluster-bootstrap CI (B = 10,000, ADR-0009 D6). Tier 1 queries/clusters (NDCG, MRR): scene 174/126 and 102/77; anomaly 163/108 and 123/83; sim 153/130 and 121/107; mining 199/126 and 196/126. Tier 2 queries/clusters: scene 60/30 and 55/30; anomaly 37/19 and 37/19; sim 23/12 and 21/12; mining 23/13 and 17/11.
+
+| Profile | Verdict | Tier 1 NDCG@10 delta [CI] | Tier 1 MRR delta [CI] | Tier 2 NDCG@10 delta [CI] | Tier 2 MRR delta [CI] | Masked twin, Tier 1 NDCG / MRR delta | rule_relearning | Reason (report) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `scene_discovery` | FAIL | +0.1398 [+0.0958, +0.1894] | +0.0547 [-0.0301, +0.1429] | +0.0305 [-0.0048, +0.0644] | +0.0151 [-0.0275, +0.0615] | +0.0815 [+0.0424, +0.1203] / +0.0015 [-0.0792, +0.0770] | not raised | Tier 1 not strict (MRR CI includes 0) |
+| `sensor_anomaly_debug` | FAIL | +0.1170 [+0.0560, +0.1730] | +0.0872 [-0.0043, +0.1699] | -0.0079 [-0.0516, +0.0382] | -0.0484 [-0.1443, +0.0437] | +0.0985 [+0.0382, +0.1550] / +0.0887 [-0.0119, +0.1758] | not raised | Tier 1 not strict; Tier 2 means not both > 0 |
+| `sim_config_match` | FAIL | +0.0806 [+0.0450, +0.1190] | +0.0388 [+0.0115, +0.0728] | +0.0009 [-0.0638, +0.0660] | -0.0620 [-0.2147, +0.0614] | -0.0160 [-0.0425, +0.0106] / +0.0105 [-0.0209, +0.0422] | raised | Tier 2 means not both > 0 |
+| `training_data_mining` | CONDITIONAL | +0.1481 [+0.1330, +0.1625] | +0.2843 [+0.2387, +0.3305] | +0.0154 [-0.0239, +0.0597] | +0.0150 [-0.0620, +0.1257] | +0.0473 [+0.0340, +0.0605] / +0.1688 [+0.1222, +0.2162] | not raised | Tier 2 positive means, CIs include 0 |
+
+Per-ranker metrics (`report.md`; Tier 2 values are of the condensed list; the RRF baseline is `rrf`):
+
+| Profile | Ranker | Tier 1 NDCG@10 | Tier 1 MRR | Tier 1 Recall_ep@50 | Tier 2 NDCG@10 | Tier 2 MRR |
+| :--- | :--- | --: | --: | --: | --: | --: |
+| `scene_discovery` | rrf | 0.5431 | 0.5465 | 0.3040 | 0.8175 | 0.8772 |
+| `scene_discovery` | model | 0.6829 | 0.6012 | 0.3011 | 0.8480 | 0.8923 |
+| `scene_discovery` | masked | 0.6246 | 0.5480 | 0.2996 | 0.8101 | 0.8611 |
+| `sensor_anomaly_debug` | rrf | 0.4988 | 0.5121 | 0.3203 | 0.7915 | 0.8883 |
+| `sensor_anomaly_debug` | model | 0.6158 | 0.5993 | 0.2984 | 0.7836 | 0.8399 |
+| `sensor_anomaly_debug` | masked | 0.5973 | 0.6008 | 0.3155 | 0.7964 | 0.8825 |
+| `sim_config_match` | rrf | 0.9041 | 0.9612 | 0.2725 | 0.8175 | 0.7979 |
+| `sim_config_match` | model | 0.9847 | 1.0000 | 0.2725 | 0.8183 | 0.7359 |
+| `sim_config_match` | masked | 0.8881 | 0.9716 | 0.2725 | 0.7863 | 0.6598 |
+| `training_data_mining` | rrf | 0.6626 | 0.7131 | 0.2182 | 0.8127 | 0.7949 |
+| `training_data_mining` | model | 0.8106 | 0.9974 | 0.2258 | 0.8280 | 0.8099 |
+| `training_data_mining` | masked | 0.7099 | 0.8819 | 0.2209 | 0.8484 | 0.8348 |
+
+Empty held-out pools (Tier 1, ADR-0009 D1.7): scene 3 of 205, anomaly 11 of 258, sim 21 of 190 (11.05 %, accepted by addendum A1 at the 15 % limit), mining 0 of 199. Tier 2 top-10 coverage is 1.000 for rrf, model and masked in every profile; the `rrf_nms_only` list of mining has 0.936. Judge precheck (top minus hard_negative, 95 % CI): scene 0.250 [-0.087, 0.592] and mining 0.033 [-0.557, 0.628] are annotated `judge_non_discriminative`; anomaly 0.470 [0.182, 0.833] and sim 0.449 [0.005, 0.949] are not annotated.
+
+### Secondary targets (CLAUDE.md 1.3; ADR-0009 D4)
+
+| Profile | Target | Model | RRF | Masked | Status (report) |
+| :--- | :--- | --: | --: | --: | :--- |
+| `scene_discovery` | NDCG@10 >= 0.80 (Tier 1 test) | 0.6829 | 0.5431 | 0.6246 | not_met |
+| `scene_discovery` | p95 < 300 ms | 137.9 ms (invalid) | — | — | not_evaluable |
+| `sensor_anomaly_debug` | MRR >= 0.75 (Tier 1 test) | 0.5993 | 0.5121 | 0.6008 | not_met |
+| `sensor_anomaly_debug` | Recall@50 >= 0.90 (episode level) | 0.2984 | 0.3203 | 0.3155 | unattainable_on_corpus (ranker-independent oracle 0.335, D-029) |
+| `sensor_anomaly_debug` | p95 < 800 ms with DTW | 162.3 ms (invalid) | — | — | not_evaluable |
+| `sensor_anomaly_debug` | DTW, 200 candidates, p95 < 250 ms | warm 128.1 ms; cold 281.4 ms (both invalid) | — | — | not_evaluable (cold value above 250 ms) |
+| `training_data_mining` | diversity gain >= +20 % vs unranked (Tier 1) | +13.3 % [+10.9 %, +15.7 %] | — | — | not_met (gain vs same-MMR RRF +3.5 % [+2.1 %, +4.9 %]) |
+| `training_data_mining` | corrupted rollouts 0 % | 0 of 1,982 shown (Tier 1), 0 of 241 (Tier 2) | 0 (filter applies to all rankers) | — | met, by the serving filter (D-032) |
+| `training_data_mining` | p95 latency | 103.6 ms (invalid); no target | — | — | reported |
+| `sim_config_match` | parameter error <= 0.10 (Tier 1) | 0.1723 | 0.1956 | 0.1915 | unattainable_on_corpus (oracle 0.1715, D-029) |
+| `sim_config_match` | p95 < 150 ms | 62.7 ms (invalid) | — | — | not_evaluable |
+
+Diversity: model 0.3454, rrf_nms_only 0.3050, rrf 0.3337, random pairs 0.5108 (Tier 1 test). Sim parameter error: share within tolerance 0.671, median relative mass error 0.057, median absolute friction error 0.053 (report).
+
+### Latency (ADR-0009 D3; `latency_valid: false`, host load 4 to 6)
+
+Production settings (`top_k` 20), real LTR reranker with logging, DTW cache prewarmed. p95 = `np.percentile(x, 95, method="higher")`. Identity p95 is the same stack with `IdentityReranker`.
+
+| Profile | n | p50 ms | p95 ms | Identity p95 ms | DTW p95 ms (warm) | Target ms (CLAUDE.md 1.3) | Status |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `scene_discovery` | 530 | 55.5 | 137.9 | 45.1 | — | < 300 | not_evaluable |
+| `sensor_anomaly_debug` | 578 | 62.4 | 162.3 | 145.9 | 128.1 | < 800 | not_evaluable |
+| `training_data_mining` | 448 | 59.1 | 103.6 | 50.7 | — | none | not_evaluable |
+| `sim_config_match` | 430 | 25.8 | 62.7 | 41.4 | — | < 150 | not_evaluable |
+
+Source: `p3-eval-27ad7be18ac4/report.json` (`latency`); the same values are in `docs/plans/log-phase-3.md` (P3-23). The protocol needs `latency_valid: true` (host 1-minute load average at most 2.0); none of the runs met it.
+
+Latency block of the current run `p3-eval-cf330fdf543c` (`latency_valid: false`; not a measurement for any target; `reranker` as recorded in the block): p50 / p95 ms: scene 73.2 / 172.4 (`ltr (model)`); anomaly 64.0 / 177.6 (DTW warm p95 145.9, cold p95 278.0; `ltr (model)`); mining 59.3 / 97.1 (`ltr (model)`); sim 26.8 / 66.5 (`ltr (model)`). Source: `data/reports/p3-eval/p3-eval-cf330fdf543c/report.json`, `latency` block. Earlier table rows of this section are kept as history.
+
+### training_data_mining diversity sweep (Tier 1 validation split, v1.1 models)
+
+The `mmr_lambda` was chosen by the pre-registered rule of D-031 on the validation split only (`data/reports/p3-20/sweep.md`). Gains are relative to `rrf_nms_only` and are shown as fractions.
+
+| mmr_lambda | Diversity gain vs unranked [95 % CI] | NDCG@10 model / RRF (val) | NDCG@10 delta [95 % CI] (val) | Corrupted (val) |
+| ---: | :--- | :--- | :--- | ---: |
+| 1.0 | -0.042 [-0.069, -0.014] | 0.9544 / 0.6702 | +0.2842 [+0.252, +0.317] | 0 |
+| 0.6 | +0.006 [-0.020, +0.033] | 0.9367 / 0.6626 | +0.2741 [+0.243, +0.306] | 0 |
+| 0.3 | +0.103 [+0.081, +0.126] | 0.8543 / 0.6459 | +0.2084 [+0.187, +0.230] | 0 |
+| 0.2 (chosen) | +0.145 [+0.123, +0.168] | 0.7900 / 0.6460 | +0.1440 [+0.128, +0.160] | 0 |
+
+The +20 % target is not reachable on validation (best +14.5 % at 0.2). On the test split the gain is +13.3 % (above).
+
+### Leakage check with the full feature matrix (P3-22)
+
+Training rows only, Tier 1 grades, frames `g2-s42-c251d80c1-fdb0bf2b0-q1000-df1` (`data/reports/p3-22/leakage_full.md`). The file uses |rho| > 0.5 within query.
+
+| Profile | Masked features (`ablation_feature_mask`) | Features with |rho| > 0.5 that are NOT masked |
+| :--- | :--- | :--- |
+| `scene_discovery` | anomaly_score, physics_stability_score, segment_entropy, sensor_snr_db, task_success_flag, torque_sat_ratio | none |
+| `sensor_anomaly_debug` | event_jaccard, event_levenshtein_norm, event_order_match, task_success_flag | none |
+| `training_data_mining` | anomaly_score, physics_stability_score, segment_entropy, sensor_snr_db, task_success_flag, torque_sat_ratio | bm25_entities (+0.506) |
+| `sim_config_match` | ctrl_mode_exact, delta_friction_abs, delta_mass_abs, robot_model_exact, task_type_exact | rrf_rank_score (+0.747), cos_text_caption (-0.604) |
+
+The check was produced by an inline script (not recorded in the repo; open items). `configs/ltr/labels.yaml` sets `leakage.near_rule_abs_rho` to 0.8 (pooled Spearman, `leakage.py`); both thresholds are kept as recorded.
+
+### Tests
+
+- `tests/ranking_eval` default suite: 56 passed (P3-13 log). Not re-run for this section; the count predates the later tests.
+- `tests/ranking_eval/test_ranking_gate.py` is skipped unless `ROBOSEARCH_G3_REPORT` names a stored test report (P3-12 log: 13 gate tests skipped until a full report existed).
+
+### Caveats (decision D-032; the final user report must state them)
+
+1. Forking paths and the number of test-fold scorings. The held-out test fold (400 episodes, also the Tier 2 pool) was scored at least five times by the harness (baseline, v1 partial coverage, v1 complete coverage, reruns for determinism and for the `--split`/`--profiles-config` check, the v1.1 evaluations). The v1.1 changes (mining default filters, `mmr_lambda`) were motivated by the v1 test-fold and Tier 2 outcomes; only the lambda sweep itself used validation data. The v1.1 numbers are therefore not clean held-out evidence.
+2. Definitional Tier 1 gains. The mining rule reads `task_success` and stability, and the sim rule reads robot, task, control mode, mass and friction; the Tier 1 gains of these profiles are partly definitional. The masked twin shows the remainder.
+3. Vacuous-mask history. With the mining default filters `task_success_flag` is constant (1) and stability lies in [0.9909, 1], so the first mining ablation was vacuous. P3-22 extended the masks of mining and scene with the item-static proxies and retrained those twins.
+4. Tier 2 power and information sharing. 13 to 30 independent clusters per profile; a lenient judge (65.8 % of grades >= 3); the judge sees the same ground-truth facts the Tier 1 rules read, and it is text-only (no video, no waveform). Scene and mining are annotated `judge_non_discriminative`.
+5. `corrupted 0 %` is met by the serving filter (default hard filters, exact on every backend), not by the ranking model. The mining task_success and stability features are constant on the filtered pool.
+6. The +20 % diversity target is not reached for `mmr_lambda` >= 0.2 (validation best +14.5 % at 0.2; test +13.3 %). Lambda 0.2 costs NDCG@10 on validation (0.954 to 0.790).
+7. Two absolute targets are `unattainable_on_corpus` (sensor anomaly Recall@50 oracle 0.335; sim parameter error oracle 0.1715). They are documented deviations, not accepted by the user.
+8. `sim_config_match` covers the 89 % of its test queries that have a non-empty held-out pool (addendum A1 raised the empty-pool limit from 10 % to 15 %).
+9. The DTW budget holds only with a warm episode cache (D-026): warm p95 128 ms and cold p95 281 ms in the final run, which was not a valid latency run.
+10. An agent deleted its own scratch file under `data/` (`data/reports/p3-06/ab/sample_T.json`, P3-06f1). The rule is never to delete under `data/`; the deletion is disclosed here.
+
+Further caveats the report states: (11) the Tier 1 test set is held out by episode but not by query intent (mining: 100 % of test intents also occur in train queries), so Tier 1 gains measure generalisation to new candidate episodes; (12) Tier 2 deltas for the same lists move slightly with the number of judged pool items (a protocol property); (13) the scene masked twin passes the relearning flag only by +0.0015 MRR (CI wide), so there is no evidence either way that the scene Tier 1 win survives masking on MRR; (14) the `latency` item has no valid measurement (host load 4-6 against the ADR limit of 2); (15) review/fix cycles (CLAUDE.md 10.4) are used up, so the open G3 decision belongs to the user (risk register Q-7).
+
+### Caveats added at iteration 3 (current run `p3-eval-cf330fdf543c`)
+
+1. **Five looks, revision after the looks.** The test fold was scored five times; the rev1 rule was adopted after them (ADR-0012 D-5). The shipped verdicts are a decision for the current models, not clean held-out evidence.
+2. **Tier 2 guard power.** The guard has margin zero and detects only large harm. Tier 2 cannot show a gain on these profiles (ADR-0011, ADR-0012 D-2).
+3. **Scene regression.** The absolute scene NDCG@10 fell (0.6829 to 0.6464 for the model; 0.5431 to 0.4932 for RRF); no ablation was run for the video legs (B-30).
+4. **Latency and G3.** No valid latency block exists; G3 is not closed (ADR-0012 D-4).
+5. **Approvals.** The three approved targets were approved after the results were known (ADR-0012 addendum). They are not approved as unattainable: `not_met` is kept with its value.
+6. **Latency and DTW items are not approved.** An approval cannot accept an invalid latency block.
+7. The caveats of the previous run (decision D-032, listed under "Caveats (decision D-032...)" above) still apply to the current run, except where this list states a change.
+
+### Open items (not verified or contradictory in the sources)
+
+- **Frames named by the report.** Collection `q1000-vl-b31` wrote version `...-q1000-kab7ce953`. The report's `inputs.models` names that version for scene and anomaly but `...-q1000-df1` for sim and mining, whose model files are byte-identical to the earlier exports (same sha and dataset fingerprint). Why the report names the older version for those two is not established.
+- **Latency model path.** The current latency block records `ltr (model)` for scene and sim, while ADR-0012 D-7.7 requires the RRF path for fallback profiles. The report was generated on 2026-11-28T23:17:39+00:00 (UTC), before ADR-0012 (dated 2026-11-29), so the block predates that rule.
+- **Tier 2 qrels version.** The current run is recorded with Tier 2 qrels v5 (log P3-14; ADR-0012 and this section). `configs/ltr/eval.yaml` sets `qrels_dir: labels/tier2/qrels/v4`, so a default `eval run` reads v4, not v5. The qrels path of the current run was not re-read from its manifest here.
+- **B-30 serving parity comment.** `configs/ltr/video_legs.yaml` says the serving side does not add the legs yet. `profiles.yaml` and `search/_orchestrator/video_legs.py` show that the orchestrator does. The `video_legs.yaml` comment looks stale; it is not edited here.
+
+### Open items from the previous run (history)
+
+- Corpus fingerprints: the `corpus build` fingerprint (`dbc5a8f8...`, hash of the lake build) and the Tier 1 manifest fingerprint (`db0bf2b0137...`, hash over the episode ids and annotation digests used for labels) are two different functions; both are correct for their purpose.
+- Tier 2 qrels of the final run: the final run used scratch configs that differ from `configs/ltr/eval.yaml` only in `qrels_dir` (v3, then v4); the repo default was moved to v4 afterwards, so a default `eval run` now reads the same judgments.
+- DTW probe datasets: the 41 ms (8 workers) and 122 ms (single worker median, 109 ms min) warm figures were measured by the P3-01 agent on 200 distinct real bench-small segments from 100 episodes; the orchestrator's own probe (12 planted time-warped queries, 23-80 ms warm) ran on bench-medium; the decision record D-026 mentions bench-medium for the warm numbers loosely. The final harness figures (warm p95 128 ms, cold 281 ms) are bench-medium.
+- The latency run time (364 s), the v1 training time (79.6 s total for four profiles full plus masked; `tune_round3.json` sums to 82.3 s) and the other run times come from the agents' reports in `docs/plans/log-phase-3.md`; exact command lines of the corpus build, collection, Tier 2 judging and harness runs are documented as CLI forms (scripts under `data/reports/p3-*` hold the Tier 2 judging runs).
+- The leakage check script is `data/reports/p3-22/leakage_full.py` (under gitignored `data/`; its output is `leakage_full.json`/`.md` beside it).
+- Report `generated_at` is 2026-11-28T17:44:07Z (UTC); the log lists the run on 2026-11-29 (local date).
+
+## Phase 4 feedback loop, fresh evaluation set (bench-gate)
+
+Recorded 2026-11-29 from the report files named in each table. Where a figure has no report field (wall time, file size, judge cost, build and index figures, pilot run), the source is [log-phase-4.md](plans/log-phase-4.md) (entries P4-10 and P4-11) and the text says so. The decision is D-041 in [decisions.md](plans/decisions.md). No command was run to write this section. Values are copied from the reports and rounded to four decimals; the reports hold full precision. Intervals are 95 % percentile cluster-bootstrap intervals (B = 10,000; `settings.bootstrap` in each report). The host and its load for this run are not recorded in the sources, and no latency value is taken from this run.
+
+**Result: gate G4 = FAIL** (ADR-0013 D-10 item 3). The mining candidate is CONDITIONAL with `rule_relearning`, so it does not pass condition A on the fresh set. Both served models were demoted to RRF. Caveats are listed at the end of this section.
+
+### Corpora and eval set
+
+| Item | Value | Source |
+| :--- | :--- | :--- |
+| Simulator corpus | `bench-medium`: 2,000 episodes, 44,340 segments, index `bench-medium` | `data/reports/p4/sim/g4-sim/run.json` (`corpus`, `server`) |
+| Fresh corpus | `bench-gate`: 600 episodes, 60 rendered, run seed 4001, 13,298 segments, 0 rejected; index build 146 s; 1.7 GB; fingerprint `91992b8f...` as written in the log | log P4-10 |
+| Eval set | `96a199396138c6d9` (corpus `bench-gate`), registered; 600 episode ids | `data/reports/p4-gate/sets/96a199396138c6d9/gate_set.json`; log P4-10 |
+| Gate set fingerprint | `corpus_fingerprint` `39462e74c8d0b9601b46a9b2a29ca66af6a502e30daddfd611f944434a4382ad`; index manifest `9127e919e9a45930ca1891ff0a7b0707d533d1fea52d4bef80cabfee00c41471` | `gate_set.json`; look reports `inputs.evaluation` |
+| Fingerprints | The log's build fingerprint (`91992b8f...`) and the gate set's `corpus_fingerprint` (`39462e74...`) differ. The sources do not say which function each one is, so both are quoted as recorded | log P4-10; `gate_set.json` |
+| Tier 1 | seed 4101; version `g2-s4101-c2a8d841d-f39462e74-q300` (300 queries per profile with positives); `tier1_manifest_sha256` `59ae534c0b6c68fc6f9f6fd031d916603d637359e84cc1e92546a1365a9276b3` | log P4-10; look reports `inputs.gate_set` |
+| Tier 1 usable | `sensor_anomaly_debug`: 241 of 300 with a defined NDCG@10 (empty pool 7, plan error 2). `training_data_mining`: 300 of 300 | look reports `quality.candidate.n` |
+| Tier 2 | 200 queries, 50 per profile; `tier2_queries_sha256` `c98636baa2f6d0676ad840fb4ef8dbc364026003e97f5fa3d8d5884b96a7ed07`; `check-tier2` exit 0. Evaluable: 47 (anomaly) and 46 (mining) for NDCG@10 | `gate_set.json`; log P4-10 |
+| Tier 2 judge | `judge_partition_id` `mlx-community-Qwen2.5-7B-Instruct-4bit__c26a38f6a37d0a51__tier2-judge-v2s__aff82cd2__8cdc0dc01f` (model name as recorded) | `gate_set.json` |
+| Gate rules | burned corpus `bench-medium`; training run seeds `[1003]`; collection seed 42; at most 3 looks per set and profile | look reports `settings.gate_set`, `settings.looks` |
+
+The simulator did not run on `bench-gate`. Its corpus is `bench-medium` (`run.json`), and the retrain reports exclude the 600 `bench-gate` episodes from training (`gate_sets_excluded`).
+
+### Simulator run `g4-sim`
+
+- Configuration (`run.json`): corpus `bench-medium`, run seed 8, query seed 20260, simulated `eta_true` 1.0, `status` complete. Exit 0 and the wall time of 2,345 s and 711 MB are from the log (P4-11); `run.json` does not hold them.
+- Feedback sessions (`manifest.json`, `sessions.feedback`): 2,360 completed of 2,400 planned (`sensor_anomaly_debug` 1,160 of 1,200; `training_data_mining` 1,200 of 1,200). Failed 0, unsearchable 40, zero hits 33, with events 1,629.
+- Feedback events (`sessions.feedback.events`): play_long 2,849, bookmark 852, export 530, play_short 349. Sum 4,580 (computed). Join: 4,580 of 4,580 events joined, 0 orphans (log P4-11).
+- Swap impressions (`sessions.swap`): 22,000 counted of 22,000 planned; searched 22,354; failed 0; unsearchable 386; zero hits 262; short lists not counted 92.
+- Pilot `g4-pilot` (log P4-11): 434 of 434 events joined, 102 s, 21 MB; exit 3 because it had too few swaps, as expected.
+- Eta fit (`data/reports/p4/eta/g4-sim.json`, schema `robosearch-eta-fit-v1`, `status` ok): eta 1.0317, standard error 0.0171 (`se_eta` 0.017064); c 0.5806 (`se_c` 0.0099); 22,000 impressions; the smallest rank holds 2,157 impressions (rank 6), against a minimum of 1,000 per rank. Against the true value 1.0 with tolerance 0.10: the difference is 0.0317, inside the tolerance (computed; the log says OK).
+
+### Retrain and feature parity
+
+| Profile | Candidate version | alpha (chosen) | Tier 1 val NDCG@10 at alpha 0.1 / 0.3 / 1.0 | Usable Tier 3 queries | Tier 3 rows | Positives | Grades 0 / 1 / 2 / 4 | ESS | eta |
+| :--- | :--- | --: | :--- | --: | --: | --: | :--- | --: | :--- |
+| `sensor_anomaly_debug` | `20261129T091740783574Z-c3b697595234` | 0.1 | 0.5143 / 0.5084 / 0.4959 | 358 | 2,045 | 455 | 1,590 / 290 / 88 / 77 | 238.3 | fitted, 1.0317 |
+| `training_data_mining` | `20261129T091905691240Z-fa92f86de016` | 0.3 | 0.9643 / 0.9646 / 0.9639 | 956 | 6,041 | 1,500 | 4,541 / 849 / 378 / 273 | 557.7 | fitted, 1.0317 |
+
+Source: `data/reports/p4-retrain/<version dir>/report.json` (schema `robosearch-ltr-retrain-v1`, `status` ok). Both use scheme S2, floor 0.1, `label_gain` [0, 1, 3, 15, 63]; clipped share 0.0374 and 0.0380. Tier 1 training uses `bench-medium` frames. Exclusions recorded in each report: impressions after cutoff 0; duplicate impressions and events 0; queries without a pair 11,637 and 12,164; items in held-out folds 48,989 and 51,517; items from the seed episode 7,057 and 501.
+
+The retrain log statistics count 5,014 feedback events, which equals 4,580 (`g4-sim`) plus 434 (`g4-pilot`) (computed from the log figures; the retrain used both session directories, log P4-11).
+
+Feature parity (`robosearch-ltr-feature-parity-v1`, device `cpu`, tolerance 1e-6, `ok` true, no problems):
+
+- `sensor_anomaly_debug`: 2,045 rows checked of 2,045 expected; 358 of 358 queries; 254 queries with vectors; max deviation 0.0.
+- `training_data_mining`: 6,041 rows checked of 6,041 expected; 956 of 956 queries; 956 queries with vectors; max deviation 0.0.
+- Scope: `rows_expected` equals the Tier 3 `n_rows` of each retrain report, so these checks cover Tier 3 rows. Tier 1 rows were sample-checked at collection (log P4-10), not by this check. `verify-features` PASS (log P4-11).
+
+### Judge calls
+
+| Run | Look or control | Profile | Judged pairs (report `judged_pairs`) | Newly judged (`newly_judged_pairs`) |
+| :--- | :--- | :--- | --: | --: |
+| `p4-gate-f063f3bd183e` | look 1 | `sensor_anomaly_debug` | 1,657 | 1,657 |
+| `p4-gate-61e6f75ca078` | negative control | `sensor_anomaly_debug` | 1,203 | 582 |
+| `p4-gate-67ef34d59ff3` | look 1 | `training_data_mining` | 1,772 | 1,772 |
+| `p4-gate-75edef8dddf2` | negative control | `training_data_mining` | 1,246 | 540 |
+
+Newly judged total 4,551 (computed; the log gives the calls as 1,657, 582, 1,772 and 540). Cost 0 (log P4-11; the reports carry no cost field). The negative controls reused stored grades for the rest of their pairs.
+
+### Verdicts per profile
+
+Model minus RRF, paired, as recorded (`quality.<candidate|served>.tier1|tier2.delta`). Cells: delta, 95 % interval, and the number of queries. The verdict column is the report's computed verdict under the rev1 rule: for a candidate, condition A against RRF; for a served model, the ADR-0012 table applied to that model and its masked twin. `served` is the incumbent model of the same profile on the same set.
+
+| Profile | Model (version) | Tier 1 NDCG@10 | Tier 1 MRR | Tier 2 NDCG@10 | Tier 2 MRR | Verdict (computed) | Decision |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `sensor_anomaly_debug` | candidate (`c3b697595234`) | +0.0827 [+0.0510, +0.1137] (n 241) | +0.0871 [+0.0385, +0.1342] (n 193) | -0.0513 [-0.1002, +0.0030] (n 47) | -0.0681 [-0.1680, +0.0384] (n 43) | PASS (rev1, condition A passed) | refuse (N1 and N2 fail against the incumbent) |
+| `sensor_anomaly_debug` | served (`9db6068efd7c`) | +0.0787 [+0.0472, +0.1101] (n 241) | +0.0971 [+0.0482, +0.1455] (n 193) | -0.0591 [-0.1060, -0.0105] (n 47) | -0.0579 [-0.1509, +0.0416] (n 43) | FAIL (Tier 2 harm guard: NDCG@10 CI upper bound below 0) | demoted to RRF (role `served`) |
+| `training_data_mining` | candidate (`fa92f86de016`) | +0.2125 [+0.1985, +0.2268] (n 300) | +0.0857 [+0.0577, +0.1145] (n 300) | +0.0181 [-0.0349, +0.0847] (n 46) | +0.0040 [-0.1366, +0.1396] (n 31) | CONDITIONAL (`rule_relearning`: the masked model does not beat RRF on Tier 1; Tier 2 weak) | refuse |
+| `training_data_mining` | served (`f1568b7b5998`) | +0.2147 [+0.2008, +0.2289] (n 300) | +0.0763 [+0.0473, +0.1056] (n 300) | +0.0139 [-0.0443, +0.0818] (n 46) | -0.0244 [-0.1995, +0.1257] (n 31) | CONDITIONAL (`rule_relearning`; Tier 2 not positive) | demoted to RRF (role `served`) |
+
+Candidate minus incumbent (`deltas_incumbent`; N1 to N4 of the rev1 rule). Cells: delta, 95 % interval, number of queries.
+
+| Profile | Tier 1 NDCG@10 | Tier 1 MRR | Tier 2 NDCG@10 | Tier 2 MRR | Conditions |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `sensor_anomaly_debug` | +0.0040 [-0.0115, +0.0191] (n 241) | -0.0100 [-0.0404, +0.0197] (n 193) | +0.0078 [-0.0345, +0.0513] (n 47) | -0.0102 [-0.0735, +0.0542] (n 43) | N1 fail, N2 fail, N3 pass, N4 pass |
+| `training_data_mining` | -0.0022 [-0.0090, +0.0047] (n 300) | +0.0094 [0.0000, +0.0200] (n 300) | +0.0042 [-0.0213, +0.0315] (n 46) | +0.0284 [-0.0519, +0.1106] (n 31) | N1 fail, N2 pass, N3 pass, N4 pass, N5 pass (0 corrupted segments) |
+
+Masked twin against RRF, Tier 1 (`masked_delta`; the input of the `rule_relearning` flag):
+
+| Model (masked twin version) | Tier 1 NDCG@10 | Tier 1 MRR |
+| :--- | :--- | :--- |
+| `sensor_anomaly_debug` candidate masked (`2bc03ada6524`) | +0.0524 [+0.0183, +0.0897] | +0.0707 [+0.0157, +0.1272] |
+| `sensor_anomaly_debug` served masked (`bd7ae9993a92`) | +0.0697 [+0.0361, +0.1039] | +0.0950 [+0.0418, +0.1496] |
+| `training_data_mining` candidate masked (`e27a0f23d28a`) | +0.0424 [+0.0277, +0.0570] | -0.0845 [-0.1270, -0.0427] |
+| `training_data_mining` served masked (`84fb5378a110`) | +0.0462 [+0.0313, +0.0615] | -0.0062 [-0.0424, +0.0309] |
+
+The mining candidate's masked MRR interval lies entirely below 0. The report records this as `rule_relearning` ("the masked model does not beat RRF on Tier 1").
+
+Negative controls (labels shuffled within each query, seed 1013; `kind` negative_control, no look used, no verdict of record):
+
+| Control (run) | Candidate | Tier 1 NDCG@10 | Tier 1 MRR | Tier 2 NDCG@10 | Tier 2 MRR | Result |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `sensor_anomaly_debug` (`p4-gate-61e6f75ca078`) | `4549c3758317` | -0.0666 [-0.0955, -0.0371] (n 241) | -0.0762 [-0.1216, -0.0311] (n 193) | -0.0030 [-0.0524, +0.0518] (n 47) | -0.0498 [-0.1269, +0.0160] (n 43) | A FAIL; refused; does not satisfy the promote rule |
+| `training_data_mining` (`p4-gate-75edef8dddf2`) | `129766db040f` | +0.0446 [+0.0303, +0.0584] (n 300) | +0.0235 [-0.0091, +0.0557] (n 300) | +0.0114 [-0.0258, +0.0471] (n 46) | +0.1505 [+0.0103, +0.2845] (n 31) | A FAIL; refused; does not satisfy the promote rule |
+
+The reasons recorded for both controls are "Tier 1: not (both deltas > 0 with CI lower bound > 0)" and "Tier 2 weak (positive means, CIs include 0)". The reason texts are copied as recorded. For the mining control, the Tier 1 NDCG@10 and Tier 2 MRR intervals exclude 0, while its Tier 1 MRR interval includes 0; the refusal follows the Tier 1 MRR condition. The Tier 2 wording does not match every interval in the control (for example, its Tier 2 MRR interval excludes 0). The report does not explain why the label-shuffled controls show these positive deltas, and this section does not interpret them. The rule text was not re-read for this section (TODO: evaluator review).
+
+### Targets on the fresh set (CLAUDE.md 1.3)
+
+Only the two shipped profiles were evaluated in this run. `scene_discovery` and `sim_config_match` have no model in this run.
+
+| Profile | Target | Model | Value (report) | Status (report) |
+| :--- | :--- | :--- | :--- | :--- |
+| `sensor_anomaly_debug` | MRR >= 0.75 (Tier 1 test) | candidate | 0.3985 (masked 0.3821; RRF 0.3114) | `not_met` |
+| `sensor_anomaly_debug` | MRR >= 0.75 (Tier 1 test) | served | 0.4085 (masked 0.4065; RRF 0.3114) | `not_met` |
+| `sensor_anomaly_debug` | Recall@50 >= 0.90 (episode level) | candidate | 0.2911 (masked 0.2626; RRF 0.2453; oracle 0.4270) | `unattainable_on_corpus` |
+| `sensor_anomaly_debug` | Recall@50 >= 0.90 (episode level) | served | 0.2924 (masked 0.2545; RRF 0.2453; oracle 0.4270) | `unattainable_on_corpus` |
+| `sensor_anomaly_debug` | p95 < 800 ms with DTW | both | not measured in this run | not evaluated (latency is not a decision input) |
+| `training_data_mining` | diversity gain >= +20 % vs unranked (Tier 1) | candidate | 0.2752 [0.2457, 0.3060] (report value is a fraction: +27.5 %) | `met` (threshold 0.2) |
+| `training_data_mining` | diversity gain >= +20 % vs unranked (Tier 1) | served | 0.2729 [0.2426, 0.3052] | `met` (threshold 0.2) |
+| `training_data_mining` | corrupted rollouts 0 % | candidate and served | 0 of 3,000 shown (Tier 1); 0 of 480 (Tier 2) | `met` |
+
+Targets are shown with the report's own status values. The `unattainable_on_corpus` status comes from the report and is not a user approval. The diversity gain against the same-MMR RRF baseline (report field `gain_vs_baseline`) is -0.0032 [-0.0127, +0.0063] for the candidate and -0.0051 [-0.0164, +0.0058] for the served model.
+
+### Final serving state
+
+- `sensor_anomaly_debug`: the served model (`9db6068efd7c`) FAILed and was demoted to RRF. `data/models/sensor_anomaly_debug/PROMOTED.json` holds `version: null` and the demotion record (checked on disk).
+- `training_data_mining`: the served model (`f1568b7b5998`) was CONDITIONAL and was demoted to RRF. `data/models/training_data_mining/PROMOTED.json` holds `version: null` and the demotion record (checked on disk).
+- `scene_discovery` and `sim_config_match`: serve RRF (`rrf_fallback`), pointer absent (`robosearch promote status` after the run; `run.json` `server.served` null).
+- Both (eval set, profile) pairs are closed (`closes_set` true in both look reports; D-041). No further look or tuning without a user decision.
+- Negative controls: both refused. The log says the pointer was unchanged (P4-11). The control reports record `pointer_sha256_before` equal to the on-disk `pointer_sha256` of the two `PROMOTED.json` files (`29286c6b...` and `d048456c...`; computed) and carry no after-hash.
+
+### G4 items (ADR-0013 D-10, as listed in [phase4-feedback.md](phase4-feedback.md) section 4.5)
+
+| Item | Status | Evidence |
+| :--- | :--- | :--- |
+| 1. Session through the API; joins; replay parity | holds | 4,580 of 4,580 events joined, 0 orphans (log P4-11); parity max deviation 0.0 (2,045 and 6,041 Tier 3 rows) |
+| 2. Candidate with lineage for each shipped profile | holds | both retrain reports `status` ok; lineage hashes in the look reports |
+| 3. PASS under condition A on a registered fresh set, from a complete counted look | **not met** for `training_data_mining` | `sensor_anomaly_debug` A PASS; `training_data_mining` A CONDITIONAL (`rule_relearning`). Hence G4 = FAIL |
+| 4. Every decision executed by rule; every look listed | holds | look 1 for each profile is listed; both counted runs were replayed (`promote replay`, exit 0, "replay reproduces the recorded digest: True" for `p4-gate-f063f3bd183e` and `p4-gate-67ef34d59ff3`, 56 s and 64 s, nothing written) |
+| 5. Negative control refused; no pointer change | holds (D-041; log P4-11) | both controls refused; pointer bytes as described above |
+| 6. Tests for boundaries, refusals, atomicity, demotion, rollback, health | holds | full gate before the run: unit 9,686 passed with 1 stale CLI expectation, fixed and rerun (903 api/CLI tests passed); code hashes unchanged after the freeze (`data/reports/p4/p4-11-code.sha256`) |
+| 7. A/B tests and quality gates green | holds | same run: ruff, format, pyright, lint-imports, integration 847, ranking_eval 56, ui 9, sim_smoke 85 passed, plus the unit result of item 6 (the full unit suite was not repeated after the one-test fix) |
+
+The design note states that G3 must be closed before G4. G3 is still open (its latency items are pending, D-039; [phase3-ltr.md](phase3-ltr.md)).
+
+### Caveats (the G4 report must carry these)
+
+1. **Plumbing evidence, not proof of relevance gain.** Simulated clicks derive from the Tier 1 label rules, and the gate's Tier 1 uses the same generator (B-43). The Tier 1 deltas above therefore do not show real relevance gain.
+2. **`tier1_query_overlap`.** The reports hold 63 for `sensor_anomaly_debug` and 128 for `training_data_mining`, out of 300 Tier 1 gate queries per profile. The code counts the gate Tier 1 query hashes that also occur in the candidate's lineage query hashes (`src/robosearch/ltr/_promotion/run.py`, lines 1073 to 1075). The sources do not give a clicks-to-queries overlap figure. The range of 134 to 255 in [phase4-feedback.md](phase4-feedback.md) section 10.1 (quoted from B-43) is not reconciled with these fields (TODO).
+3. **Judge.** The Tier 2 judge is text-only and sees the same physics facts that the Tier 1 rules read (ADR-0011). It is lenient: the Phase 3 caveat recorded 65.8 % of grades at 3 or above in the earlier run; this was not re-measured here.
+4. **Query author.** The Tier 2 query author read the ADRs, the router glossary and the caption templates (log P4-06 and P4-07). Disclosed for G4.
+5. **Power.** Tier 2 has 46 to 47 evaluable NDCG@10 queries and 31 to 43 MRR queries. Tier 2 detects only large harm (ADR-0013 section 5.4).
+6. **Multiplicity.** One look per profile. Three looks on one set are not corrected for multiplicity (ADR-0013 Consequences).
+7. **Feature parity** covers Tier 3 rows only (see above).
+8. **Scope.** `scene_discovery` and `sim_config_match` were not evaluated. No latency value comes from this run.
+
 ## Change log
 
 | Date | Change | Task |
@@ -136,3 +597,7 @@ Labels: Tier 1 = physics Silver labels; Tier 2 = LLM-judge labels (CLAUDE.md sec
 | 2026-11-28 | Phase 1 measurements recorded (capacity, throughput, corpus builds); render fps rows changed from 4 workers to 2 and 8 workers (the 4-worker real-scene figure was not measured) | P1-16 |
 | 2026-11-28 | Zarr 2.0 s slice read row relabelled from bench-tiny to bench-small (the corpus that was measured) | P1-16 |
 | 2026-11-28 | Post-RV-1 re-measurement: corpus fingerprints changed (contact_summary col 7 and physics_stability_score follow the shared collision classifier; Pass 1 identity and layout version 3 cover controller/descriptor/scene inputs) to bench-tiny 4627f797870d8fa3 and bench-small 0879f26f4fc558c5, each identical across fresh data dirs (bench-tiny x2, bench-small x2); outcome counts unchanged (bench-tiny 10/20, bench-small 106/200, same failure modes); bytes per episode 3,137,377 B (was 3,130,467 B). Wall times of that re-run (bench-small Pass 1 29.2 s and 31.8 s, Pass 2 51.9 s and 66.6 s) are NOT comparable: another project's agents were using about 800% CPU (load average 14-29), so the quiet-machine timings above remain the reference | RV-1 / G1 |
+| 2026-11-28 | Phase 2 measurements recorded (segments per episode, vector bytes per segment, annotate/index/search timings on bench-small) | G2 |
+| 2026-11-29 | Phase 3 section added: bench-medium build/annotate/index, Tier 1 and Tier 2 label sets, collection, training, harness runs, G3 verdict FAIL (run `p3-eval-27ad7be18ac4`), secondary targets, latency (NOT VALID, host load), mining sweep, leakage check, caveats; status line and placeholder-table pointers updated | P3-23 (values); doc task id TODO(not in tasks-phase-3.md) |
+| 2026-11-29 | Phase 3 current run recorded: iteration 3 (B-30, B-31, B-32), val run `p3-eval-val-5371c3db4a2a`, fifth test-split evaluation `p3-eval-cf330fdf543c` (quality digest b2656510...), ADR-0012 rev1 verdicts (shipped: anomaly, mining; fallback: scene, sim), absolute-target checklist with approvals (D-037); latency still not valid, G3 not closed; previous run kept as history | ADR-0012 / D-033..D-037; doc task id TODO(not in tasks-phase-3.md) |
+| 2026-11-29 | Phase 4 end-to-end run recorded: eval set 96a199396138c6d9 (bench-gate), simulator run g4-sim (bench-medium), retrain and feature parity for the two shipped profiles, look and negative-control verdicts; G4 FAIL (D-041, mining candidate CONDITIONAL); values from the report files, figures without a report field from log-phase-4.md | P4-11 |

@@ -1,0 +1,47 @@
+# Embedding stage (CLAUDE.md 4.4 item 4, ADR-0003); loaded by pipeline/embedders.py.
+# Model ids, revisions and dims are NOT here: they are `configs/providers.yaml` rows
+# (text_embed, video_embed, ts_embed); this file only configures how the stage feeds them.
+# Vectors are L2-normalised in float64 and stored as float16 (CLAUDE.md 4.1 Vectors).
+
+text:
+  batch_size: 32
+  # text_emb input = canonical English caption + task metadata (CLAUDE.md 4.1). Allowed
+  # placeholders: {task_type} {robot_model} {auto_caption_en} {phase_label} {segment_type}.
+  # {auto_caption_en} is required. The Japanese caption is deliberately NOT embedded: the
+  # multilingual encoder reaches English documents from Japanese queries (ADR-0003), and
+  # mixing both languages in one document dilutes the vector.
+  template: "task: {task_type}; robot: {robot_model}; {auto_caption_en}"
+
+video:
+  enabled: true
+  batch_size: 16
+  # centre: the single frame nearest the window centre (default, ADR-0003 decision 5).
+  # mean4: L2-renormalised mean of 4 keyframes (4x the image embeddings, tiny gain).
+  pooling: centre
+  fractions:                      # window fractions per pooling mode, strictly increasing in (0, 1)
+    centre: [0.5]
+    mean4: [0.125, 0.375, 0.625, 0.875]
+  fps: 30.0                       # container frame rate of the persisted mp4 (video_io.DEFAULT_FPS)
+  cameras:                        # vector field -> lake camera name
+    video_emb_wrist: wrist_cam
+    video_emb_third_person: third_person_cam
+  decode:
+    max_run_frames: 64            # one ffmpeg call decodes at most this many contiguous frames
+    merge_gap_frames: 15          # needed frames at most this far apart share one decode run (one GOP)
+
+motion:
+  batch_size: 64
+  # Window rule (TSEmbedder.spec gives window_len, e.g. 100 samples = 2 s at 50 Hz):
+  #   n <= window_len                  -> right-padded to window_len by repeating the last row
+  #   window_len < n <= len + tol      -> centre crop (the closed last window holds one extra sample)
+  #   n > window_len + tol (6 s windows):
+  #     strided_mean -> overlapping windows at stride window_len//2 (last one end-anchored), each
+  #                     embedded, mean of the rows, L2 re-normalised
+  #     centre_crop  -> only the central window_len samples
+  long_window: strided_mean
+  length_tolerance_samples: 2
+  robot_embedding:
+    # motion_sensor_emb_robot: produced only when enabled AND a robot-space TSEmbedder was
+    # injected AND the segment's robot_model is listed; otherwise None (incompatible embodiment).
+    enabled: false
+    robot_models: []

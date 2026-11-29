@@ -15,7 +15,13 @@ from pydantic import AfterValidator
 
 
 class RecallChannel(StrEnum):
-    """The nine recall channels. Values are the wire names."""
+    """The nine recall channels. Values are the wire names.
+
+    Result membership (ADR-0010 addendum A3/A4): ``bm25f``, ``event_phrase`` and ``sax_ngram``
+    return only documents with a positive match; the ``ann_*`` channels return the top ``k`` of
+    all filter-passing documents that have the vector; ``param_only`` returns the filter-passing
+    documents ranked by soft-boost score (zero-score documents included, ties by ``segment_id``).
+    """
 
     bm25f = "bm25f"
     event_phrase = "event_phrase"

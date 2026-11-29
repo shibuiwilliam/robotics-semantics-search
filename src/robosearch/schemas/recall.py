@@ -18,13 +18,16 @@ class RecallRequest(BaseModel):
     """Everything a backend needs to run one recall leg.
 
     * ANN channels require a non-empty, non-zero-norm ``vector`` and a ``vector_key`` belonging
-      to ``CHANNEL_VECTOR_KEYS[channel]``. ANN score semantics: cosine similarity (the backend
-      normalises stored vectors; the query vector need not be normalised). A vector whose length
-      disagrees with the index manifest dims makes the backend raise ``ValueError``.
+      to ``CHANNEL_VECTOR_KEYS[channel]``. ANN score semantics: cosine similarity (computed as if
+      the stored vectors were L2-normalised; ``fetch`` still returns them as fed; the query
+      vector need not be normalised). A vector whose length disagrees with the index manifest
+      dims, or an ANN request without a vector (validator bypassed), makes the backend raise
+      ``ValueError`` (ADR-0010 addendum A8, A13).
     * ``sax_ngram`` requires non-empty ``sax_tokens`` (per ``SaxField``, each in SAX format);
       ``sax_tokens`` is not allowed on any other channel.
-    * ``bm25f`` requires a non-empty ``plan.lexical_query``; ``event_phrase`` requires
-      ``plan.event_query``.
+    * ``bm25f`` requires a non-empty ``plan.lexical_query`` (plain words: event tokens belong in
+      ``plan.event_query``); ``event_phrase`` requires ``plan.event_query`` (its ``max_gap`` is a
+      per-gap bound, see ``EventQuery``).
     * Other channels must carry neither ``vector`` nor ``vector_key``.
     """
 

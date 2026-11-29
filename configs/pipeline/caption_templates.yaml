@@ -1,0 +1,220 @@
+# Template captions (CLAUDE.md 2.2 cost-saving rule, 4.4 item 3); loaded by
+# pipeline/captioner_template.py (validated pydantic loader, unknown keys rejected).
+#
+# Everything a caption may say lives here as data: vocabulary (robots, tasks, phases, objects,
+# events, outcomes), sentence templates, number formats, notability thresholds and length bounds.
+# English is canonical; Japanese is the second template output (auto_caption_ja).
+#
+# NOTE FOR THE GLOSSARY AUTHOR (configs/search/glossary_ja_en.yaml): to align the JA->EN query
+# glossary with what the captions actually say, use these exact words:
+#   events  EN: "contact starts/ends", "force spike", "the object slips", "the grasp is
+#           acquired/lost", "the object is dropped", "unexpected collision", "joint torque
+#           saturates", "joint hits its limit"
+#           JA: 接触が始まり / 接触が終わり, 力覚スパイク, 物体が滑り, 把持が成立し / 把持が外れ,
+#           物体が落下し, 想定外の衝突, トルクが飽和し, 関節が可動限界に達し
+#   outcome EN: "succeeds", "fails due to ..." ; JA: 成功, 失敗 (滑り / 落下 / 想定外の衝突 /
+#           タイムアウト / シミュレーションの発散)
+#   tasks   EN: pick-and-place, lift-and-hold with disturbance; JA: ピック＆プレース,
+#           外乱付きリフト＆ホールド
+#   objects EN: box, cylinder, sphere, bottle, cup, mug, table; JA: 箱, 円柱, 球, ボトル, カップ,
+#           マグカップ, テーブル
+# Every {placeholder} below is filled by captioner_template.py; do not rename placeholders.
+# Event JA entries are [continuative form, final form]: all clauses but the last use the first.
+
+max_chars: {en: 400, ja: 220}   # captions are cut at sentence boundaries (never mid-sentence)
+max_events: 6                   # events narrated before "and N more events follow"
+sentence_sep: {en: " ", ja: ""}
+list_sep: {en: ", ", ja: "・"}  # joins objects: "a, b" ; EN last item uses list_last
+list_last: {en: " and ", ja: "・"}
+clause_sep: {en: ", then ", ja: "、"}
+strip_trailing_zeros: true      # 0.80 kg -> 0.8 kg (deterministic, locale independent)
+
+# decimals/unit of each reported quantity. `space`: EN puts a space before the unit (JA never).
+quantities:
+  force_n: {decimals: 1, unit: "N", space: true}
+  slip_mps: {decimals: 3, unit: "m/s", space: true}
+  length_m: {decimals: 2, unit: "m", space: true}
+  mass_kg: {decimals: 2, unit: "kg", space: true}
+  ratio: {decimals: 2, unit: "", space: false}
+  percent: {decimals: 0, unit: "%", space: false}
+  score: {decimals: 2, unit: "", space: false}
+  friction: {decimals: 2, unit: "", space: false}
+
+# A statistic or parameter is narrated only when it is notable (keeps captions short, specific).
+thresholds:
+  min_peak_force_n: 0.5
+  min_slip_speed_mps: 0.005
+  torque_load_notable: 0.8      # max_joint_torque_ratio at or above this is mentioned
+  min_torque_sat_ratio: 0.01    # fraction of the segment at the torque limit
+  min_path_length_m: 0.01
+  min_disturbance_n: 0.5
+  stability_low: 0.5            # physics_stability_score below this is mentioned
+  friction_low: 0.4             # surface_friction below this: "low", above friction_high: "high"
+  friction_high: 1.0
+
+# First entry whose `match` token occurs in the lower-cased tokens of robot_model wins.
+# Unknown robots are named by their (sanitized) robot_model string.
+robots:
+  - {key: franka, match: [franka, panda], en: "Franka Panda", ja: "Franka Panda"}
+  - {key: ur5e, match: [ur5e], en: "UR5e", ja: "UR5e"}
+
+tasks:
+  pick_and_place: {en: "pick-and-place", ja: "ピック＆プレース"}
+  lift_and_hold_with_disturbance:
+    {en: "lift-and-hold with disturbance", ja: "外乱付きリフト＆ホールド"}
+
+phases:
+  APPROACH: {en: "approach phase", ja: "接近フェーズ"}
+  CONTACT: {en: "contact phase", ja: "接触フェーズ"}
+  GRASP_LIFT: {en: "grasp-and-lift phase", ja: "把持・持ち上げフェーズ"}
+  MANIPULATE: {en: "manipulation phase", ja: "操作フェーズ"}
+  RELEASE: {en: "release phase", ja: "解放フェーズ"}
+  RECOVERY: {en: "recovery phase", ja: "リカバリフェーズ"}
+
+# MJCF entity names are split into lower-case alphanumeric tokens (digits dropped); the first
+# token found here decides the kind. Names matching nothing (robot links, cameras, floor) are
+# never mentioned. role: object = manipulated candidate, surface = what it rests on.
+entities:
+  box: {match: [box, cube], role: object, en: "box", ja: "箱"}
+  cylinder: {match: [cylinder], role: object, en: "cylinder", ja: "円柱"}
+  sphere: {match: [sphere, ball], role: object, en: "sphere", ja: "球"}
+  bottle: {match: [bottle], role: object, en: "bottle", ja: "ボトル"}
+  cup: {match: [cup], role: object, en: "cup", ja: "カップ"}
+  mug: {match: [mug], role: object, en: "mug", ja: "マグカップ"}
+  table: {match: [table], role: surface, en: "table", ja: "テーブル"}
+
+# Event clauses. quantity (optional): the number format of `magnitude`; the `_mag` variant is
+# used only when the magnitude is known, positive and does not round to zero. Magnitude units
+# follow pipeline/physics_events.py (N, m/s, m, torque ratio, ...); tokens whose magnitude is not
+# a natural caption number (durations, joint-limit depth) have no `_mag` variant.
+events:
+  CONTACT_START:
+    en: "contact starts"
+    ja: ["接触が始まり", "接触が始まった"]
+  CONTACT_END:
+    en: "contact ends"
+    ja: ["接触が終わり", "接触が終わった"]
+  FORCE_SPIKE_X:
+    quantity: force_n
+    en: "a horizontal (X) force spike occurs"
+    en_mag: "a horizontal (X) force spike of {mag} occurs"
+    ja: ["X方向の力覚スパイクが発生し", "X方向の力覚スパイクが発生した"]
+    ja_mag: ["{mag}のX方向の力覚スパイクが発生し", "{mag}のX方向の力覚スパイクが発生した"]
+  FORCE_SPIKE_Y:
+    quantity: force_n
+    en: "a horizontal (Y) force spike occurs"
+    en_mag: "a horizontal (Y) force spike of {mag} occurs"
+    ja: ["Y方向の力覚スパイクが発生し", "Y方向の力覚スパイクが発生した"]
+    ja_mag: ["{mag}のY方向の力覚スパイクが発生し", "{mag}のY方向の力覚スパイクが発生した"]
+  FORCE_SPIKE_Z:
+    quantity: force_n
+    en: "a vertical (Z) force spike occurs"
+    en_mag: "a vertical (Z) force spike of {mag} occurs"
+    ja: ["Z方向の力覚スパイクが発生し", "Z方向の力覚スパイクが発生した"]
+    ja_mag: ["{mag}のZ方向の力覚スパイクが発生し", "{mag}のZ方向の力覚スパイクが発生した"]
+  TANGENTIAL_SLIP:
+    quantity: slip_mps
+    en: "the object slips"
+    en_mag: "the object slips at {mag}"
+    ja: ["物体が滑り", "物体が滑った"]
+    ja_mag: ["物体が{mag}で滑り", "物体が{mag}で滑った"]
+  GRASP_ACQUIRED:
+    en: "the grasp is acquired"
+    ja: ["把持が成立し", "把持が成立した"]
+  GRASP_LOSS:
+    en: "the grasp is lost"
+    ja: ["把持が外れ", "把持が外れた"]
+  OBJECT_DROP:
+    quantity: length_m
+    en: "the object is dropped"
+    en_mag: "the object is dropped {mag} above its grasp height"
+    ja: ["物体が落下し", "物体が落下した"]
+    ja_mag: ["把持位置より{mag}高い位置で物体が落下し", "把持位置より{mag}高い位置で物体が落下した"]
+  COLLISION_UNEXPECTED:
+    quantity: force_n
+    en: "an unexpected collision occurs"
+    en_mag: "an unexpected collision of {mag} occurs"
+    ja: ["想定外の衝突が発生し", "想定外の衝突が発生した"]
+    ja_mag: ["{mag}の想定外の衝突が発生し", "{mag}の想定外の衝突が発生した"]
+  TORQUE_SATURATION:
+    quantity: ratio
+    en: "joint torque saturates"
+    en_mag: "joint torque saturates (load ratio {mag})"
+    ja: ["トルクが飽和し", "トルクが飽和した"]
+    ja_mag: ["トルクが飽和し（負荷比{mag}）", "トルクが飽和した（負荷比{mag}）"]
+  JOINT_LIMIT_HIT:
+    en: "a joint hits its limit"
+    ja: ["関節が可動限界に達し", "関節が可動限界に達した"]
+
+# Episode outcome (the outcome is the episode's, not the segment's). {reason} comes from `failures`.
+outcome:
+  en:
+    success: "The episode succeeds."
+    failure: "The episode fails due to {reason}."
+    failure_unspecified: "The episode fails."
+  ja:
+    success: "エピソードは成功した。"
+    failure: "エピソードは{reason}により失敗した。"
+    failure_unspecified: "エピソードは失敗した。"
+
+failures:
+  slip: {en: "object slip", ja: "滑り"}
+  drop: {en: "an object drop", ja: "物体の落下"}
+  collision: {en: "an unexpected collision", ja: "想定外の衝突"}
+  timeout: {en: "a timeout", ja: "タイムアウト"}
+  divergence: {en: "simulation divergence", ja: "シミュレーションの発散"}
+
+# Sentence and piece templates. The header is "{robot} {task}{pieces}." (EN) and
+# "{robot}による{task}{pieces}。" (JA); `pieces` wraps the object / surface / disturbance / phase
+# pieces (EN pieces carry their own leading space, JA pieces are joined by pieces_sep).
+text:
+  en:
+    header: "{robot} {task}{pieces}."
+    task_default: "manipulation"
+    pieces_wrap: "{pieces}"
+    pieces_sep: ""
+    object_single: " of {np}"
+    object_single_mass: " of {np} ({mass})"
+    object_multi: " of an object ({list} in the scene)"
+    object_multi_mass: " of an object ({mass}; {list} in the scene)"
+    object_none_mass: " of an object ({mass})"
+    surface: " on the {noun}"
+    disturbance: " under a {value} disturbance"
+    phase: " ({phase})"
+    no_events: "No physics events are detected."
+    events: "{clauses}."
+    more_events: ", and {n} more events follow"
+    peak_force: "Peak contact force {peak}."
+    peak_force_mean: "Peak contact force {peak} (mean {mean})."
+    slip_speed: "Peak slip speed {value}."
+    torque_load: "Joint torque load peaks at {value} of the limit."
+    torque_sat: "Torque is at its limit for {value} of the segment."
+    path_length: "End-effector path length {value}."
+    stability_low: "Physics stability is low ({value})."
+    friction_low: "Surface friction is low ({value})."
+    friction_high: "Surface friction is high ({value})."
+  ja:
+    header: "{robot}による{task}{pieces}。"
+    task_default: "操作"
+    pieces_wrap: "（{pieces}）"
+    pieces_sep: "、"
+    object_single: "{noun}"
+    object_single_mass: "{mass}の{noun}"
+    object_multi: "シーン内の物体は{list}"
+    object_multi_mass: "{mass}の物体、シーン内の物体は{list}"
+    object_none_mass: "{mass}の物体"
+    surface: "{noun}上"
+    disturbance: "外乱{value}"
+    phase: "{phase}"
+    no_events: "物理イベントは検出されなかった。"
+    events: "{clauses}。"
+    more_events: "、さらに{n}件のイベントが続いた"
+    peak_force: "最大接触力{peak}。"
+    peak_force_mean: "最大接触力{peak}（平均{mean}）。"
+    slip_speed: "最大すべり速度{value}。"
+    torque_load: "関節トルク負荷は上限の{value}に達した。"
+    torque_sat: "区間の{value}でトルクが上限に張り付いた。"
+    path_length: "エンドエフェクタの経路長{value}。"
+    stability_low: "物理安定性が低い（{value}）。"
+    friction_low: "表面摩擦が低い（{value}）。"
+    friction_high: "表面摩擦が高い（{value}）。"

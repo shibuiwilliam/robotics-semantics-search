@@ -1,0 +1,115 @@
+# LightGBM LambdaMART training (CLAUDE.md 4.6 "Training & export"; src/robosearch/ltr/trainer.py, P3-07).
+# Loaded and validated by robosearch.ltr._training.config.load_trainer_config (unknown keys rejected).
+# Nothing below is hardcoded in the trainer: changing any value changes `config_sha256`, which is
+# recorded in the model sidecar and the MLflow run.
+version: 1
+
+# P3-14a tuning log (VAL only; the TEST split was never printed or used before the single final run;
+# every round's yaml/json is kept under data/reports/p3-14/):
+#   round 0  committed defaults (num_boost_round 300, patience 30, search 4 configs).
+#   round 1  num_boost_round 600 / patience 40 (the cap bound: scene and mining stopped at 269 / 278
+#            of 300), search 12 configs with feature_fraction added to the grid. val NDCG@10 +0.01.
+#   round 2  monotone constraints for sim_config_match (distance features -1) and for
+#            training_data_mining (task_success_flag, physics_stability_score +1). Kept for sim (val
+#            NDCG@10 0.9850 -> 0.9877, MRR 0.9807 -> 0.9870), dropped for mining (0.9804 -> 0.9792,
+#            no gain, noise level).
+#   round 3  = round 2 minus the mining constraint; this is the frozen v1 config.
+#
+# P3-19 (D-030, improvement iteration 1, v1.1; VAL only, no test or Tier 2 number computed or viewed;
+# every round's yaml/json/log is kept under data/reports/p3-19/). Frames: the re-collected
+# `...-q1000-df1` version (mining pools under the profile default filters). Changes vs v1:
+#   relevance_threshold 2 -> 3: the trainer's MRR / recall monitor now uses the ADR-0009 relevant
+#            grade (>= 3). NDCG already matched the ADR: ndcg_gain exponential and the lambdarank
+#            label_gain [0,1,3,7,15] = 2^g - 1 are the same numbers, so round 0 = threshold only.
+#   round 0  threshold 3, label_gain 2^g - 1.
+#   round 1  label_gain [0,1,3,15,63]: steeper gain on grades 3-4 (the ADR's relevant grades), which
+#            LambdaMART turns into larger pair weights for 3-vs-2 swaps. Val NDCG@10 up for all four
+#            full models (scene +0.001, anomaly +0.004, mining +0.005, sim +0.001), MRR up for
+#            scene/mining, flat for sim, -0.012 for anomaly. KEPT (this is the frozen v1.1 config).
+#   round 2  = round 1 + lambdarank_truncation_level 10: worse on every profile (val NDCG@10 -0.001 to
+#            -0.015). DROPPED.
+#   The reported NDCG (ndcg_gain exponential, 2^g - 1) is unchanged, so val numbers stay comparable.
+
+# `lambdarank` or `rank_xendcg`. One model per ranking profile.
+objective: lambdarank
+
+# NDCG cut-offs evaluated on every split. Must contain `early_stopping_at`.
+eval_at: [5, 10]
+early_stopping_at: 10        # the VAL NDCG@k that early stopping and the config search maximise
+# KNOWN MISMATCH (B-32, documented, not changed): early stopping maximises LightGBM's own
+# `ndcg@10` on the val split, which (a) uses `label_gain` (the steeper [0,1,3,15,63] of v1.1)
+# instead of the harness' 2^g - 1 and (b) scores a query with all-zero grades as 1.0, while the
+# reported NDCG (ltr/_training/metrics.py) and the ADR-0009 harness skip such queries. The stopping
+# round can therefore differ slightly from the round that maximises the harness NDCG@10. Changing it
+# would alter every trained model and the frozen v1.1 config, so it waits for the next training
+# iteration (a custom feval over `metrics.ndcg_query` would remove the mismatch).
+
+# Grade -> gain used by LightGBM (lambdarank only), 5 entries for grades 0..4. v1 used 2^g - 1
+# (= the reported NDCG gain); v1.1 emphasises grades 3-4 (see the P3-19 log above).
+label_gain: [0, 1, 3, 15, 63]
+
+# Gain of the reported NDCG: exponential (2^g - 1) or linear (g).
+ndcg_gain: exponential
+
+# Reporting thresholds: a candidate is "relevant" for MRR / Recall@k when grade >= this (ADR-0009: 3).
+relevance_threshold: 3
+recall_at: [10, 50]
+
+# Determinism: every LightGBM seed derives from `seed`; `num_threads: null` means
+# ROBOSEARCH_WORKERS (Settings.workers). Bitwise reproducibility is guaranteed for a fixed
+# thread count (see the trainer docstring).
+seed: 0
+num_threads: null
+
+# Budget. `num_boost_round` is the upper bound, `early_stopping_rounds` the patience on val NDCG@k.
+# `time_budget_sec` (null = unlimited) stops boosting / the config search once exceeded; a run
+# that hits the budget is NOT reproducible (recorded as `stopped_by_budget`).
+num_boost_round: 600
+early_stopping_rounds: 40
+time_budget_sec: null
+
+# Base LightGBM hyper-parameters.
+params:
+  learning_rate: 0.05
+  num_leaves: 15
+  min_data_in_leaf: 20
+  min_sum_hessian_in_leaf: 0.001
+  feature_fraction: 0.9
+  bagging_fraction: 0.9
+  bagging_freq: 1
+  lambda_l1: 0.0
+  lambda_l2: 1.0
+  min_gain_to_split: 0.0
+  max_bin: 255
+  max_depth: -1
+  lambdarank_truncation_level: 30
+  lambdarank_norm: true
+
+# Small seeded config search on val NDCG@k: the base config (index 0) plus up to `max_configs - 1`
+# distinct draws from the grid below (drawn with a Generator seeded by `search.seed`, order fixed).
+# `max_configs: 1` disables the search. The best config by val NDCG@k wins (ties: lower index).
+search:
+  max_configs: 12
+  seed: 0
+  space:
+    num_leaves: [7, 15, 31]
+    learning_rate: [0.03, 0.05, 0.1]
+    min_data_in_leaf: [10, 20, 50]
+    lambda_l2: [0.0, 1.0, 10.0]
+    feature_fraction: [0.7, 0.9]
+
+# Optional monotone constraints per profile: {profile: {feature: +1 | -1}}. A constraint on a
+# feature that is masked out of a run is dropped for that run.
+monotone_constraints:
+  sim_config_match:            # a smaller parameter distance can never rank lower (physical prior)
+    delta_mass_abs: -1
+    delta_friction_abs: -1
+
+# Local MLflow tracking (no server). `tracking_uri: null` = `file://<data_dir>/mlruns`
+# (Settings.mlflow_dir); a `sqlite:///<file>` URI is also accepted. Experiment name =
+# `<experiment_prefix>-<profile>`; `stage` is recorded as a tag only (no registry features).
+# This section is excluded from `config_sha256`.
+mlflow:
+  tracking_uri: null
+  experiment_prefix: robosearch-ltr
+  stage: candidate

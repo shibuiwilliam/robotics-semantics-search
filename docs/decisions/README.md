@@ -26,12 +26,15 @@ Copied from the ADR registry line in PLAN.md. Update the status column when a fi
 | Number | Title | Owner task | Status |
 | :--- | :--- | :--- | :--- |
 | 0001 | [Reranker injection (L4 never imports L5)](0001-reranker-injection.md) | P0-04 | accepted |
-| 0002 | Local index stack | P2-S1 | planned |
-| 0003 | Embedders (model id and revision per task) | P2-S2 | planned |
-| 0004 | Captioner (local VLM) | P2-S3 | planned |
-| 0005 | Router LLM | P2-S4 | planned |
-| 0006 | Time-series encoder | P2-S5 | planned |
+| 0002 | [Local index stack](0002-local-index-stack.md) | P2-S1 | accepted |
+| 0003 | [Embedders (model id and revision per task)](0003-embedders.md) | P2-S2 | accepted |
+| 0004 | [Captioner (local VLM, optional) and caption post-check](0004-vlm-captioner.md) | P2-S3 | accepted |
+| 0005 | [Router LLM (rules-only for Phase 2; LLM fallback optional and parked)](0005-router-llm.md) | P2-S4 | accepted |
+| 0006 | [Time-series encoder (weight-free summary statistics)](0006-time-series-encoder.md) | P2-S5 | accepted |
 | 0007 | [macOS render process model](0007-macos-render-process-model.md) | P1-S1 | accepted |
-| 0008 | IPW propensity model | P4-01 | planned |
-| 0009 | Evaluation metrics (diversity score, corrupted rate) | P3-12 | planned |
-| 0010 | [RecallRequest, QueryVectorKey and the candidate/log contract](0010-recall-request-and-candidate-contract.md) | P0-17 | accepted |
+| 0008 | [Position-bias propensity, Tier 3 labels and IPW training](0008-position-bias-ipw.md) | P4-01 | accepted (2026-11-29; addendum A1 2026-11-29: E-B26 chose S2, Tier 3 builder rules) |
+| 0009 | [Evaluation metrics and the G3 decision rule](0009-evaluation-metrics.md) | P3-12 | accepted (as written; addendum A1 for the empty-pool limit, PLAN D-029; D6 and D4 revised by ADR-0012) |
+| 0010 | [RecallRequest, QueryVectorKey and the candidate/log contract](0010-recall-request-and-candidate-contract.md) | P0-17 | accepted (addenda 2026-11-28 backend contract, 2026-11-29 Phase 3 query-by-example/default filters/DTW hook) |
+| 0011 | [Tier 2 judge (local Qwen2.5-7B-Instruct-4bit, prompt v2s, partitioned cache)](0011-tier2-judge.md) | P3-05, P3-06 | accepted |
+| 0012 | [G3 revision rev1 (ship only profiles that earn a model; Tier 2 as a harm guard)](0012-g3-revision-rev1.md) | G3 / P3-14 (Q-7) | accepted (user decision 2026-11-29; revises ADR-0009 D6 and D4; addendum 2026-11-29: three more approved deviations, PLAN D-037) |
+| 0013 | [Feedback contract, candidate promotion gate, automatic demotion and A/B serving](0013-feedback-loop-and-promotion.md) | P4-01 | accepted (2026-11-29, user decisions PLAN D-038; amends ADR-0012 D-1 and D-8; addendum 2026-11-29 on the D-12 Host check, pending the user) |

@@ -1,0 +1,339 @@
+# Curated JA -> EN glossary of the query router (CLAUDE.md 4.4 language policy, 3.2 step 1).
+#
+# Captions are canonical English; Japanese queries reach them through (a) multilingual dense
+# embeddings, (b) THIS glossary expanding query terms, (c) auto_caption_ja from templates.
+#
+# Entry shape (validated by robosearch.search._router.config.load_glossary):
+#   id          canonical key. Its meaning depends on the category:
+#                 robot -> params.robot_model value        task -> params.task_type value
+#                 failure_mode -> FailureMode value        event -> PhysicsEventType value
+#                 ctrl_mode -> CtrlMode value              quantity -> key in router.yaml quantities
+#                 qualifier -> key in router.yaml qualifiers
+#                 outcome -> success | failure             viewpoint -> wrist | third
+#                 visual_cue / object / descriptor -> free key
+#   en          canonical English lexical form emitted into lexical_query (non-empty)
+#   ja          Japanese surface forms (matched after NFKC + lowercase, see normalize_text)
+#   en_aliases  extra English surface forms (also normalized: "-" and "_" between words -> space)
+#   filter      (task only) false = generic word, expands lexically but never filters
+# The English form `en` and (for robot/task/failure_mode/event/quantity) the normalized `id` are
+# always recognized as surface forms too. The same surface may appear in several categories only
+# if those entries share the same `en` (the loader rejects conflicting expansions).
+version: 1
+categories:
+  robot:
+    - id: franka_panda
+      en: franka
+      ja: [フランカ, フランカー, フランカ・エミカ, フランカエミカ, フランカパンダ, パンダアーム, パンダ]
+      en_aliases: [franka, panda, franka panda, franka emika]
+    - id: ur5e_2f85
+      en: ur5e
+      ja: [ユーアール5e, ユーアールファイブイー, ユーアール, ユニバーサルロボット]
+      en_aliases: [ur5e, ur5, ur5e 2f85, ur 5e, universal robots, universal robot]
+
+  task:
+    - id: pick_and_place
+      en: pick and place
+      ja: [ピックアンドプレース, ピック&プレース, ピックアンドプレイス, ピックアンドプレー]
+      en_aliases: [pick and place, pick-and-place, pick&place, pick & place, pick place]
+    - id: lift_and_hold_with_disturbance
+      en: lift and hold
+      ja: [持ち上げて保持, 持ち上げ保持, 外乱付き保持, 外乱ありの保持, 外乱あり保持, 外乱付きの保持, 外乱下での保持, リフトアンドホールド]
+      en_aliases: [lift and hold, lift-and-hold, lift & hold, lift and hold with disturbance]
+    - id: grasp
+      en: grasp
+      filter: false
+      ja: [把持, 掴む, つかむ, 握る, グラスプ, 掴み]
+      en_aliases: [grasp, grasping, grasps]
+    - id: lift
+      en: lift
+      filter: false
+      ja: [持ち上げ, 持ち上げる, 持ち上げた, リフト, 吊り上げ]
+      en_aliases: [lift, lifting, lifted, lifts, pick up, pickup]
+
+  failure_mode:
+    - id: slip
+      en: slip
+      ja: [滑り, すべり, 滑った, すべった, 滑って, すべって, 滑る, すべる, スリップ]
+      en_aliases: [slip, slips, slipped, slipping, slippage, slid out, slid out of the gripper, slipped out of the gripper, slipped out of the hand]
+    - id: drop
+      en: drop
+      ja: [落下, 落とした, 落として, 落とす, 落とし, 落ちた, 落ちて, 落ちる, ドロップ, 取り落とし, 取り落とした, 滑落]
+      en_aliases: [drop, drops, dropped, dropping, fell, fall, falls, falling, fallen, tumbled, tumble, tumbles, tumbling, knocked over, knocked off, toppled]
+    - id: collision
+      en: collision
+      ja: [衝突, 衝突した, 衝突して, 衝突してしまった, ぶつかった, ぶつかって, ぶつかる, ぶつかってしまった, ぶつけた, ぶつけて, ぶつけてしまった, 激突]
+      en_aliases: [collision, collisions, collided, collide, colliding, crash, crashed, bumped, hit something, hit an obstacle, hit something unintended, ran into something, hit something it shouldn't have]
+    - id: timeout
+      en: timeout
+      ja: [タイムアウト, 時間切れ, 時間超過, 制限時間切れ]
+      en_aliases: [timeout, timeouts, timed out, time out, ran out of time]
+    - id: divergence
+      en: divergence
+      ja: [発散, 数値発散, 発散した, 発散して, シミュレーション発散]
+      en_aliases: [divergence, diverged, diverge, diverging, blow up, blew up, blowup, numerical divergence]
+
+  outcome:
+    - id: success
+      en: success
+      ja: [成功, 成功した, 成功して, 成功する, 成功している, 成功例, 成功エピソード]
+      en_aliases: [success, successful, successfully, succeeded, succeed, succeeds, successes]
+    - id: failure
+      en: failure
+      ja: [失敗, 失敗した, 失敗して, 失敗する, 失敗例, 失敗エピソード, 失敗ケース, 不成功]
+      en_aliases: [failed, failure, failures, fail, fails, failing, unsuccessful, unsuccessfully]
+
+  ctrl_mode:
+    - id: position
+      en: position control
+      ja: [位置制御, ポジション制御, 位置制御モード]
+      en_aliases: [position control, position controlled, position ctrl, position control mode]
+    - id: velocity
+      en: velocity control
+      ja: [速度制御, ベロシティ制御, 速度制御モード]
+      en_aliases: [velocity control, velocity controlled, velocity ctrl, velocity control mode]
+    - id: torque
+      en: torque control
+      ja: [トルク制御, トルク制御モード]
+      en_aliases: [torque control, torque controlled, torque ctrl, torque control mode]
+    - id: impedance
+      en: impedance control
+      ja: [インピーダンス制御, インピーダンスコントロール, インピーダンス制御モード]
+      en_aliases: [impedance control, impedance controlled, impedance ctrl, impedance control mode]
+
+  event:
+    - id: FORCE_SPIKE_Z
+      en: force spike
+      ja: [力覚スパイク, 力スパイク, 力のスパイク, 力覚のスパイク, 接触力スパイク, 接触力のスパイク, 力のピーク, 力覚ピーク, 力が急上昇, 力が急増, 力が急激に上昇, 力が跳ね上がった, 力が跳ね上がる, 力がガクッと跳ね上がった, 力が跳ねた, 力の急上昇, 力の急増, 急激な力, 垂直力スパイク, 鉛直力スパイク, z方向の力スパイク, z軸の力スパイク, z方向力スパイク, スパイク]
+      en_aliases: [force spike, force spikes, force spiked, spike in force, force peak, force surge, force jump, force burst, contact force spike, z force spike, force spike z, force spike in z, z axis force spike, vertical force spike, fz spike, spike, spikes, spiked, sudden force increase, sudden force rise, force jumped, force shot up, sudden jump in force, sudden jump in the force, sudden jump in the vertical force]
+    - id: FORCE_SPIKE_X
+      en: force spike x
+      ja: [x方向の力スパイク, x軸の力スパイク, x方向力スパイク, x軸力スパイク]
+      en_aliases: [x force spike, force spike x, force spike in x, x axis force spike, fx spike]
+    - id: FORCE_SPIKE_Y
+      en: force spike y
+      ja: [y方向の力スパイク, y軸の力スパイク, y方向力スパイク, y軸力スパイク]
+      en_aliases: [y force spike, force spike y, force spike in y, y axis force spike, fy spike]
+    - id: TANGENTIAL_SLIP
+      en: slip
+      ja: [接線方向の滑り, 接線方向のすべり, 接線滑り, 接線すべり, 接線スリップ, 接線方向スリップ, 滑りイベント]
+      en_aliases: [tangential slip, tangential slipping, tangential sliding, tangential slip event, slip event, slip events]
+    - id: OBJECT_DROP
+      en: drop
+      ja: [物体落下, 物体の落下, 落下イベント, ドロップイベント]
+      en_aliases: [object drop, object drop event, drop event]
+    - id: CONTACT_START
+      en: contact start
+      ja: [接触開始, 接触の開始, 接触し始め, 接触した, 接触が始ま, 接触発生, 触れた, 触れ始め, 初接触, 最初の接触]
+      en_aliases: [contact start, contact starts, contact begins, contact onset, contact made, makes contact, make contact, made contact, making contact, initial contact, first contact, touch, touches, touched, touching, start of contact, touched the object for the first time, touched it for the first time, first touch, first touched]
+    - id: CONTACT_END
+      en: contact end
+      ja: [接触終了, 接触の終了, 接触が終わ, 接触解除, 離れた, 離れ始め, 離した, 手放した, 物を離した, リリース]
+      en_aliases: [contact end, contact ends, contact loss, contact lost, release, released, releases, lose contact, lost contact, loses contact, end of contact, break contact, contact released, let go, lets go]
+    - id: GRASP_ACQUIRED
+      en: grasp acquired
+      ja: [把持した, 把持成功, 把持を確立, 把持確立, 把持開始, 把持完了, 掴んだ, つかんだ, 握った, 掴めた]
+      en_aliases: [grasp acquired, grasp acquisition, acquired grasp, acquire grasp, acquires grasp, grasped, got a grip, gripped, secured grasp, grasp established, successful grasp, grasp success, grasp was acquired, grasp got acquired, grasp is acquired, grasp acquired, firm grasp, firm grip, got a firm grip]
+    - id: GRASP_LOSS
+      en: grasp loss
+      ja: [把持喪失, 把持を失, 把持ロス, 把持が外れ, 把持が緩, 掴み損ね, 掴み損, つかみ損, 握りを失, グリップを失]
+      en_aliases: [grasp loss, lost grasp, lost the grasp, lose grasp, loses grasp, losing grasp, lost grip, lose grip, loss of grasp, grip loss, grasp lost, lost its grip, loses its grip, lost its hold, lost hold, lost the hold, lose hold, loses hold, loses its hold, grip failed, grasp failed, grip failure]
+    - id: COLLISION_UNEXPECTED
+      en: collision
+      ja: [予期しない衝突, 予期せぬ衝突, 想定外の衝突, 意図しない衝突, 予期しない接触, 想定外の接触]
+      en_aliases: [unexpected collision, unexpected collisions, unintended collision, unexpected contact, accidental collision]
+    - id: TORQUE_SATURATION
+      en: torque saturation
+      ja: [トルク飽和, トルクが飽和, 飽和トルク, トルク飽和イベント, アクチュエータ飽和, トルク上限, トルクが上限に達, トルクが上限に張り付]
+      en_aliases: [torque saturation, torque saturated, saturated torque, torque saturates, torque saturating, actuator saturation, torque limit hit, maxed out its torque, maxed out torque, maxed out the torque, torque maxed out, torque hit its limit, torque limit reached, torque capped, torque clipped]
+    - id: JOINT_LIMIT_HIT
+      en: joint limit
+      ja: [関節限界, 関節リミット, 関節制限, 関節可動域の限界, 関節角度の限界, ジョイントリミット, 可動範囲の端, 可動域の端, 可動範囲の限界, 可動域の限界]
+      en_aliases: [joint limit, joint limits, joint limit hit, joint limit reached, hit joint limit, hits joint limit, hit the joint limit, reached joint limit, end of its range of motion, end of the range of motion, end of range of motion, range of motion limit, joint reached its limit, joint hit its limit]
+
+  quantity:
+    - id: mass
+      en: mass
+      ja: [質量, 重さ, 重量, 物体質量, 物体の質量, 物体の重さ, 対象物の質量, ペイロード質量]
+      en_aliases: [mass, weight, object mass, object weight, payload mass, payload]
+    - id: friction
+      en: friction
+      ja: [摩擦, 摩擦係数, 摩擦力, 表面摩擦, 表面の摩擦, 面摩擦, 静止摩擦]
+      en_aliases: [friction, friction coefficient, surface friction, coefficient of friction]
+    - id: gravity
+      en: gravity
+      ja: [重力, 重力加速度]
+      en_aliases: [gravity, gravitational acceleration, gravity acceleration]
+    - id: disturbance_force
+      en: disturbance force
+      ja: [外乱, 外乱力, 外力, 外乱の力, 外乱外力]
+      en_aliases: [disturbance, disturbance force, external force, external disturbance, perturbation, perturbation force, push force]
+    - id: contact_force
+      en: contact force
+      ja: [接触力, 最大接触力, ピーク力, ピーク接触力, 接触力のピーク]
+      en_aliases: [contact force, peak force, peak contact force, max contact force, maximum contact force, force, forces, normal force]
+    - id: stability
+      en: stability
+      ja: [安定性, 安定度, 安定性スコア, 物理安定性, 物理安定性スコア, 安定スコア]
+      en_aliases: [stability, stability score, physics stability, physics stability score, physical stability, stability index]
+    - id: slip_velocity
+      en: slip velocity
+      ja: [滑り速度, すべり速度, スリップ速度, 滑り速さ, 接線速度]
+      en_aliases: [slip velocity, slip speed, slip rate, tangential velocity, tangential slip velocity, peak slip velocity, slipping speed]
+    - id: torque_ratio
+      en: torque ratio
+      ja: [トルク比, トルク負荷率, 関節トルク比, トルク負荷比, トルク負荷, 最大トルク比]
+      en_aliases: [torque ratio, torque load, joint torque ratio, torque load ratio, max torque ratio, torque utilization, torque utilisation]
+    - id: snr
+      en: snr
+      ja: [sn比, s/n比, 信号雑音比, 信号対雑音比]
+      en_aliases: [snr, signal to noise ratio, signal to noise]
+    - id: anomaly_score
+      en: anomaly score
+      ja: [異常スコア, 異常度, アノマリースコア, 異常値スコア]
+      en_aliases: [anomaly score, anomaly level, anomaly degree, abnormality score]
+
+  qualifier:
+    - id: heavy
+      en: heavy
+      ja: [重い, 重たい, 重め, 重量級, 重量のある]
+      en_aliases: [heavy, heavyweight, heavy weight]
+    - id: light
+      en: light
+      ja: [軽い, 軽め, 軽量, 軽量な]
+      en_aliases: [lightweight, light weight, light object, light objects, light box, light cube, light cylinder, light payload]
+    - id: low_friction
+      en: low friction
+      ja: [低摩擦, 摩擦が低い, 摩擦の低い, 滑りやすい, すべりやすい]
+      en_aliases: [low friction, slippery, slick, low friction surface]
+    - id: high_friction
+      en: high friction
+      ja: [高摩擦, 摩擦が高い, 摩擦の高い, 滑りにくい, すべりにくい]
+      en_aliases: [high friction, grippy, sticky, high friction surface]
+    - id: stable
+      en: stable
+      ja: [安定した, 安定している, 安定的な]
+      en_aliases: [stable, physically stable, high stability, stable physics]
+
+  viewpoint:
+    - id: wrist
+      en: wrist camera
+      ja: [手首カメラ, 手首のカメラ, 手首視点, 手首の映像, 手首映像, 手首ビュー, リストカメラ, 手先カメラ, ハンドカメラ]
+      en_aliases: [wrist camera, wrist cam, wrist view, wrist mounted camera, wrist video, wrist footage, hand camera, gripper camera, eye in hand]
+    - id: third
+      en: third person camera
+      ja: [三人称視点, 三人称カメラ, 三人称の映像, 三人称映像, 第三者視点, 第三者の視点, 外部カメラ, 全体カメラ, 俯瞰カメラ, 俯瞰視点]
+      en_aliases: [third person camera, third person view, third person video, third person, external camera, overview camera, exterior camera, global camera]
+
+  visual_cue:
+    - id: visual
+      en: visual
+      ja: [映像, 動画, ビデオ, 見た目, 視覚的, 視覚, 画像, 外観]
+      en_aliases: [video, videos, footage, visual, visually, visuals, appearance]
+
+  object:
+    - id: box
+      en: box
+      ja: [箱, ボックス, 直方体, ブロック]
+      en_aliases: [box, boxes, cuboid, crate, block, blocks]
+    - id: cube
+      en: cube
+      ja: [立方体, キューブ]
+      en_aliases: [cube, cubes]
+    - id: cylinder
+      en: cylinder
+      ja: [円柱, 円筒, シリンダ, シリンダー]
+      en_aliases: [cylinder, cylinders, cylindrical]
+    - id: sphere
+      en: sphere
+      ja: [球体, 球形, ボール]
+      en_aliases: [sphere, spheres, ball, balls, spherical]
+    - id: table
+      en: table
+      ja: [テーブル, 机]
+      en_aliases: [table, desk]
+    - id: gripper
+      en: gripper
+      ja: [グリッパ, グリッパー, ロボットハンド, ハンド, 把持器]
+      en_aliases: [gripper, grippers, hand, end effector]
+    - id: arm
+      en: arm
+      ja: [ロボットアーム, アーム]
+      en_aliases: [robot arm, arm, manipulator]
+    - id: floor
+      en: floor
+      ja: [床]
+      en_aliases: [floor, ground]
+    - id: container
+      en: container
+      ja: [容器, トレイ, ビン]
+      en_aliases: [container, tray, bin]
+    - id: bottle
+      en: bottle
+      ja: [ボトル, 瓶, びん]
+      en_aliases: [bottle, bottles]
+    - id: cup
+      en: cup
+      ja: [カップ, コップ]
+      en_aliases: [cup, cups, mug]
+
+  descriptor:
+    - id: metal
+      en: metal
+      ja: [金属, 金属製, メタル]
+      en_aliases: [metal, metallic, steel, iron]
+    - id: plastic
+      en: plastic
+      ja: [プラスチック, 樹脂]
+      en_aliases: [plastic, resin]
+    - id: wooden
+      en: wooden
+      ja: [木製, 木の]
+      en_aliases: [wooden, wood]
+    - id: rubber
+      en: rubber
+      ja: [ゴム, ゴム製]
+      en_aliases: [rubber]
+    - id: glass
+      en: glass
+      ja: [ガラス]
+      en_aliases: [glass]
+    - id: tilted
+      en: tilted
+      ja: [傾いた, 傾斜した, 傾いている, 傾き, 斜め]
+      en_aliases: [tilted, tilting, inclined, slanted, angled, leaning]
+    - id: red
+      en: red
+      ja: [赤い, 赤色, 赤]
+      en_aliases: [red]
+    - id: blue
+      en: blue
+      ja: [青い, 青色, 青]
+      en_aliases: [blue]
+    - id: green
+      en: green
+      ja: [緑色, 緑]
+      en_aliases: [green]
+    - id: yellow
+      en: yellow
+      ja: [黄色い, 黄色]
+      en_aliases: [yellow]
+    - id: fast
+      en: fast
+      ja: [速い, 高速, 素早い, 素早く]
+      en_aliases: [fast, quick, rapid, quickly]
+    - id: slow
+      en: slow
+      ja: [遅い, ゆっくり, 低速]
+      en_aliases: [slow, slowly]
+    - id: unstable
+      en: unstable
+      ja: [不安定, 不安定な]
+      en_aliases: [unstable, instability]
+    - id: oscillation
+      en: oscillation
+      ja: [振動, ビビり, 発振, チャタリング]
+      en_aliases: [oscillation, oscillating, vibration, vibrating, jitter, chatter, shaking]
+    - id: smooth
+      en: smooth
+      ja: [滑らか, なめらか]
+      en_aliases: [smooth, smoothly]

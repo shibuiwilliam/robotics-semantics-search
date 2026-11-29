@@ -451,6 +451,8 @@ class MockJudge(ClosableProviderMixin):
     Compares the query's token set (whitespace tokens + CJK bigrams) with the candidate caption
     plus facts (robot, entities, event tokens, outcome). Jaccard 0 -> 0, (0, .05) -> 1,
     [.05, .15) -> 2, [.15, .30) -> 3, >= .30 -> 4. Deterministic; ``usage`` is ``None``.
+    ``JudgeRequest.prompt`` (rubric / answer-format instructions) is deliberately ignored: it is
+    instruction text, not evidence, and would only add overlap noise.
     """
 
     def __init__(self, *, task: str = "judge") -> None:

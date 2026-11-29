@@ -1,0 +1,25 @@
+# Text-to-video query legs for the profiles whose ranking uses text-video cosine (B-30).
+# Loaded and validated by robosearch.ltr._collect.video_legs.load_video_legs_config (unknown keys
+# rejected). Used by the collection (ltr/collect.py), the Tier 1 and Tier 2 evaluation and the
+# latency run through ONE function (`with_video_legs`), so what was collected is what is evaluated.
+#
+# Why: the router emits text_to_video_wrist / text_to_video_third only for queries with a visual
+# cue ("wrist camera", "view", "footage"). Tier 1 scene queries have none, so the video ANN legs
+# never ran during collection and cos_text_video_* were 0.0 in every training row, although
+# CLAUDE.md 1.3 lists text-video cosine as a top signal of scene_discovery.
+#
+# SERVING PARITY (invariant 6): a model trained on frames collected with these legs must be served
+# with the same legs. The serving rule (search/ owner) is "when the plan's final ranking_profile is
+# in `profiles` and the request carries text, add one VectorQuery per key in `keys` with
+# embed_text = lexical_query or the text, cleaned by search's `clean_embed_text`
+# (<= max_embed_chars), unless the plan already has the key". `with_video_legs` uses the same
+# function and is idempotent, so it is a no-op where the orchestrator adds the legs itself.
+version: 1
+
+enabled: true
+profiles:
+  - scene_discovery
+keys:                       # QueryVectorKey values; both cameras, like a router "visual" cue
+  - text_to_video_wrist
+  - text_to_video_third
+max_embed_chars: 300        # = limits.max_embed_chars of configs/search/router.yaml

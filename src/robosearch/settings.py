@@ -383,12 +383,23 @@ class Settings(BaseSettings):
         return self.logs_dir / "search"
 
     @property
+    def feedback_logs_dir(self) -> Path:
+        """Root of the feedback log (layout: ``schemas/feedback.py``; ADR-0013 D-2)."""
+        return self.logs_dir / "feedback"
+
+    @property
     def labels_dir(self) -> Path:
         return self.data_dir / "labels"
 
     @property
     def reports_dir(self) -> Path:
         return self.data_dir / "reports"
+
+    @property
+    def gate_reports_dir(self) -> Path:
+        """Promotion gate: ``<run-id>/report.json`` and the append-only ``ledger.jsonl``
+        (ADR-0013 D-8, D-9)."""
+        return self.reports_dir / "p4-gate"
 
     @property
     def locks_dir(self) -> Path:
@@ -430,19 +441,28 @@ class Settings(BaseSettings):
         """Trained local checkpoints (e.g. the TS encoder, LTR models)."""
         return self.data_dir / "models"
 
+    @property
+    def candidate_models_dir(self) -> Path:
+        """Retrained candidates, ``<profile>/<version>/``; serving never lists this root
+        (ADR-0013 D-6). Masked twins go to the sibling ``models-candidates-masked``."""
+        return self.data_dir / "models-candidates"
+
     def _managed_dirs(self) -> tuple[Path, ...]:
         return (
             self.catalog_dir,
             self.episodes_dir,
             self.index_dir,
             self.search_logs_dir,
+            self.feedback_logs_dir,
             self.labels_dir,
             self.reports_dir,
+            self.gate_reports_dir,
             self.locks_dir,
             self.api_cache_dir,
             self.runs_dir,
             self.mlflow_dir,
             self.models_dir,
+            self.candidate_models_dir,
         )
 
     def ensure_dirs(self) -> None:

@@ -1,0 +1,47 @@
+# Tier 3 (feedback) labels, IPW weights and Tier 1 mixing (ADR-0008; CLAUDE.md 4.6 "Labels").
+# Loaded and validated by robosearch.ltr._labels.tier3_config.load_tier3_config (unknown keys
+# rejected) and pinned by tests/unit/ltr/test_tier3_config.py: every value here was fixed by
+# ADR-0008. Changing one changes `config_sha256` (recorded in the build report and the candidate
+# lineage) and needs an ADR addendum.
+version: 1
+adr: "0008"
+
+# D-3 grade map. A (query, displayed segment) pair gets the MAXIMUM grade of its de-duplicated
+# events; a displayed item without a qualifying action has `no_action`; items that were never
+# displayed are excluded from the group (not negatives). Grade 3 is never produced.
+grades:
+  no_action: 0
+  play: 1          # play with watched_sec >= min_play_sec; a shorter play counts as no action
+  bookmark: 2
+  export: 4
+min_play_sec: 2.0
+
+# D-1 / D-5: position-based examination model theta_r = r^-eta, inverse-propensity weight
+# w(r) = 1 / max(theta_r, floor) = min(r^eta, 1 / floor). `eta_default` is used (and reported as
+# `eta_source: assumed`) when no fitted eta is supplied (D-9).
+propensity:
+  floor: 0.1
+  eta_default: 1.0
+  eta_min: 0.0
+  eta_max: 3.0
+
+# D-6 / D-7: weighting scheme under lambdarank (S0 none, S1 per positive row, S2 per query,
+# S3 one group per positive). Chosen by experiment E-B26 (2026-11-29, 20 seeds, synthetic): the
+# accept criterion selects S2 (S2 - S0 NDCG@10 +0.0438 [+0.0313, +0.0531]; neither S1 nor S3 has a
+# CI above S2). Raw results: data/reports/p4-eb26/results.json; ADR-0008 addendum.
+weighting:
+  scheme: S2
+
+# D-8: Tier 3 rows are weighted by alpha * N1 / N3 against Tier 1 rows of weight 1; alpha is the
+# grid value with the best Tier 1 VAL NDCG@10 (ties: the smallest).
+mixing:
+  alphas: [0.1, 0.3, 1.0]
+
+# D-8: fewer usable Tier 3 queries of a profile -> status `insufficient_feedback`, no candidate.
+min_queries: 200
+
+# D-4: Tier 3 trains only on episodes of the `train` fold of the Tier 1 episode split (must equal
+# configs/ltr/labels.yaml `splits`; pinned by the unit test).
+splits:
+  n_folds: 5
+  seed: 0

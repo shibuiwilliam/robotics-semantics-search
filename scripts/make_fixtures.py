@@ -1325,15 +1325,20 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+# Fixture directories written by hand (or by another tool); their own tests validate them.
+HAND_CURATED_DIRS = ("phase4", "vlm")
+
+
 def _tracked_files(root: Path) -> list[Path]:
-    """Every generated file, sorted; ``MANIFEST.json``, the hand-written ``README.md`` and dotfiles
-    (``.gitkeep``) are excluded."""
+    """Every generated file, sorted; ``MANIFEST.json``, the hand-written ``README.md``, dotfiles
+    (``.gitkeep``) and the hand-curated top-level directories are excluded."""
     files = [
         p
         for p in root.rglob("*")
         if p.is_file()
         and p.name not in ("MANIFEST.json", "README.md")
         and not p.name.startswith(".")
+        and p.relative_to(root).parts[0] not in HAND_CURATED_DIRS
     ]
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 

@@ -1,0 +1,140 @@
+[
+  {
+    "received_at": "2026-11-29T09:05:00Z",
+    "events": [
+      {
+        "event_id": "c2d092baad12836d7918dc6cb43c1332",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+        "action": "play",
+        "watched_sec": 3.5,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "b5443bdcddc1813d72694e6d7f7d2c0f",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+        "action": "export",
+        "watched_sec": null,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "c2d092baad12836d7918dc6cb43c1332",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+        "action": "play",
+        "watched_sec": 3.5,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "5fa08194d1c51b0829276ccb08b25087",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+        "action": "bookmark",
+        "watched_sec": null,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "1dc563099aa62f3057cb1ee5e18bfcbd",
+        "query_id": "ad24d0e53aee62402e91357b03723e4f",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0000",
+        "action": "export",
+        "watched_sec": null,
+        "client_timestamp": null
+      }
+    ],
+    "expected_statuses": [
+      "accepted",
+      "accepted",
+      "duplicate",
+      "not_displayed",
+      "unknown_query"
+    ]
+  },
+  {
+    "received_at": "2026-11-29T09:06:00Z",
+    "events": [
+      {
+        "event_id": "f2d9d510af53a6d54a2ac4d316fb7a3e",
+        "query_id": "760f6e682144fb8dacd8112c2a2c45d0",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+        "action": "play",
+        "watched_sec": 1.25,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "c6110143a82c58ab1b7cb5b7f92dd08e",
+        "query_id": "760f6e682144fb8dacd8112c2a2c45d0",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+        "action": "bookmark",
+        "watched_sec": null,
+        "client_timestamp": "2026-11-29T18:03:00+09:00"
+      },
+      {
+        "event_id": "c2d092baad12836d7918dc6cb43c1332",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+        "action": "play",
+        "watched_sec": 9.0,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "b5443bdcddc1813d72694e6d7f7d2c0f",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0001",
+        "action": "export",
+        "watched_sec": null,
+        "client_timestamp": null
+      }
+    ],
+    "expected_statuses": [
+      "accepted",
+      "accepted",
+      "conflict",
+      "duplicate"
+    ]
+  },
+  {
+    "received_at": "2026-11-30T00:00:01Z",
+    "events": [
+      {
+        "event_id": "0f228f12a2a549df1dd8636c7364011b",
+        "query_id": "84f4c9927a9778d39ce6c4e8ad4616ee",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+        "action": "play",
+        "watched_sec": 2.0,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "a3d1ef035d21543a184fc948f8750d55",
+        "query_id": "84f4c9927a9778d39ce6c4e8ad4616ee",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+        "action": "bookmark",
+        "watched_sec": null,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "b5443bdcddc1813d72694e6d7f7d2c0f",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0B:event_phase:0003",
+        "action": "export",
+        "watched_sec": null,
+        "client_timestamp": null
+      },
+      {
+        "event_id": "5fa08194d1c51b0829276ccb08b25087",
+        "query_id": "fixture-query-0001",
+        "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0C:sliding_6s:0000",
+        "action": "bookmark",
+        "watched_sec": null,
+        "client_timestamp": null
+      }
+    ],
+    "expected_statuses": [
+      "accepted",
+      "accepted",
+      "conflict",
+      "not_displayed"
+    ]
+  }
+]

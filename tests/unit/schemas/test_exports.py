@@ -108,5 +108,16 @@ def test_new_names_present() -> None:
         "platform_token",
         "uri_from_local_path",
         "local_path_from_uri",
+        "FeedbackSubmission",
+        "FeedbackEvent",
+        "FeedbackOutcome",
+        "ImpressionItem",
+        "ImpressionRecord",
+        "AssignmentRecord",
+        "FeedbackSink",
+        "FeedbackWriteError",
+        "assignment_bucket",
+        "experiment_id_of",
+        "SEGMENT_ID_PATTERN",
     ):
         assert name in pkg.__all__, name

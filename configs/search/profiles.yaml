@@ -1,0 +1,111 @@
+# Per-profile recall plan of the search orchestrator (src/robosearch/search/orchestrator.py;
+# P2-15). The router's `ranking_profile` (or an explicit `profile=` argument) selects one entry.
+# Loaded and validated by robosearch.search._orchestrator.config.load_profiles_config.
+#
+# Every key under `defaults` can be overridden per profile; all four RankingProfile values must
+# appear under `profiles` (an empty mapping `{}` inherits the defaults).
+version: 1
+
+executor:
+  max_workers: 8          # threads shared by the recall legs of all concurrent queries
+
+defaults:
+  channels:               # a channel not listed is never run for the profile (reported as skipped)
+    - bm25f
+    - event_phrase
+    - sax_ngram
+    - ann_text
+    - ann_video_wrist
+    - ann_video_third
+    - ann_motion_canonical
+    - ann_motion_robot
+    - param_only
+  recall_k: 200           # K per leg (CLAUDE.md 3.2 step 2)
+  fuse_top_n: 300         # RRF keeps the best N fused candidates (step 3)
+  rrf_constant: 60        # rrf_score = sum_legs weight / (rrf_constant + rank)
+  rrf_weights: {}         # per-channel multiplier, default 1.0 (unweighted RRF baseline)
+  nms_iou_threshold: 0.3  # Temporal IoU NMS, mandatory (invariant 7)
+  nms_interval: segment   # segment: the segment's own interval; matched: the DTW match interval
+                          # (falls back to the segment interval when a candidate has no ts_match)
+  mmr_lambda: 1.0         # MMR only runs when < 1.0
+  top_k: 20               # default number of displayed hits
+  dtw_top_n: 300          # DTW (Phase 3) runs on the best N fused candidates
+  event_gate: false       # true: when the plan has an event query, only documents the
+                          # event_phrase leg returned may be fused (order/gap becomes a hard
+                          # constraint instead of one more RRF vote). Off by default: a
+                          # misparsed event phrase would otherwise hide good lexical/vector hits.
+                          # ON for sensor_anomaly_debug (decision of the orchestrator, Phase 2):
+                          # that profile asks for exact event/waveform matches and the router
+                          # only emits an event query for an explicit event phrase.
+  default_filters: []     # hard filters merged into every query of the profile (a filter of the
+                          # query on the same field wins); each is {field, gte|lte|eq|in} exactly
+                          # like a plan filter, validated against the filterable fields. EMPTY
+                          # except for training_data_mining (see below).
+
+profiles:
+  scene_discovery: {}
+  sensor_anomaly_debug:
+    nms_interval: matched
+    event_gate: true
+  training_data_mining:
+    mmr_lambda: 0.2         # P3-20: chosen by the pre-registered rule on Tier 1 VAL diversity gain (sweep in data/reports/p3-20); CLAUDE.md 4.6 gave 0.6 as an example
+    # Clean, successful rollouts only (CLAUDE.md 1.3: 0% corrupted). A ranking model cannot
+    # guarantee that, a hard filter can (exact on every backend). The complement of the corrupted
+    # definition of ADR-0009 D3 (failure_mode == divergence OR physics_stability_score < 0.8) is
+    # enforced by the stability bound (low stability) and task_success = true (a diverged rollout
+    # is never a success; it also keeps only successful rollouts, as the profile intends).
+    # A filter the query itself has on the same field replaces the default of that field.
+    default_filters:
+      - {field: params.task_success, eq: true}
+      - {field: params.physics_stability_score, gte: 0.8}
+  sim_config_match:
+    channels: [bm25f, ann_text, ann_motion_canonical, ann_motion_robot, param_only]
+
+# similar_to_segment(): the example's own parameters become soft boosts of the param_only leg.
+similar_to_segment:
+  default_profile: scene_discovery
+  robot_weight: 1.0       # same robot_model
+  task_weight: 0.5        # same task_type
+  ctrl_weight: 0.5        # same ctrl_mode
+  mass_weight: 0.5        # object_mass_kg within +-mass_rel_tol of the example
+  friction_weight: 0.5    # surface_friction within +-friction_rel_tol of the example
+  mass_rel_tol: 0.1
+  friction_rel_tol: 0.1
+  abs_floor: 0.01         # minimum half-width of a numeric band (a 0 kg example still has a band)
+
+# search_by_example(): query by a stored segment, a raw 50 Hz canonical waveform and/or a video clip
+# (src/robosearch/search/query_by_example.py). The waveform length limits are the `query` limits of
+# dtw.yaml; only the profile defaults and the clip bounds live here.
+query_by_example:
+  default_profile: sensor_anomaly_debug   # segment / waveform examples (exact Subsequence DTW)
+  visual_profile: scene_discovery         # a video clip alone (no waveform, nothing for DTW)
+  include_example: true                   # the example's own segment may appear in the result
+                                          # (similar_to_segment() always excludes it)
+  max_frames: 32                          # frames of a video clip (N of the (N, H, W, 3) array)
+  max_clip_mb: 64                         # and its size in MiB
+  rrf_weights:                            # per-channel RRF multipliers for example queries only
+    param_only: 0.25                      # (override the profile's; similar_to_segment keeps its own)
+                                          # The example's parameters give ~hundreds of segments the
+                                          # same top param_only score and the k cut is in segment_id
+                                          # order, so at weight 1 that leg outvoted the exact
+                                          # self-match of the text + motion legs (3 of 200 sampled
+                                          # examples on bench-medium missed rank 1; 0 of 200 at 0.25).
+
+# Text-to-video query legs (backlog B-30; src/robosearch/search/_orchestrator/video_legs.py).
+# The router emits text_to_video_wrist / _third only for queries with a visual cue, yet
+# scene_discovery ranks by text-video cosine (CLAUDE.md 1.3). When a request carries
+# natural-language TEXT and its FINAL ranking profile (after a `profile=` override) is listed in
+# `profiles`, the orchestrator adds one VectorQuery per key in `keys` with embed_text =
+# lexical_query or the cleaned query text (<= max_embed_chars), unless the plan already has the
+# key (never replaced, never duplicated). This holds for a routed plan AND for a caller-supplied
+# `plan` sent together with text. Requests without text (search_by_example, similar_to_segment,
+# waveform-only, a `plan` alone) are never touched, and the example-keyed vectors are unchanged.
+# The LTR collection helper (ltr/_collect/video_legs.py,
+# configs/ltr/video_legs.yaml) applies the same rule, so training frames and serving agree
+# (invariant 6); keep the two files and router.yaml's limits.max_embed_chars in step
+# (tests/unit/search/test_video_legs.py pins them).
+video_legs:
+  enabled: true
+  profiles: [scene_discovery]
+  keys: [text_to_video_wrist, text_to_video_third]
+  max_embed_chars: 300

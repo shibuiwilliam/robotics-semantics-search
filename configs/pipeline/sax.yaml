@@ -1,0 +1,9 @@
+# SAX encoding of segment windows (CLAUDE.md 4.4 item 2); loaded by pipeline/sax_encoder.py.
+# z-normalize -> PAA (word_length segments) -> Gaussian breakpoints (alphabet_size letters a..) ->
+# overlapping n-grams. The segment schema fixes the token format (SAX_TOKEN_PATTERN: 3-letter words
+# over a..h), so alphabet_size is limited to 2..8 and ngram_n to 3; they are config only so that a
+# future schema bump needs no code change.
+word_length: 16        # W: number of PAA segments (a window shorter than W samples yields no tokens)
+alphabet_size: 8       # A: letters a..h
+flat_sigma: 1.0e-6     # population std below this (in the channel's own unit) -> "FLAT_0"
+ngram_n: 3             # overlapping n-grams of the W-letter word -> W - n + 1 tokens

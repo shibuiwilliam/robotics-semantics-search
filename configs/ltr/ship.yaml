@@ -1,0 +1,49 @@
+# Ship config of ADR-0012 (G3 revision rev1): which ranking profiles serve their LightGBM model.
+# Loaded and validated by robosearch.ltr.ship.load_ship_config (unknown keys rejected; pinned by
+# tests/unit/ltr/test_ship_config.py). Serving (api/serving.py) reads it: a profile in
+# rrf_fallback_profiles serves the RRF order (its model files stay on disk, unchanged), and the G3
+# verdict (ltr/_eval/verdict.py, rule adr-0012-rev1) is decided on the shipped profiles only.
+#
+# A profile is shipped only if its rev1 verdict is PASS. Promoting a fallback profile, or
+# re-evaluating a shipped one, needs the Phase 4 gate on FRESH data (ADR-0012 D-6); never edit
+# these lists to make a gate pass.
+version: 1
+adr: "0012"
+g3_rule: adr-0012-rev1
+decided_on: 2026-11-29
+evidence_run: p3-eval-cf330fdf543c
+# quality_digest of that run's report.json (sha256 of its quality + decisions sections). The approvals
+# below are honoured ONLY for a report with exactly this digest; a new evaluation run needs new
+# approvals from the user.
+evidence_quality_digest: b265651003721461a15829aea687fe28da8df4026fa99f2c6f22ccc31f805581
+
+shipped_model_profiles:
+  - sensor_anomaly_debug
+  - training_data_mining
+
+rrf_fallback_profiles:
+  scene_discovery:
+    reason: "Tier 1 MRR delta +0.047 [-0.037, +0.128] (CI includes 0, not T1_strict); Tier 2 MRR delta -0.014"
+  sim_config_match:
+    reason: "rule_relearning raised (masked twin NDCG@10 delta -0.016 [-0.043, +0.011]); Tier 2 MRR delta -0.062"
+
+# Deviations from the CLAUDE.md section 1.3 targets that the USER approved, as gate target ids
+# "<profile>:<target>". An approval only lets the gate accept the item: no status, value or verdict
+# changes, and reports keep printing the stored status with its numbers. It applies to the evidence
+# report above only. (The gate's environment variables ROBOSEARCH_G3_ACCEPT_DEVIATIONS /
+# ROBOSEARCH_G3_ACCEPT_CONDITIONAL are separate: a per-invocation user decision, recorded nowhere.)
+# - ADR-0012 D-3 (unattainable_on_corpus): sensor_anomaly_debug:recall_episode@50,
+#   sim_config_match:param_error.
+# - ADR-0012 addendum, PLAN D-037 (these stay not_met; approved, NOT unattainable):
+#   sensor_anomaly_debug:mrr, training_data_mining:diversity_gain, scene_discovery:ndcg@10.
+# ONLY these five are approved. NOT approved (they stay red until the user names them): every
+# latency item and the DTW budget, which in any case need a valid latency measurement (an approval
+# cannot accept an invalid one). training_data_mining:corrupted_rate is not a deviation and is not
+# listed (status met, but by the serving default filter, not the model).
+approved_on: 2026-11-29
+approved_deviations:
+  - sensor_anomaly_debug:recall_episode@50
+  - sim_config_match:param_error
+  - sensor_anomaly_debug:mrr
+  - training_data_mining:diversity_gain
+  - scene_discovery:ndcg@10

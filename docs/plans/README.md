@@ -12,7 +12,10 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [decisions.md](decisions.md) | Decisions and spec issues found during planning | orchestrator |
 | [risks.md](risks.md) | Risk register, blockers, decisions requested from the user | orchestrator |
 | [log-phase-0.md](log-phase-0.md) | Progress log of Phase 0, append-only | orchestrator |
-| [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only; later phases get `log-phase-N.md` | orchestrator |
+| [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only | orchestrator |
+| [log-phase-2.md](log-phase-2.md) | Progress log of Phase 2, append-only | orchestrator |
+| [log-phase-3.md](log-phase-3.md) | Progress log of Phase 3, append-only | orchestrator |
+| [log-phase-4.md](log-phase-4.md) | Progress log of Phase 4, append-only; later phases get `log-phase-N.md` | orchestrator |
 
 ## Rules
 

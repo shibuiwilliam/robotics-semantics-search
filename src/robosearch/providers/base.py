@@ -332,16 +332,27 @@ class CaptionRequest:
     seconds from episode start, taken from persisted ``frame_timestamps_sec``, never recomputed).
     Frames are copied into read-only arrays at construction. ``eq=False``: identity comparison
     and hash (numpy ``==`` on arrays is ambiguous).
+
+    ``prompt`` (ADR-0004): when set it REPLACES the provider's default fact-injected prompt, so
+    the caller (L3 ``pipeline/``, which owns the human-readable fact vocabulary) can pass its own
+    text without L2 importing L3. The provider still validates frames and timeouts, and still
+    sends the frames. It must hash the prompt it actually sends (the override, not the default)
+    into the response-cache key ``(provider, model, prompt_hash, image_hashes)`` of the API
+    tier (``api_guard.make_cache_key``), so cached answers never cross prompts. ``None`` keeps
+    the provider default; an empty or blank string is rejected.
     """
 
     frames: tuple[NDArray[np.uint8], ...]
     timestamps_sec: tuple[float, ...]
     facts: PhysicsFacts
     language: str = "en"  # canonical caption language (CLAUDE.md section 4.4)
+    prompt: str | None = None  # full prompt override (ADR-0004); None = provider default
 
     def __post_init__(self) -> None:
         if len(self.frames) == 0:
             raise ValueError("CaptionRequest needs at least one frame")
+        if self.prompt is not None and not self.prompt.strip():
+            raise ValueError("CaptionRequest.prompt must be non-empty when set (use None)")
         if len(self.frames) != len(self.timestamps_sec):
             raise ValueError("frames and timestamps_sec must have the same length")
         for t in self.timestamps_sec:
@@ -412,16 +423,30 @@ class JudgeRequest:
 
     Optional ``frames`` are copied into read-only ``(H, W, 3)`` uint8 arrays at construction;
     ``eq=False`` (identity comparison and hash).
+
+    ``prompt`` (ADR-0004, update P3-05f1): when set it REPLACES the provider's default judge
+    prompt, mirroring :attr:`CaptionRequest.prompt`. The caller (the L5 Tier 2 labeler, which
+    owns the rubric and the segment rendering) then sends the clean ``query`` and the factual
+    ``candidate_caption`` as data and the full rubric plus answer-format instructions as
+    ``prompt``. The provider still validates the answer against the 0-4 ``JudgeVerdict`` schema
+    and still sends the frames. An API-tier provider must hash the prompt it actually sends
+    (``providers._generative.resolve_judge_prompt``) into the response-cache key
+    ``(provider, model, prompt_hash, image_hashes)`` (``api_guard.make_cache_key``), so cached
+    verdicts never cross prompts. ``None`` keeps the provider default; an empty or blank string
+    is rejected.
     """
 
     query: str
     candidate_caption: str
     facts: PhysicsFacts | None = None
     frames: tuple[NDArray[np.uint8], ...] = ()
+    prompt: str | None = None  # full prompt override (ADR-0004); None = provider default
 
     def __post_init__(self) -> None:
         if not self.query.strip():
             raise ValueError("query must be non-empty")
+        if self.prompt is not None and not self.prompt.strip():
+            raise ValueError("JudgeRequest.prompt must be non-empty when set (use None)")
         object.__setattr__(self, "frames", _freeze_frames(self.frames))
 
 

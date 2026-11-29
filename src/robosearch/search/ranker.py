@@ -83,6 +83,9 @@ class QueryContext:
       the midpoint of a closed ``[gte, lte]`` range, or, for query-by-example, the example
       segment's own parameter value (then ``example_segment_id`` is set).
 
+    * ``query_text`` is the natural-language text the query was built from (None for example and
+      parameter-only queries); the reranker logs it so judge labels can join on ``query_hash``.
+
     ``eq=False``: identity comparison and hash (arrays make field-wise equality ambiguous).
     """
 
@@ -91,6 +94,7 @@ class QueryContext:
     query_vectors: Mapping[QueryVectorKey, NDArray[np.float32]]
     param_targets: Mapping[str, float | str] = field(default_factory=lambda: {})
     example_segment_id: str | None = None
+    query_text: str | None = None
     _waveform: NDArray[np.float32] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -138,6 +142,8 @@ class QueryContext:
         """
         if self.query_vectors and query_vectors_ref is None:
             raise ValueError("query_vectors_ref is required when query_vectors is non-empty")
+        if query_text is None:
+            query_text = self.query_text
         return QueryLogRecord(
             query_id=self.query_id,
             timestamp=timestamp,
@@ -183,12 +189,19 @@ class Reranker(Protocol):
 
         Every input candidate appears exactly once in the output (none dropped, none added);
         duplicate candidate ids in the input are an error (``ValueError``). Ties are broken by
-        ascending ``candidate_id`` so output is deterministic. The implementation owns feature
+        RRF position (``rrf_score`` descending, as in ADR-0009 D1.5), then by ascending
+        ``candidate_id`` so output is deterministic. The implementation owns feature
         computation (``ltr/features.py`` is the only mapper from raw measurements to feature
         values) and feature logging. DTW results are already attached to the candidates
         (``ts_match``) by the L4 orchestrator. The position of a candidate in this output is the
         logged ``rank_pre_postprocess`` (1-based). Per-episode Temporal IoU NMS and MMR happen
         AFTER reranking in ``search/postprocess.py``.
+
+        One ``model_version`` per call (ADR-0013 D-11): every returned candidate carries the
+        SAME ``model_version``, the version that scored this query (``None``: not model-scored,
+        e.g. the RRF order). Mixed values are a contract error of the implementation; the L4
+        orchestrator reports the common value as the query's ``model_version``. The same value
+        goes into the query's logs, so it may differ between queries (A/B) but not within one.
         """
         ...
 
@@ -202,6 +215,10 @@ class Reranker(Protocol):
         ``finalize`` may never be called (a crash, a cancelled request): implementations MUST
         tolerate that, keeping any per-query pending state bounded (a size cap and a TTL) and
         flushing or dropping it on expiry.
+
+        An implementation that dispatches between several rankers (the A/B wrapper) MUST send
+        ``finalize`` to the one whose ``rerank`` served the query, derived as a pure function of
+        ``ctx`` (``query_id``, ``plan.ranking_profile``), without per-query routing state.
         """
         ...
 

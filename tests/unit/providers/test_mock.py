@@ -450,8 +450,28 @@ def test_judge_uses_facts() -> None:
 
 
 # ----------------------------------------------------------------------------- factory
-def test_factory_from_shipped_config() -> None:
-    cfg = load_providers_config(ROOT / "configs" / "providers.yaml")
+def test_factory_from_shipped_config(tmp_path: Path) -> None:
+    """The mock factory serves the shipped config's SHAPE (same tasks and dims, mock tier).
+
+    The shipped file pins local models since Phase 2 (a non-mock row makes the mock factory
+    raise), so the rows are rewritten to mock here while keeping every configured ``dims``.
+    """
+    import json
+
+    import yaml
+
+    shipped = load_providers_config(ROOT / "configs" / "providers.yaml")
+    raw = yaml.safe_load((ROOT / "configs" / "providers.yaml").read_text(encoding="utf-8"))
+    mocked: dict[str, object] = {}
+    for name, row in raw.items():
+        entry: dict[str, object] = {"tier": "mock", "provider": "mock"}
+        if "dims" in row:
+            entry["dims"] = row["dims"]
+        mocked[name] = entry
+    path = tmp_path / "providers.yaml"
+    path.write_text(json.dumps(mocked), encoding="utf-8")  # JSON is valid YAML
+    cfg = load_providers_config(path)
+    assert set(cfg.tasks()) == set(shipped.tasks())
     built = build_mock_providers(cfg)
     assert set(built) == set(cfg.tasks())
     assert isinstance(built["text_embed"], TextEmbedder)

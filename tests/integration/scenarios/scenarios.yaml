@@ -1,0 +1,468 @@
+# Planted scenarios of the Gate G2 integration fixtures (task P2-18).
+#
+# This file DOCUMENTS the ground truth. Segment refs are `<episode tag>:<k>` (k = index of the
+# segment in its episode, 3 digits) or `<episode tag>:*` (every segment of the episode); they
+# resolve to ids through PlantedCorpus.resolve(). `expected` lists are hand-written from the way
+# the corpus is built (tests/integration/scenarios/episodes.py); test_scenarios_selfcheck.py
+# proves that the brute-force oracle (oracle.py, facts only, no backend) derives exactly these
+# sets, so a wrong expectation fails loudly on either side.
+#
+# Plans: `plan` is the INTENDED plan that BOTH queries must route to (filters by field, bounds
+# with rel 1e-9; event query exactly; `lexical_contains` per language; vector keys as a set).
+# Checks with `plan: routed` issue the recall with the ROUTED plan of each language; checks with
+# `plan: patched` use the intended plan changed by `patch`.
+#
+# Check modes: exact    = the returned list equals the expected set (and, for param_only and
+#                         event_phrase, the normative order: score desc, id asc);
+#              top      = the first |expected| results are the expected set (ranking check);
+#              filtered = the returned set equals the filter pool (size = expected_count).
+# `absent` ids must not be returned at all; `outranked` ids must not be inside the top |expected|.
+version: 1
+scenarios:
+  # ---------------------------------------------------------------------------------------- S1
+  - id: s1_heavy_box_drop
+    title: Heavy box dropped by a Franka at low friction
+    description: >-
+      S01E01 is the only episode with a Franka, mass 3.6 kg, friction 0.15, a drop failure and
+      the payload segment :002 (events CONTACT_START GRASP_ACQUIRED GRASP_LOSS OBJECT_DROP,
+      caption "heavy box drop at low friction", text concept heavy_box_drop). Its segment :003
+      is a lexical lookalike (word "box" only). Four single-fault twins carry the SAME payload
+      content and concept vector but break exactly one condition each (friction 0.3001, mass one
+      ulp below the calibrated 0.65 kg heavy floor, robot ur5e_2f85, task_success true), so only
+      exact hard filters keep them out. Friction
+      exactly 0.3 is deliberately absent: EN "below 0.3" is exclusive (one ulp inside) while JA
+      "以下" is inclusive, so a boundary document would legitimately differ per language.
+    queries:
+      en: Franka heavy box dropped with friction below 0.3
+      ja: フランカで摩擦が0.3以下で重い箱を落としたシーン
+    plan:
+      hard_filters:
+        - {field: params.surface_friction, lte: 0.3}
+        - {field: params.object_mass_kg, gte: 0.65}
+        - {field: params.robot_model, eq: franka_panda}
+        - {field: params.failure_mode, eq: drop}
+        - {field: params.task_success, eq: false}
+      event_query: {tokens: [OBJECT_DROP], max_gap: 0, ordered: true}
+      lexical_query: drop box heavy low friction
+      lexical_contains: {en: [drop, box, heavy], ja: [drop, box, heavy]}
+      profile: scene_discovery
+      vector_keys: [text_to_text_emb]
+    hits:
+      - refs: ["S01E01:002"]
+        why: >-
+          Only segment that passes all five filters AND carries the drop events, the five
+          caption words and the heavy_box_drop vector.
+    hard_negatives:
+      - refs: ["S01E02:*"]
+        why: "friction 0.3001 is just above the 0.3 cap (same payload content and concept vector)"
+      - refs: ["S01E03:*"]
+        why: "mass is one ulp below the 0.65 kg heavy floor (the calibrated p75 band; same payload content and concept vector)"
+      - refs: ["S01E04:*"]
+        why: "robot ur5e_2f85, not franka_panda (same payload content and concept vector)"
+      - refs: ["S01E05:*"]
+        why: "task_success true / failure none (box recovered), same payload content and concept vector"
+      - refs: ["S01E01:003"]
+        why: "lexical lookalike inside the hit episode (only the word \"box\")"
+    checks:
+      - id: params
+        leg: param_only
+        mode: exact
+        single_fault: true
+        expected: ["S01E01:*"]
+        absent: ["S01E02:*", "S01E03:*", "S01E04:*", "S01E05:*"]
+        why: >-
+          The five filters select exactly the hit episode (all its segments: params are
+          flattened); every twin fails exactly one filter, so a missing or inexact filter
+          returns a twin.
+      - id: events
+        leg: event_phrase
+        mode: exact
+        expected: ["S01E01:002"]
+        absent: ["S01E02:002", "S01E03:002", "S01E04:002", "S01E05:002"]
+        why: "The twins hold the same OBJECT_DROP events but are removed by the hard filters."
+      - id: lexical
+        leg: bm25f
+        mode: top
+        expected: ["S01E01:002"]
+        absent: ["S01E02:002", "S01E03:002", "S01E04:002", "S01E05:002"]
+        outranked: ["S01E01:003"]
+        why: >-
+          Plain-words query "drop box heavy low friction": the hit matches all five terms, the
+          lookalike :003 only "box", and the twins match all five but fail the filters.
+      - id: text_vector
+        leg: ann_text:text_to_text_emb
+        mode: top
+        concept: heavy_box_drop
+        expected: ["S01E01:002"]
+        absent: ["S01E02:002", "S01E03:002", "S01E04:002", "S01E05:002"]
+        outranked: ["S01E01:003"]
+        why: >-
+          EN and JA query vectors share the heavy_box_drop axis; the twins have the same vector
+          (cosine ~0.95) and must still be filtered out before top-k.
+
+  # ---------------------------------------------------------------------------------------- S2
+  - id: s2_force_spike_then_slip
+    title: Force spike immediately followed by tangential slip (ordered, per-gap)
+    description: >-
+      Seven episodes, each with the payload in segment :002, differ only in the event string.
+      S02E01 / E02 / E03 hold FORCE_SPIKE_Z then TANGENTIAL_SLIP with 0 / 1 / 2 tokens between
+      (E03 sits exactly at the slop 2). S02E04 has 3 tokens between (slop + 1). S02E05 is the
+      REVERSED twin (slip, then spike). S02E06 has a FORCE_SPIKE_X (wrong axis). S02E07 is the
+      chain spike, slip, drop with 2 tokens between each adjacent pair (per-gap match, total gap
+      4). The SAX force 3-grams "efg fgh ghh" mark every Z spike (E01-E05; E07 only "efg ghh", a
+      partial match, so "any query 3-gram" differs from "all") but not E06, and
+      the canonical motion concept spike_slip marks the ordered docs (E05 has slip_spike).
+    queries:
+      en: force spike immediately followed by tangential slip
+      ja: 力覚スパイク直後に滑った
+    plan:
+      event_query: {tokens: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], max_gap: 2, ordered: true}
+      lexical_query: force spike slip
+      lexical_contains: {en: [force, spike, slip], ja: [force, spike, slip]}
+      profile: sensor_anomaly_debug
+    hits:
+      - refs: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E07:002"]
+        why: "spike before slip with at most 2 tokens between (gaps 0, 1, 2, 2)"
+    hard_negatives:
+      - refs: ["S02E04:002"]
+        why: "three tokens between spike and slip (slop + 1)"
+      - refs: ["S02E05:002"]
+        why: "reversed order; matches only an UNORDERED query"
+      - refs: ["S02E06:002"]
+        why: "FORCE_SPIKE_X is not FORCE_SPIKE_Z"
+    checks:
+      - id: ordered_gap2
+        leg: event_phrase
+        mode: exact
+        expected: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E07:002"]
+        absent: ["S02E04:002", "S02E05:002", "S02E06:002"]
+        why: >-
+          Routed plan (max_gap 2, ordered). Normative score 1/(1+gap): 1.0, 0.5, 1/3, 1/3
+          (the last two tie, broken by id), so the list is in this rank order.
+      - id: unordered
+        leg: event_phrase
+        plan: patched
+        patch: {event_query: {tokens: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], max_gap: 2, ordered: false}}
+        mode: exact
+        expected: ["S02E01:002", "S02E05:002", "S02E02:002", "S02E03:002", "S02E07:002"]
+        absent: ["S02E04:002", "S02E06:002"]
+        why: >-
+          ordered=false accepts the reversed twin (gap 0 in the reversed order, so it ties with
+          E01 at score 1.0); gap 3 and the wrong axis still fail.
+      - id: gap3
+        leg: event_phrase
+        plan: patched
+        patch: {event_query: {tokens: [FORCE_SPIKE_Z, TANGENTIAL_SLIP], max_gap: 3, ordered: true}}
+        mode: exact
+        expected: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E07:002", "S02E04:002"]
+        absent: ["S02E05:002", "S02E06:002"]
+        why: "with max_gap 3 the slop + 1 twin matches (score 1/4); the reversed twin still fails"
+      - id: three_token_chain
+        leg: event_phrase
+        plan: patched
+        patch: {event_query: {tokens: [FORCE_SPIKE_Z, TANGENTIAL_SLIP, OBJECT_DROP], max_gap: 2, ordered: true}}
+        mode: exact
+        expected: ["S02E07:002"]
+        absent: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E04:002", "S02E05:002", "S02E06:002"]
+        why: >-
+          ADR-0010 A1 per-gap semantics: every adjacent pair has at most 2 tokens between, so
+          E07 matches although its total gap is 4 (a Lucene-style total budget would not).
+      - id: sax
+        leg: sax_ngram
+        plan: patched
+        sax: {force: efg fgh}
+        mode: exact
+        expected: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E04:002", "S02E05:002", "S02E07:002"]
+        absent: ["S02E06:002"]
+        why: >-
+          The symbolic waveform leg cannot tell order or gap (reversed and slop + 1 twins
+          match); E07 matches on one of the two query 3-grams ("any" semantics); only the
+          wrong-axis doc, with other 3-grams, is missed.
+      - id: motion_vector
+        leg: ann_motion_canonical:motion_to_canonical
+        mode: top
+        concept: spike_slip
+        expected: ["S02E01:002", "S02E02:002", "S02E03:002", "S02E04:002", "S02E07:002"]
+        outranked: ["S02E05:002", "S02E06:002"]
+        why: >-
+          The motion embedding of an ordered spike-then-slip waveform ranks the ordered docs
+          first; the reversed waveform (slip_spike axis) and the wrong-axis doc are far away.
+
+  # ---------------------------------------------------------------------------------------- S3
+  - id: s3_param_band
+    title: Parameter band with boundary-exact values (mass 1-3 kg, friction 0.2-0.6)
+    description: >-
+      Eight 2-segment episodes: S03E01-E04 sit exactly on a bound (mass 1.0, mass 3.0, friction
+      0.2, friction 0.6; every other parameter mid-band), S03E05-E08 are one ulp outside
+      (nextafter) on the same four bounds. Bounds are inclusive. No other episode has mass in
+      [1, 3] (background mass is < 1 or > 3.4, scenario masses likewise).
+    queries:
+      en: mass between 1 and 3 kg and friction between 0.2 and 0.6
+      ja: 質量1〜3kg 摩擦0.2〜0.6
+    plan:
+      hard_filters:
+        - {field: params.object_mass_kg, gte: 1.0, lte: 3.0}
+        - {field: params.surface_friction, gte: 0.2, lte: 0.6}
+      profile: sim_config_match
+    hits:
+      - refs: ["S03E01:*", "S03E02:*", "S03E03:*", "S03E04:*"]
+        why: "values exactly at gte / lte are inside (inclusive bounds)"
+    hard_negatives:
+      - refs: ["S03E05:*", "S03E06:*", "S03E07:*", "S03E08:*"]
+        why: "one ulp outside a bound (a backend narrowing to float32 or using < fails here)"
+    checks:
+      - id: band
+        leg: param_only
+        mode: exact
+        expected: ["S03E01:*", "S03E02:*", "S03E03:*", "S03E04:*"]
+        absent: ["S03E05:*", "S03E06:*", "S03E07:*", "S03E08:*"]
+        why: "zero out-of-range documents and every in-range document, in id order (no boosts)"
+
+  # ---------------------------------------------------------------------------------------- S4
+  - id: s4_nms_windows
+    title: Temporal IoU NMS on near-duplicate windows
+    description: >-
+      Episodes S04E01-E04 (lighting preset nms_lab) carry the caption "tilted metal cylinder"
+      on their anomalous windows. S04E01 has 8 sliding windows with stride 0.5 s (IoU of
+      neighbours 0.6, of windows 1.0 s apart 1/3, of windows 1.5 s apart 1/7) and anomaly scores
+      0.95 at :003, 0.85 at :002 and :004, 0.6 at :005. S04E02 holds the phases [0, 5] and [2, 10]
+      with IoU exactly 0.3; S04E03 [0, 5] and [1.9, 10] with IoU 0.31; S04E04 holds [1.0, 3.0]
+      and [1.5, 3.5] (the latter identical to S04E01:003 but in ANOTHER episode).
+    queries:
+      en: tilted metal cylinder
+      ja: 傾いた金属の円柱
+    plan:
+      lexical_query: tilted metal cylinder
+      lexical_contains: {en: [tilted, metal, cylinder], ja: [tilted, metal, cylinder]}
+      profile: scene_discovery
+      vector_keys: [text_to_text_emb]
+    hits:
+      - refs: ["S04E01:003", "S04E02:000", "S04E03:000", "S04E04:001", "S04E02:001", "S04E01:000", "S04E01:006"]
+        why: "the displayed list after NMS (see the nms check)"
+    hard_negatives:
+      - refs: ["S04E01:001", "S04E01:002", "S04E01:004", "S04E01:005", "S04E01:007", "S04E03:001", "S04E04:000"]
+        why: "same-episode windows with IoU > 0.3 against a better-ranked kept window"
+    checks:
+      - id: nms_after_recall
+        leg: nms:param_only
+        plan: patched
+        patch:
+          add_filters: [{field: params.lighting_preset, eq: nms_lab}]
+          soft_boosts:
+            - {filter: {field: sensor_stats.anomaly_score, gte: 0.9}, weight: 4.0}
+            - {filter: {field: sensor_stats.anomaly_score, gte: 0.8}, weight: 2.0}
+            - {filter: {field: sensor_stats.anomaly_score, gte: 0.5}, weight: 1.0}
+        mode: exact
+        k: 20
+        expected: ["S04E01:003", "S04E02:000", "S04E03:000", "S04E04:001", "S04E02:001", "S04E01:000", "S04E01:006"]
+        absent: ["S04E01:001", "S04E01:002", "S04E01:004", "S04E01:005", "S04E01:007", "S04E03:001", "S04E04:000"]
+        why: >-
+          param_only ranking has a normative order (boost score desc, id asc), so the recall
+          order is known: scores 7 (E01:003, E02:000, E03:000, E04:001), 3, 1, then 0. Greedy
+          NMS (suppress only IoU > 0.3): E01:003 suppresses its 0.6 and 1/3 neighbours but not
+          :000 (1/7) or :006 (1/7); E02:001 survives at IoU exactly 0.3; E03:001 (0.31) and
+          E04:000 (0.6) collapse; the cross-episode twins E01:003 and E04:001 both survive.
+      - id: lexical_members
+        leg: bm25f
+        mode: top
+        expected: ["S04E01:002", "S04E01:003", "S04E01:004", "S04E01:005", "S04E02:000", "S04E02:001", "S04E03:000", "S04E03:001", "S04E04:000", "S04E04:001"]
+        why: >-
+          The lexical leg returns every near-duplicate window (all ten carry the three words);
+          collapsing them is NMS's job, not recall's.
+
+  # ---------------------------------------------------------------------------------------- S5
+  - id: s5_ur5e_collision
+    title: UR5e unexpected collision
+    description: >-
+      S05E01 (UR5e, collision failure) has the payload :002 with events CONTACT_START
+      COLLISION_UNEXPECTED CONTACT_END, a caption naming the collision and the ur5e_collision
+      text concept. S05E02 has identical content on a Franka (robot filter). S05E03 is a UR5e
+      success whose caption says "Collision check passed" but which has NO collision event: a
+      lexical-only lookalike that the symbolic leg must not return.
+    queries:
+      en: UR5e unexpected collision
+      ja: UR5eで予期しない衝突
+    plan:
+      hard_filters:
+        - {field: params.robot_model, eq: ur5e_2f85}
+      event_query: {tokens: [COLLISION_UNEXPECTED], max_gap: 0, ordered: true}
+      lexical_query: collision
+      lexical_contains: {en: [collision], ja: [collision]}
+      profile: scene_discovery
+      vector_keys: [text_to_text_emb]
+    hits:
+      - refs: ["S05E01:002"]
+        why: "UR5e, COLLISION_UNEXPECTED event, collision caption, ur5e_collision vector"
+    hard_negatives:
+      - refs: ["S05E02:002"]
+        why: "identical content on a Franka, removed by the robot filter"
+      - refs: ["S05E03:002"]
+        why: "UR5e but only the word \"collision\" in the caption, no event, no vector concept"
+    checks:
+      - id: events
+        leg: event_phrase
+        mode: exact
+        expected: ["S05E01:002"]
+        absent: ["S05E02:002", "S05E03:002"]
+        why: "symbolic recall needs the event token, not the word"
+      - id: lexical
+        leg: bm25f
+        mode: top
+        expected: ["S05E01:002", "S05E03:002"]
+        absent: ["S05E02:002"]
+        why: "the word \"collision\" matches both UR5e docs; the Franka twin is filtered"
+      - id: text_vector
+        leg: ann_text:text_to_text_emb
+        mode: top
+        concept: ur5e_collision
+        expected: ["S05E01:002"]
+        absent: ["S05E02:002"]
+        outranked: ["S05E03:002"]
+        why: "the lookalike has no ur5e_collision concept, so it ranks below the hit"
+
+  # ---------------------------------------------------------------------------------------- S6
+  - id: s6_clean_training_set
+    title: Successful clean episode set for training_data_mining
+    description: >-
+      S06E01-E04 are successful, stability 0.90 (exactly the bound), 0.95, 0.98, 0.99, with
+      varied robots, masses and control modes (diversity). S06E05 is successful but one ulp
+      below 0.90. S06E06 has stability 0.99 but FAILED (timeout) and is excluded by the hard
+      task_success filter. Background successes have stability <= 0.85.
+    queries:
+      en: diverse clean successful episodes for imitation learning
+      ja: 学習データ用に成功した安定したエピソード
+    plan:
+      hard_filters:
+        - {field: params.task_success, eq: true}
+      lexical_contains: {en: [diverse, clean, imitation, learning], ja: [stable]}
+      profile: training_data_mining
+      vector_keys: [text_to_text_emb]
+    hits:
+      - refs: ["S06E01:*", "S06E02:*", "S06E03:*", "S06E04:*"]
+        why: "successful and stability >= 0.9 (the bound is inclusive)"
+    hard_negatives:
+      - refs: ["S06E05:*"]
+        why: "successful but stability one ulp below 0.9 (not boosted, so outranked)"
+      - refs: ["S06E06:*"]
+        why: "failed episode with high stability, excluded by the hard filter"
+    checks:
+      - id: pool
+        leg: param_only
+        mode: filtered
+        expected_count: 201
+        absent: ["S06E06:*"]
+        why: >-
+          Routed filter pool of both queries: exactly the segments with task_success true (201
+          of 394), no failed episode.
+      - id: clean_set
+        leg: param_only
+        plan: patched
+        patch:
+          soft_boosts:
+            - {filter: {field: params.physics_stability_score, gte: 0.9}, weight: 1.0}
+        mode: top
+        expected: ["S06E01:*", "S06E02:*", "S06E03:*", "S06E04:*"]
+        absent: ["S06E06:*"]
+        outranked: ["S06E05:*"]
+        why: >-
+          The profile's stability boost puts the 40 clean segments first (order: boost score,
+          then id); the ulp-below episode and every background success rank behind them.
+
+  # ---------------------------------------------------------------------------------------- S7
+  - id: s7_presence_flags
+    title: Unrendered segment (no video vectors) and null robot embedding
+    description: >-
+      S07E01 is UNRENDERED: its three segments have no video vectors and no video URIs but do
+      have a robot motion embedding (concept ur5e_arm_motion). S07E02 is RENDERED: wrist and
+      third-person video vectors, NULL robot embedding. Both carry the caption word "gripper"
+      and the gripper_view text concept, so only the vector legs can tell them apart. Both use
+      lighting_preset presence_lab so patched checks can isolate them.
+    queries:
+      en: wrist camera footage of the gripper
+      ja: 手首カメラのグリッパの映像
+    plan:
+      lexical_query: gripper
+      lexical_contains: {en: [gripper], ja: [gripper]}
+      profile: scene_discovery
+      vector_keys: [text_to_text_emb, text_to_video_wrist]
+    hits:
+      - refs: ["S07E02:*"]
+        why: "the only segments with video vectors in this scenario (wrist_gripper_view concept)"
+    hard_negatives:
+      - refs: ["S07E01:*"]
+        why: "unrendered, null video vectors: no ANN video leg may ever return them"
+    checks:
+      - id: wrist_video
+        leg: ann_video_wrist:text_to_video_wrist
+        mode: top
+        concept: wrist_gripper_view
+        expected: ["S07E02:*"]
+        absent: ["S07E01:*"]
+        why: "unfiltered; the three concept docs rank first and the null-vector docs never appear"
+      - id: wrist_video_isolated
+        leg: ann_video_wrist:text_to_video_wrist
+        plan: patched
+        patch: {add_filters: [{field: params.lighting_preset, eq: presence_lab}]}
+        mode: exact
+        concept: wrist_gripper_view
+        expected: ["S07E02:*"]
+        absent: ["S07E01:*"]
+        why: "within presence_lab only the rendered episode has the vector, so only it is returned"
+      - id: third_video_isolated
+        leg: ann_video_third:text_to_video_third
+        plan: patched
+        patch: {add_filters: [{field: params.lighting_preset, eq: presence_lab}]}
+        mode: exact
+        concept: third_gripper_view
+        expected: ["S07E02:*"]
+        absent: ["S07E01:*"]
+        why: "same for the third-person video vector"
+      - id: robot_motion_isolated
+        leg: ann_motion_robot:motion_to_robot
+        plan: patched
+        patch: {add_filters: [{field: params.lighting_preset, eq: presence_lab}]}
+        mode: exact
+        concept: ur5e_arm_motion
+        expected: ["S07E01:*"]
+        absent: ["S07E02:*"]
+        why: "the robot embedding is null across the rendered episode's embodiment"
+      - id: text_vector
+        leg: ann_text:text_to_text_emb
+        mode: top
+        concept: gripper_view
+        expected: ["S07E01:*", "S07E02:*"]
+        why: "text embeddings exist for every segment, rendered or not"
+      - id: lexical
+        leg: bm25f
+        mode: top
+        expected: ["S07E01:*", "S07E02:*"]
+        why: "the lexical leg cannot tell rendered from unrendered (both say gripper)"
+
+  # ---------------------------------------------------------------------------------------- S8
+  - id: s8_manifest_mismatch
+    title: Index manifest mismatch is refused
+    kind: manifest
+    description: >-
+      The planted manifest (provider mock, fixture-1, dims 16/8/8/8/8) is the reference. Eight
+      variants each break one thing (revision, model, dims, provider, dtype, a missing vector
+      field, schema version, feature-spec hash) and must raise ManifestMismatchError naming it,
+      for check_manifest_compatible on the open index and (factory level) for reopening with
+      create True and False without wiping the index. A document whose text_emb has one extra
+      dimension must be rejected by feed (n_failed 1) and leave the index unchanged.
+    queries:
+      en: red cylinder
+      ja: 赤い円柱
+    plan:
+      lexical_query: red cylinder
+      lexical_contains: {en: [red, cylinder], ja: [red, cylinder]}
+      profile: scene_discovery
+      vector_keys: [text_to_text_emb]
+    mismatches:
+      - {name: text_revision, expect_diff: "text_emb: revision"}
+      - {name: text_model, expect_diff: "text_emb: model"}
+      - {name: motion_dims, expect_diff: "motion_sensor_emb_canonical: dims"}
+      - {name: video_provider, expect_diff: "video_emb_wrist: provider"}
+      - {name: robot_dtype, expect_diff: "motion_sensor_emb_robot: dtype"}
+      - {name: missing_field, expect_diff: "video_emb_third_person"}
+      - {name: schema_version, expect_diff: "schema_version"}
+      - {name: feature_spec_hash, expect_diff: "feature_spec_hash"}

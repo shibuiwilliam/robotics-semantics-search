@@ -1,0 +1,28 @@
+# Fresh evaluation corpus of the Phase 4 promotion gate (ADR-0013 D-9). It is never used for
+# training: its run seed differs from every other corpus, so no reproducibility key is shared with
+# bench-medium (which is burned after five test-split looks) or any earlier gate set. A set is used
+# for at most 3 looks per profile; a later set needs a new name and a new run seed.
+name: bench-gate
+description: "bench-gate: 600 fresh episodes (60 rendered) for the Phase 4 promotion gate only"
+
+pass1:
+  dr_spec: configs/sim/dr/default.yaml
+  robot_models: [franka_panda, ur5e_2f85]
+  task_types: [pick_and_place, lift_and_hold_with_disturbance]
+  n_episodes: 600
+  run_seed: 4001        # pinned; must differ from 1001, 1002, 1003 (ADR-0013 D-9 rule 1)
+  shard_size: 8
+  catalog_batch_size: 32
+
+pass2:
+  selection:
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40

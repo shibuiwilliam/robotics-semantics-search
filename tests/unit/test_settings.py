@@ -484,6 +484,9 @@ def _derived(s: Settings) -> dict[str, Path]:
         "runs_dir": s.runs_dir,
         "mlflow_dir": s.mlflow_dir,
         "models_dir": s.models_dir,
+        "feedback_logs_dir": s.feedback_logs_dir,
+        "candidate_models_dir": s.candidate_models_dir,
+        "gate_reports_dir": s.gate_reports_dir,
     }
 
 
@@ -509,6 +512,9 @@ def test_derived_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "runs_dir": d / "runs",
         "mlflow_dir": d / "mlruns",
         "models_dir": d / "models",
+        "feedback_logs_dir": d / "logs" / "feedback",
+        "candidate_models_dir": d / "models-candidates",
+        "gate_reports_dir": d / "reports" / "p4-gate",
     }
     got = _derived(s)
     assert got == expected
@@ -540,6 +546,9 @@ def test_ensure_dirs_creates_only_when_called(tmp_path: Path) -> None:
         "runs",
         "mlruns",
         "models",
+        "logs/feedback",
+        "models-candidates",
+        "reports/p4-gate",
     ):
         assert (root / name).is_dir(), name
     assert not s.heavy_lock_path.exists()
@@ -609,7 +618,7 @@ def test_default_providers_path_independent_of_cwd(
     monkeypatch.chdir(tmp_path)
     s = Settings()
     assert s.providers_config_path == REAL_PROVIDERS
-    assert s.load_providers().judge.tier is Tier.MOCK
+    assert s.load_providers().judge.tier is Tier.LOCAL  # Phase 3 judge pin (Q-6)
 
 
 def test_default_providers_path_falls_back_to_cwd(
@@ -838,19 +847,37 @@ def test_task_name_constants() -> None:
     assert TASK_NAMES == REQUIRED_TASK_NAMES + OPTIONAL_TASK_NAMES
 
 
-def test_real_providers_yaml_loads_all_mock() -> None:
+def test_real_providers_yaml_pins_the_phase2_models() -> None:
+    """Phase 2 pins (ADR-0003/0004/0006); router_llm stays mock (ADR-0005); the Phase 3 judge is the
+    local Qwen2.5-7B-Instruct-4bit pin (user decision Q-6, 2026-11-28)."""
     cfg = load_providers_config(REAL_PROVIDERS)
     tasks = cfg.tasks()
     assert tuple(tasks) == REQUIRED_TASK_NAMES  # fallback absent
-    for conf in tasks.values():
-        assert conf.tier is Tier.MOCK
-        assert conf.provider == "mock"
-    assert cfg.text_embed.dims == 1024
-    assert cfg.video_embed.dims == 512
-    assert cfg.ts_embed.dims == 256
-    assert cfg.get("judge") is cfg.judge
-    with pytest.raises(KeyError, match="not configured"):
-        cfg.get("router_llm_fallback")
+    assert tasks["router_llm"].tier is Tier.MOCK and tasks["router_llm"].provider == "mock"
+    assert cfg.judge.tier is Tier.LOCAL and cfg.judge.provider == "mlx_local"
+    assert cfg.judge.model == "mlx-community/Qwen2.5-7B-Instruct-4bit"
+    assert cfg.judge.revision == "c26a38f6a37d0a51b4e9a1eb3026530fa35d9fed"
+    assert cfg.text_embed.tier is Tier.LOCAL and cfg.text_embed.provider == "hf_local"
+    assert cfg.text_embed.model == "intfloat/multilingual-e5-base"
+    assert cfg.text_embed.revision == "d128750597153bb5987e10b1c3493a34e5a4502a"
+    assert cfg.text_embed.dims == 768
+    assert cfg.video_embed.model == "google/siglip2-base-patch16-224"
+    assert cfg.video_embed.revision == "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2"
+    assert cfg.video_embed.dims == 768
+    assert cfg.ts_embed.model == "robosearch-ts-summary"
+    assert cfg.ts_embed.dims == 80
+    assert cfg.captioner.provider == "mlx_local"
+    assert cfg.captioner.revision == "01af461cdb9574acc09084a0ef94e216e142b085"
+
+
+def test_pinned_ts_embed_revision_is_the_committed_artifact_hash() -> None:
+    """The pin and the committed artifact must stay in sync (invariant 12)."""
+    import hashlib
+
+    cfg = load_providers_config(REAL_PROVIDERS)
+    artifact = REPO_ROOT / str(cfg.ts_embed.extra["artifact"])
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    assert cfg.ts_embed.revision == digest[:40]
 
 
 def test_vector_field_tasks_are_known_provider_tasks() -> None:
@@ -859,14 +886,14 @@ def test_vector_field_tasks_are_known_provider_tasks() -> None:
         assert task in TASK_NAMES, field
         assert task in cfg.tasks(), field
         provider, model, revision = cfg.get(task).manifest_identity()
-        assert provider == "mock"
+        assert provider in {"mock", "hf_local", "mlx_local"}
         assert model
         assert revision
 
 
 def test_settings_load_providers(tmp_path: Path) -> None:
     s = Settings(providers_config_path=REAL_PROVIDERS)
-    assert s.load_providers().judge.tier is Tier.MOCK
+    assert s.load_providers().judge.tier is Tier.LOCAL  # Phase 3 judge pin (Q-6)
     missing = Settings(providers_config_path=tmp_path / "nope.yaml")
     with pytest.raises(ProvidersConfigError, match="cannot read"):
         missing.load_providers()

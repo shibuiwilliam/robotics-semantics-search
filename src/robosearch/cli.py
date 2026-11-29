@@ -18,23 +18,43 @@ installs the new cached ``Settings`` *and* exports the overridden non-secret fie
 ``--verbose`` is CLI-only: it is not a ``Settings`` field and does not reach workers.
 
 Commands: ``pass1``, ``pass2`` and ``corpus build|fingerprint`` (PLAN.md P1-13) drive the
-``robosearch.sim`` modules; ``annotate``, ``index`` and ``train`` are stubs until their PLAN.md
-tasks land (a one-line notice on stderr, exit 0); ``status``, ``doctor`` and ``version`` are
-functional. The Phase 1 commands are heavy: for more than ``_HEAVY_EPISODES`` episodes they print
-a hint to run under ``scripts/heavy_lock.py`` (CLAUDE.md 10.6) and warn when another process
-holds the machine-wide lock; they never take the lock themselves. Summaries go to stdout,
-progress and diagnostics to stderr. Importing this module has no side effects beyond creating
-the Typer app, so ``spawn``-ed workers re-importing ``__main__`` are safe.
+``robosearch.sim`` modules; ``annotate``, ``index``, ``search``, ``train-ts`` and ``serve``
+(PLAN.md P2-17) drive the Phase 2 stages of ``robosearch.pipeline`` / ``robosearch.api`` and take
+``--json`` to print the stage report for scripting; ``train`` (LightGBM LambdaMART per ranking
+profile) and ``eval run|verdict|latency`` (the Gate G3 harness ``robosearch.ltr.evaluation``)
+drive the Phase 3 stages (PLAN.md P3-15) and take ``--json`` too; ``simulate run|fit-eta|verify``
+(PLAN.md P4-08) drives ``robosearch.ltr.simulation`` against the in-process API
+(``robosearch.api.inprocess``) and prints its JSON; ``retrain``, ``promote
+init|run|rollback|share|replay|status`` and ``eval gate-set register`` (ADR-0013; PLAN.md P4-06)
+drive ``robosearch.ltr.retrain`` / ``robosearch.ltr.promotion`` (the only way to change what is
+served; no HTTP route can) and never ask a question; ``status``, ``doctor`` and ``version`` are
+functional. The
+Phase 1 commands (and ``index`` / ``search``, which load models) are heavy: for more than
+``_HEAVY_EPISODES`` episodes they print a hint to run under ``scripts/heavy_lock.py`` (CLAUDE.md
+10.6) and warn when another process holds the machine-wide lock; they never take the lock
+themselves. Summaries go to stdout, progress and diagnostics to stderr. Importing this module
+has no side effects beyond creating the Typer app, so ``spawn``-ed workers re-importing
+``__main__`` are safe.
 
 Exit codes: 0 success; 2 usage error (typer/click standard, invalid or unknown options);
-1 any other failure (one ``error:`` line on stderr, a traceback only with ``--verbose``);
-``doctor`` also exits 1 when a check FAILs.
+1 any other failure (one ``error:`` line on stderr, a traceback only with ``--verbose``; a
+refused promotion command prints one ``error: refused:`` line per reason; ``retrain`` without a
+candidate); ``doctor`` also exits 1 when a check FAILs; ``simulate run|fit-eta`` exit 3 when the
+swap sample gave no usable ``eta`` or one outside the tolerance; ``promote run`` exits 3 when a
+served model was demoted to RRF and 4 when the run was rejected or incomplete or a served model
+ended ``not_evaluable`` (ADR-0013 D-14); ``promote replay`` exits 1 when the recorded digest is
+not reproduced (changed inputs included) and 4 when the ledger holds no completed run of that id
+or cannot be read.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import importlib
 import importlib.util
+import io
+import ipaddress
 import json
 import logging
 import os
@@ -45,12 +65,13 @@ import subprocess
 import sys
 import threading
 import traceback
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, cast
 
 import typer
 import typer.exceptions
@@ -68,6 +89,9 @@ from robosearch.settings import (
 )
 
 if TYPE_CHECKING:
+    from robosearch.ltr.promotion import LookSummary
+    from robosearch.ltr.trainer import TrainerConfig
+    from robosearch.search.orchestrator import SearchResponse
     from robosearch.sim.pass1_physics import Pass1Progress
 
 __all__ = ["app"]
@@ -87,6 +111,52 @@ corpus_app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(corpus_app, name="corpus")
+eval_app = typer.Typer(
+    name="eval",
+    help="Ranking evaluation of Gate G3 (run, verdict, latency) and fresh gate sets.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(eval_app, name="eval")
+gate_set_app = typer.Typer(
+    name="gate-set",
+    help="Fresh evaluation sets of the promotion gate (ADR-0013 D-9).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+eval_app.add_typer(gate_set_app, name="gate-set")
+promote_app = typer.Typer(
+    name="promote",
+    help="The promotion gate and the promoted pointers: what `serve` loads (ADR-0013).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(promote_app, name="promote")
+simulate_app = typer.Typer(
+    name="simulate",
+    help="Simulated-user feedback sessions against the in-process API, and the eta fit.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(simulate_app, name="simulate")
+
+
+class EvalSplit(StrEnum):
+    """Tier 1 fold of ``eval run`` (== ``robosearch.ltr._eval.split.SPLITS``; a test pins it)."""
+
+    TEST = "test"
+    VAL = "val"
+
+
+class VerdictRule(StrEnum):
+    """G3 rule of ``eval verdict --rule`` (== ``ltr._eval.verdict.RULES``; a test pins it)."""
+
+    ADR_0009 = "adr-0009"
+    ADR_0012_REV1 = "adr-0012-rev1"
 
 
 class Backend(StrEnum):
@@ -217,19 +287,23 @@ _SCRUBBERS: Final[tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], s
     (re.compile(r"(?i)\bBearer\s+[^\s'\"]+"), "Bearer <redacted>"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"), "<redacted>"),
     (_ASSIGNMENT, _redact_assignment),
-    (re.compile(r"(?<![\w])[A-Za-z]:\\[^\s'\"`<>|)\]},;]+"), "<path>"),
-    (re.compile(r"(?<![\w])~/[^\s'\"`<>|)\]},;:]+"), "<path>"),
-    (re.compile(r"(?<![\w:/.~-])/[^\s'\"`<>|)\]},;:]+"), "<path>"),
 )
 _MAX_ERROR_CHARS: Final[int] = 400
 _RUN_STEM_CHARS: Final[int] = 40  # default run id = <stem>-s<seed>-n<episodes> must fit 64 chars
 
 
-def _scrub(text: str) -> str:
-    """One line with secrets and absolute paths removed (errors may name either)."""
+def _redact(text: str) -> str:
+    """``text`` without secrets, absolute paths (spaces included) and ``file://`` URIs."""
+    from robosearch.api.scrubbing import scrub_paths  # pure ``re``: cheap on the error path
+
     for pattern, replacement in _SCRUBBERS:
         text = pattern.sub(replacement, text)
-    return " ".join(text.split())[:_MAX_ERROR_CHARS]
+    return scrub_paths(text, single_component=True, uris="file")
+
+
+def _scrub(text: str) -> str:
+    """One line with secrets and absolute paths removed (errors may name either)."""
+    return " ".join(_redact(text).split())[:_MAX_ERROR_CHARS]
 
 
 def _fail(message: str) -> typer.Exit:
@@ -284,11 +358,6 @@ def _root(  # pyright: ignore[reportUnusedFunction]
             raise _settings_usage_error(exc) from exc
         except ValueError as exc:
             raise _usage_exit(str(exc)) from exc
-
-
-# --------------------------------------------------------------------------- stage stubs
-def _stub(stage: str, tasks: str) -> None:
-    typer.echo(f"{stage} is not implemented yet (planned in PLAN.md {tasks})", err=True)
 
 
 # --------------------------------------------------------------------------- Phase 1 helpers
@@ -666,16 +735,171 @@ def corpus_fingerprint_cmd(
     typer.echo(corpus_fingerprint(name, get_settings()))
 
 
+# --------------------------------------------------------------------------- Phase 2 helpers
+_PROGRESS_EVERY: Final[int] = 25
+"""Episodes between two compact progress lines of ``annotate`` / ``index``."""
+_DEFAULT_HOST: Final[str] = "127.0.0.1"  # == robosearch.api.config.DEFAULT_HOST (a test pins it)
+_DEFAULT_INDEX_NAME: Final[str] = "default"  # == create_app's default; search/serve without a name
+_INDEX_MANIFEST_FILE: Final[str] = "index_manifest.json"
+_CAPTION_CHARS: Final[int] = 70
+_MAX_TOP_K: Final[int] = 200  # == robosearch.api.config.MAX_TOP_K
+
+
+def _scrub_text(text: str) -> str:
+    """``text`` without secrets, absolute paths and URIs; layout (whitespace, length) is kept."""
+    from robosearch.api.errors import scrub as scrub_uris
+
+    text = _redact(text)
+    return scrub_uris(text, limit=len(text) + 3)
+
+
+def _scrub_json(value: object) -> object:
+    """Deep copy of a JSON-like ``value`` with every string VALUE scrubbed (keys are kept)."""
+    if isinstance(value, str):
+        return _scrub_text(value)
+    if isinstance(value, dict):
+        mapping = cast("dict[object, object]", value)
+        return {k: _scrub_json(v) for k, v in mapping.items()}
+    if isinstance(value, (list, tuple)):
+        items = cast("list[object]", value)
+        return [_scrub_json(v) for v in items]
+    return value
+
+
+def _echo_json(payload: object) -> None:
+    """Print ``payload`` as JSON on stdout; machine output is scrubbed like the error lines."""
+    safe = _scrub_json(payload)
+    typer.echo(json.dumps(safe, indent=2, ensure_ascii=False, sort_keys=False))
+
+
+def _checked_name(value: str, what: str) -> str:
+    """``check_name`` whose failure is a usage error (exit 2, one scrubbed line)."""
+    from robosearch.pipeline._stage import check_name
+
+    try:
+        return check_name(value, what)
+    except ValueError as exc:
+        raise _usage_exit(_scrub(str(exc))) from exc
+
+
+def _rebuild_hint(exc: BaseException) -> str:
+    """The error text plus the rebuild hint (once: some refusals already carry it)."""
+    text = str(exc)
+    if "--rebuild" in text:
+        return text
+    return f"{text}; re-run `robosearch index --rebuild` to re-embed the index"
+
+
+def _episode_progress(stage: str, *, every: int = _PROGRESS_EVERY) -> Callable[[str, str], None]:
+    """A ``progress(episode_id, status)`` callback printing a compact count line every ``every``
+    episodes; a failed or busy episode is reported at once (stderr; ids are ULIDs, no paths)."""
+    counts: Counter[str] = Counter()
+
+    def report(episode_id: str, status: str) -> None:
+        counts[status] += 1
+        if status in {"failed", "busy"}:
+            typer.echo(f"{stage}: {status} {episode_id}", err=True)
+        done = sum(counts.values())
+        if done % every == 0:
+            detail = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+            typer.echo(f"{stage}: {done} episodes ({detail})", err=True)
+
+    return report
+
+
+def _failed_lines(failed: dict[str, str], *, limit: int = 5) -> str:
+    return "; ".join(f"{eid}: {_scrub(msg)}" for eid, msg in list(failed.items())[:limit])
+
+
+def _clip(text: str, width: int) -> str:
+    one = " ".join(text.split())
+    return one if len(one) <= width else one[: width - 1] + "…"
+
+
+def _available_indexes(settings: Settings) -> list[str]:
+    """Names of the indexes under ``settings.index_dir`` that have a manifest (best effort)."""
+    try:
+        return sorted(
+            entry.name
+            for entry in settings.index_dir.iterdir()
+            if (entry / _INDEX_MANIFEST_FILE).is_file()
+        )
+    except OSError:
+        return []
+
+
+def _missing_index_message(settings: Settings, index_name: str) -> str:
+    found = _available_indexes(settings)
+    available = f"available: {', '.join(found)}" if found else "no index has been built yet"
+    return (
+        f"no index named {index_name!r} ({available}); "
+        f"build one with `robosearch index --run-id <run> --index-name {index_name}`"
+    )
+
+
+# --------------------------------------------------------------------------- annotate
 @app.command()
 @_guarded
 def annotate(
     run_id: Annotated[str, typer.Option("--run-id", help="Run to annotate ('latest').")] = "latest",
+    episode_ids: Annotated[
+        list[str] | None,
+        typer.Option("--episode-id", help="Annotate only this episode (repeatable)."),
+    ] = None,
+    vlm: Annotated[
+        bool | None,
+        typer.Option(
+            "--vlm/--no-vlm",
+            help="Run the optional VLM caption pass on eligible rendered segments (loads a "
+            "model; default: off, ADR-0004).",
+        ),
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the stage report as JSON on stdout.")
+    ] = False,
 ) -> None:
-    """Caption segments with the configured captioner and write segment documents."""
-    _ = run_id
-    _stub("annotate", "P2-09")
+    """Annotate every episode of a run: events, SAX, stats and template captions. Resumable."""
+    from robosearch.pipeline.annotator import annotate_run, load_annotator_config
+
+    _check_explicit_run_id(run_id)
+    settings = get_settings()
+    config = load_annotator_config()
+    if vlm is not None:
+        config = config.model_copy(update={"vlm": config.vlm.model_copy(update={"enabled": vlm})})
+    if config.vlm.enabled:
+        _heavy_job_notice("annotate --vlm", None, settings)
+    report = annotate_run(
+        run_id,
+        settings=settings,
+        config=config,
+        episode_ids=episode_ids or None,
+        progress=_episode_progress("annotate"),
+    )
+    if as_json:
+        _echo_json(report.to_dict())
+    else:
+        typer.echo(f"annotate run_id={report.run_id}")
+        typer.echo(
+            f"episodes: {report.episodes_total} total; annotated {report.annotated}, "
+            f"recovered {report.recovered}, skipped {len(report.skipped)}, "
+            f"failed {len(report.failed)}, busy {len(report.busy)}"
+        )
+        by_type = " ".join(f"{k}={v}" for k, v in sorted(report.segments_by_type.items()))
+        typer.echo(
+            f"segments: {report.segments_total} total ({report.segments_annotated} written now"
+            f"{'; ' + by_type if by_type else ''}); rendered episodes {report.rendered_episodes}"
+        )
+        typer.echo(f"annotation config: {report.annotation_config_sha256[:12]}")
+        typer.echo(f"wall: {report.wall_sec:.1f} s")
+    if not report.ok:
+        raise _fail(
+            f"annotate incomplete: {len(report.failed)} failed, {len(report.busy)} busy "
+            f"({_failed_lines(report.failed) or ', '.join(report.busy[:5])}); "
+            f"completed episodes are saved, re-run with --run-id {report.run_id} to retry"
+        )
 
 
+# --------------------------------------------------------------------------- index
 @app.command()
 @_guarded
 def index(
@@ -684,25 +908,1825 @@ def index(
         Backend, typer.Option("--backend", help="Index backend.", case_sensitive=False)
     ] = Backend.LOCAL,
     export_vespa: Annotated[
-        bool, typer.Option("--export-vespa", help="Also export a Vespa feed.")
+        bool, typer.Option("--export-vespa", help="Also export a Vespa feed (Phase 5).")
+    ] = False,
+    index_name: Annotated[
+        str | None,
+        typer.Option("--index-name", help="Index directory name (default: the run id)."),
+    ] = None,
+    rebuild: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild",
+            help="Delete this index and build it from scratch (after changing a model, a "
+            "revision or an embedding option).",
+        ),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the stage report as JSON on stdout.")
     ] = False,
 ) -> None:
-    """Embed segments and build the search index."""
-    _ = (run_id, backend, export_vespa)
-    _stub("index", "P2-09/P2-10")
+    """Embed the annotated segments of a run and build the local search index. Resumable."""
+    from robosearch.pipeline._stage import resolve_source_run
+    from robosearch.pipeline.indexer import (
+        IndexBuildError,
+        IndexBuildMismatchError,
+        IndexLedgerError,
+        index_run,
+    )
+    from robosearch.schemas import ManifestMismatchError
+
+    if backend is not Backend.LOCAL or export_vespa:
+        raise _usage_exit(
+            "the vespa backend and --export-vespa arrive in Phase 5; use --backend local"
+        )
+    _check_explicit_run_id(run_id)
+    settings = get_settings()
+    resolved = resolve_source_run(settings.runs_dir, run_id)
+    name = _checked_name(index_name, "index name") if index_name is not None else resolved
+    _heavy_job_notice("index", None, settings)
+    try:
+        report = index_run(
+            resolved,
+            index_name=name,
+            settings=settings,
+            rebuild=rebuild,
+            progress=_episode_progress("index"),
+        )
+    except (ManifestMismatchError, IndexBuildMismatchError, IndexLedgerError) as exc:
+        raise _fail(f"{type(exc).__name__}: {exc}; use --rebuild to start this index over") from exc
+    except IndexBuildError as exc:
+        raise _fail(f"{exc}; run `robosearch annotate --run-id {resolved}` first") from exc
+    if as_json:
+        _echo_json(report.to_dict())
+    else:
+        typer.echo(f"index name={report.index_name} run_id={report.run_id}")
+        typer.echo(
+            f"episodes: {report.episodes_total} total, {report.episodes_annotated} annotated; "
+            f"indexed {report.indexed}, already done {report.skipped_done}, "
+            f"not annotated {report.not_annotated}, failed {len(report.failed)}, "
+            f"busy {len(report.busy)}"
+        )
+        typer.echo(
+            f"segments: {report.segments_fed} fed now, {report.docs_in_index} in the index, "
+            f"{report.rejected} rejected{' (rebuilt)' if report.rebuilt else ''}"
+        )
+        for vector_field, identity in sorted(report.vector_fields.items()):
+            typer.echo(
+                f"vectors: {vector_field}={identity} "
+                f"({report.vectors_by_field.get(vector_field, 0)} fed now)"
+            )
+        typer.echo(f"index size: {_human_bytes(report.index_bytes)}; wall {report.wall_sec:.1f} s")
+    if not report.ok:
+        extra = "; ".join(_scrub(e) for e in report.errors[:3])
+        raise _fail(
+            f"index incomplete: {len(report.failed)} failed, {len(report.busy)} busy, "
+            f"{report.rejected} rejected ({_failed_lines(report.failed) or extra}); "
+            f"re-run with --run-id {report.run_id} --index-name {name} to resume"
+        )
+
+
+# --------------------------------------------------------------------------- search
+def _search_payload(response: SearchResponse, index_name: str) -> dict[str, Any]:
+    """The full result as JSON-safe data: hits (with a document summary), plan, legs, timings."""
+    plan = response.plan.model_copy(
+        update={
+            "ts_query_waveform": None,
+            "vector_queries": tuple(q for q in response.plan.vector_queries if q.vector is None),
+        }
+    )
+    hits: list[dict[str, Any]] = []
+    for hit, cand in zip(response.hits(), response.candidates, strict=True):
+        seg = cand.segment
+        entry: dict[str, Any] = hit.model_dump(mode="json")
+        entry.update(
+            robot_model=seg.params.robot_model,
+            task_success=seg.params.task_success,
+            failure_mode=str(seg.params.failure_mode),
+            segment_type=str(seg.segment_type),
+            phase_label=None if seg.phase_label is None else str(seg.phase_label),
+            caption_en=seg.auto_caption_en,
+            event_sequence_tokens=seg.event_sequence_tokens,
+        )
+        hits.append(entry)
+    timings = response.timings
+    return {
+        "query_id": response.query_id,
+        "query": response.query_text,
+        "index_name": index_name,
+        "ranking_profile": str(response.ranking_profile),
+        "hits": hits,
+        "plan": plan.model_dump(mode="json"),
+        "legs": [
+            {
+                "leg_id": leg.leg_id,
+                "status": leg.status,
+                "n_hits": leg.n_hits,
+                "latency_ms": round(leg.latency_ms, 3),
+                "reason": None if leg.reason is None else _scrub(leg.reason),
+            }
+            for leg in response.legs
+        ],
+        "n_fused": response.n_fused,
+        "n_suppressed": len(response.suppressed),
+        "notes": [_scrub(n) for n in response.notes],
+        "timings_ms": {
+            "plan": timings.plan_ms,
+            "vectors": timings.vectors_ms,
+            "recall": timings.recall_ms,
+            "fusion": timings.fusion_ms,
+            "hydrate": timings.hydrate_ms,
+            "dtw": timings.dtw_ms,
+            "rerank": timings.rerank_ms,
+            "postprocess": timings.postprocess_ms,
+            "total": timings.total_ms,
+        },
+    }
+
+
+def _legs_summary(response: SearchResponse) -> str:
+    parts: list[str] = []
+    for leg in response.legs:
+        if leg.status == "ok":
+            parts.append(f"{leg.leg_id}={leg.n_hits}")
+        else:
+            parts.append(f"{leg.leg_id}={leg.status}")
+    return " ".join(parts) or "-"
+
+
+def _print_search_table(response: SearchResponse) -> None:
+    rows: list[tuple[str, ...]] = []
+    for rank, (cand, score) in enumerate(zip(response.candidates, response.scores, strict=True), 1):
+        seg = cand.segment
+        outcome = "success" if seg.params.task_success else str(seg.params.failure_mode)
+        phase = str(seg.phase_label) if seg.phase_label is not None else str(seg.segment_type)
+        rows.append(
+            (
+                str(rank),
+                seg.segment_id,
+                seg.params.robot_model,
+                outcome,
+                phase,
+                f"{score:.4f}",
+                _clip(seg.auto_caption_en, _CAPTION_CHARS),
+                ",".join(sorted(cand.channel_ranks)),
+            )
+        )
+    header = ("#", "segment_id", "robot", "outcome", "phase", "score", "caption_en", "hit_legs")
+    widths = [
+        max(len(header[i]), *(len(r[i]) for r in rows)) if rows else len(header[i])
+        for i in range(len(header))
+    ]
+    widths[-2] = _CAPTION_CHARS  # captions may be CJK-wide: keep the column stable
+    typer.echo("  ".join(h.ljust(w) for h, w in zip(header, widths, strict=True)).rstrip())
+    for row in rows:
+        typer.echo("  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip())
+    if not rows:
+        typer.echo("(no results)")
+    typer.echo(
+        f"profile={response.ranking_profile} fused={response.n_fused} "
+        f"suppressed={len(response.suppressed)} total={response.timings.total_ms:.0f} ms"
+    )
+    typer.echo(f"legs: {_legs_summary(response)}")
+
+
+@app.command()
+@_guarded
+def search(
+    query: Annotated[str, typer.Argument(help="Natural-language query (English or Japanese).")],
+    index_name: Annotated[
+        str, typer.Option("--index-name", help="Index directory name under data/index/.")
+    ] = _DEFAULT_INDEX_NAME,
+    top_k: Annotated[
+        int, typer.Option("--top-k", min=1, max=_MAX_TOP_K, help="Results to show.")
+    ] = 10,
+    profile: Annotated[
+        RankingProfile | None,
+        typer.Option(
+            "--profile", help="Ranking profile (default: the router's).", case_sensitive=False
+        ),
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the full search result as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Search an index: routes the query, recalls, fuses and prints the ranked segments."""
+    from robosearch.api.state import build_default_services
+    from robosearch.schemas import ManifestMismatchError
+
+    settings = get_settings()
+    name = _checked_name(index_name, "index name")
+    try:
+        services = build_default_services(settings, index_name=name)
+    except FileNotFoundError as exc:
+        raise _fail(_missing_index_message(settings, name)) from exc
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    _heavy_job_notice("search", None, settings)  # the embedders load their models on first use
+    try:
+        response = services.orchestrator.search(query, top_k=top_k, profile=profile)
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    finally:
+        services.close()
+    if as_json:
+        _echo_json(_search_payload(response, name))
+    else:
+        _print_search_table(response)
+
+
+# --------------------------------------------------------------------------- train-ts
+def _display_path(path: str) -> str:
+    """The artifact path relative to the repository root (never an absolute path)."""
+    from robosearch.sim.robot_descriptor import repo_root
+
+    try:
+        return Path(path).resolve().relative_to(repo_root()).as_posix()
+    except ValueError:
+        return Path(path).name
+
+
+@app.command("train-ts")
+@_guarded
+def train_ts(
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config", help="TS encoder config (default: configs/pipeline/ts_encoder.yaml)."
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", help="Write the artifact here instead of the configured path."),
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the report as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Fit the weight-free time-series summary artifact; prints the revision to pin."""
+    from dataclasses import asdict
+
+    from robosearch.pipeline.ts_encoder import train_ts_summary
+
+    settings = get_settings()
+    config_path = None if config is None else _find_config(config, "configs/pipeline")
+    target = None if output is None else output.expanduser().resolve()
+    report = train_ts_summary(config_path, output=target, settings=settings)
+    pinned = settings.load_providers().get("ts_embed").revision
+    matches = report.revision == pinned
+    if as_json:
+        payload: dict[str, Any] = asdict(report)
+        payload["artifact_path"] = _display_path(report.artifact_path)
+        payload["pinned_revision"] = pinned
+        payload["matches_pinned"] = matches
+        _echo_json(payload)
+    else:
+        typer.echo(f"train-ts artifact={_display_path(report.artifact_path)}")
+        typer.echo(
+            f"episodes: {report.n_episodes} used of {report.n_pool} "
+            f"({report.n_skipped} skipped); windows {report.n_windows}; rows {report.n_rows}"
+        )
+        typer.echo(f"revision: {report.revision}  (pin this as ts_embed.revision)")
+        typer.echo(f"dims: {report.dims}; written: {str(report.written).lower()}")
+        typer.echo(
+            f"providers.yaml ts_embed.revision: {pinned} ({'match' if matches else 'DIFFERS'})"
+        )
+    if output is None and not matches:
+        raise _fail(
+            f"the artifact revision {report.revision} differs from the ts_embed revision pinned "
+            f"in providers.yaml ({pinned}); update providers.yaml and re-index "
+            "(`robosearch index --rebuild`)"
+        )
+
+
+# --------------------------------------------------------------------------- serve
+_OMP_ENV: Final[str] = "OMP_NUM_THREADS"
+
+
+def _pin_omp_threads() -> str | None:
+    """``OMP_NUM_THREADS=1`` unless set (must run BEFORE torch / lightgbm are imported).
+
+    The API process combines torch (hf_local embedders) with LightGBM (``LTRReranker``): two
+    libomp copies in one process crash (OMP Error 179 / segfault) unless the thread count is 1
+    when they load. LightGBM's own thread count is set by the model config, so scoring is not
+    slowed. Returns a warning when the process already runs with another value (kept as is).
+    """
+    os.environ.setdefault(_OMP_ENV, "1")
+    value = os.environ[_OMP_ENV].strip()
+    if value == "1":
+        return None
+    return (
+        f"{_OMP_ENV}={value!r} was set before start: torch and LightGBM in one process may crash "
+        f"(OMP Error 179); start the command with {_OMP_ENV}=1"
+    )
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+@app.command()
+@_guarded
+def serve(
+    host: Annotated[
+        str, typer.Option("--host", help="Bind address (loopback only unless --allow-remote).")
+    ] = _DEFAULT_HOST,
+    port: Annotated[int, typer.Option("--port", min=1, max=65535, help="TCP port.")] = 8000,
+    index_name: Annotated[
+        str, typer.Option("--index-name", help="Index directory name under data/index/.")
+    ] = _DEFAULT_INDEX_NAME,
+    allow_remote: Annotated[
+        bool,
+        typer.Option(
+            "--allow-remote",
+            help="Allow a non-loopback --host. The API has no authentication: exposing it is "
+            "an explicit decision.",
+        ),
+    ] = False,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Build the app, run its startup/shutdown once, print the health summary and "
+            "exit (0 ok, 1 degraded); binds no port.",
+        ),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="With --check: print the health body as JSON.")
+    ] = False,
+    no_ltr: Annotated[
+        bool,
+        typer.Option(
+            "--no-ltr",
+            help="Serve the RRF order: do not load LTR models and do not write the feature log.",
+        ),
+    ] = False,
+    no_ltr_log: Annotated[
+        bool,
+        typer.Option("--no-ltr-log", help="Serve LTR models but do not write the feature log."),
+    ] = False,
+    models_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--models-dir",
+            help="Root of the published LTR models and their PROMOTED.json pointers (default: "
+            "<data dir>/models). Only the versions the pointers name are served (see `robosearch "
+            "promote`); an invalid pointer or model serves the RRF order.",
+        ),
+    ] = None,
+    no_dtw_prewarm: Annotated[
+        bool,
+        typer.Option(
+            "--no-dtw-prewarm",
+            help="Do not load the index's episodes into the DTW cache at startup.",
+        ),
+    ] = False,
+    feedback: Annotated[
+        bool | None,
+        typer.Option(
+            "--feedback/--no-feedback",
+            help="Record impressions and /v1/feedback events under <data dir>/logs/feedback "
+            "(default: on for a loopback --host, off otherwise; --feedback is the explicit "
+            "opt-in for a non-loopback bind; the loopback Host check of the write routes is not "
+            "access control).",
+        ),
+    ] = None,
+) -> None:
+    """Serve the search API and the web UI /ui/ (default 127.0.0.1:8000) for the given index.
+
+    The pointers are resolved once at startup: a promotion, demotion or rollback needs a restart.
+    Demoted, restored failed and unverified models are logged as warnings. `--check` exits 0 when
+    the app can search (whatever the promotion warnings say) and 1 when it would start degraded.
+    """
+    omp_warning = _pin_omp_threads()  # before anything below can import torch / lightgbm
+    if omp_warning is not None:
+        typer.echo(f"warning: {omp_warning}", err=True)
+    from robosearch.api.app import create_app
+    from robosearch.api.config import (
+        ApiConfig,
+        DtwServingConfig,
+        FeedbackServingConfig,
+        LtrServingConfig,
+    )
+    from robosearch.api.state import Services
+
+    loopback = _is_loopback(host)
+    if not loopback:
+        if not allow_remote:
+            raise _usage_exit(
+                f"refusing to bind {host!r}: the API has no authentication and is a local "
+                "inspection service; pass --allow-remote to expose it deliberately"
+            )
+        typer.echo(
+            f"warning: serving on non-loopback address {host!r} without authentication",
+            err=True,
+        )
+        if feedback is None:
+            typer.echo(
+                "warning: feedback is off on a non-loopback address; pass --feedback to record "
+                "it deliberately",
+                err=True,
+            )
+        elif feedback:
+            typer.echo(
+                "warning: recording feedback on a non-loopback address without authentication: "
+                "anyone who can reach this port can write to the feedback log. The loopback Host "
+                "header check of /v1/feedback is not access control (a non-browser client can "
+                "send 'Host: 127.0.0.1'); a browser opened on this address gets 403",
+                err=True,
+            )
+    settings = get_settings()
+    name = _checked_name(index_name, "index name")
+    api_config = ApiConfig(
+        ltr=LtrServingConfig(
+            enabled=False if no_ltr else None,
+            log=not no_ltr_log,
+            models_dir=None if models_dir is None else models_dir.expanduser().resolve(),
+        ),
+        dtw=DtwServingConfig(prewarm=not no_dtw_prewarm),
+        feedback=FeedbackServingConfig(
+            enabled=loopback if feedback is None else feedback,
+            allow_non_loopback=feedback is True and not loopback,
+        ),
+    )
+
+    def report_ltr(services: Services) -> None:
+        # the startup summary of what the model path really serves (ADR-0012 D-8.5), known only
+        # once the models are loaded; there is none with --no-ltr
+        ship = services.serving.ship
+        if ship is not None:
+            typer.echo(f"ltr: {_scrub_text(ship.summary())}", err=True)
+        from robosearch.api.serving import experiment_lines
+
+        for line in experiment_lines(services.orchestrator.reranker):
+            typer.echo(f"ltr: {_scrub_text(line)}", err=True)
+
+    app_ = create_app(settings, index_name=name, config=api_config, on_ready=report_ltr)
+    if check:
+        _serve_check(app_, name, as_json=as_json)
+        return
+    if name not in _available_indexes(settings):
+        typer.echo(
+            f"warning: {_missing_index_message(settings, name)}; starting degraded", err=True
+        )
+    import uvicorn
+
+    typer.echo(f"serving index {name!r} on http://{host}:{port}/v1/health", err=True)
+    if loopback:
+        shown = f"[{host.strip('[]')}]" if ":" in host else host
+        typer.echo(f"web UI: http://{shown}:{port}/ui/", err=True)
+    uvicorn.run(app_, host=host, port=port, log_level="info")
+
+
+def _ship_line(ship: dict[str, Any]) -> str:
+    """One line for ``/v1/health``'s ``serving.reranker.ship`` block: the profiles whose model is
+    served, the shipped ones serving RRF instead and the fallback ones (with reasons), or the
+    fail-safe error (ADR-0012 D-8)."""
+    if ship.get("status") != "ok":
+        return (
+            f"ship config unavailable ({ship.get('error')}): no model is served, all profiles RRF"
+        )
+    from robosearch.api.serving import ship_summary
+
+    def pairs(key: str) -> list[tuple[str, str]]:
+        entries: list[dict[str, Any]] = ship.get(key) or []
+        return [(f["profile"], f["reason"]) for f in entries]
+
+    return ship_summary(
+        ship.get("serving_model") or [],
+        pairs("shipped_rrf"),
+        pairs("rrf_fallback"),
+        promoted_fallback=ship.get("promoted_fallback") or [],
+        demoted=ship.get("demoted") or [],
+    )
+
+
+def _promotion_lines(promotion: Sequence[dict[str, Any]]) -> list[str]:
+    """``/v1/health``'s ``serving.promotion`` block as ``serve --check`` prints it: one line per
+    loaded experiment, then every D-14 warning."""
+    lines: list[str] = []
+    for entry in promotion:
+        experiment: dict[str, Any] | None = entry.get("experiment")
+        if experiment is None:
+            continue
+        treatment: dict[str, Any] = entry.get("served") or {}
+        control: dict[str, Any] = entry.get("control") or {}
+        lines.append(
+            f"experiment {experiment['experiment_id']} ({entry['profile']}): treatment "
+            f"{treatment.get('model_version') or 'rrf'} at "
+            f"{experiment['treatment_share_bp']} bp, control "
+            f"{control.get('model_version') or 'rrf'}"
+        )
+    for entry in promotion:
+        warnings: list[str] = entry.get("warnings") or []
+        lines.extend(f"warning: promotion: {w}" for w in warnings)
+    return lines
+
+
+def _feedback_line(feedback: dict[str, Any]) -> str:
+    """One line for ``/v1/health``'s ``serving.feedback`` block."""
+    if not feedback.get("enabled"):
+        state = "off"
+    elif feedback.get("usable_for_training"):
+        state = "on"
+    else:
+        state = "on, not usable for training"
+    note = feedback.get("note")
+    return f"feedback: {state}" if not note else f"feedback: {state} ({note})"
+
+
+def _serve_check(app_: Any, index_name: str, *, as_json: bool) -> None:
+    """Run the app's lifespan once through an in-process client and report ``/v1/health``."""
+    from fastapi.testclient import TestClient
+
+    with TestClient(app_) as client:
+        response = client.get("/v1/health")
+    body: dict[str, Any] = response.json()
+    ok = response.status_code == 200
+    if as_json:
+        _echo_json(body)
+    elif ok:
+        info: dict[str, Any] = body.get("index") or {}
+        typer.echo(f"serve check: ok (index {index_name!r})")
+        typer.echo(
+            f"segments: {info.get('segment_count')}; corpus {info.get('corpus_name')}; "
+            f"schema_version {info.get('schema_version')}; reranker {body.get('reranker')}"
+        )
+        serving: dict[str, Any] = body.get("serving") or {}
+        reranker_info: dict[str, Any] = serving.get("reranker") or {}
+        modes: list[dict[str, Any]] = reranker_info.get("profiles") or []
+        if modes:
+            typer.echo(
+                "profiles: "
+                + ", ".join(f"{m['profile']}={m['model_version'] or 'rrf'}" for m in modes)
+            )
+        ship_info: dict[str, Any] | None = reranker_info.get("ship")
+        if ship_info is not None:
+            typer.echo(_ship_line(ship_info))
+        for line in _promotion_lines(serving.get("promotion") or []):
+            typer.echo(line)
+        feedback_info: dict[str, Any] | None = serving.get("feedback")
+        if feedback_info is not None:
+            typer.echo(_feedback_line(feedback_info))
+        warnings: list[str] = body.get("warnings") or []
+        for warning in warnings:
+            typer.echo(f"warning: {warning}")
+        for vf in info.get("vector_fields", []):
+            typer.echo(
+                f"vectors: {vf['field']}={vf['model']}@{vf['revision'][:12]} dims={vf['dims']}"
+            )
+    else:
+        typer.echo(f"serve check: {body.get('status')} ({body.get('error_code')})")
+    if not ok:
+        raise _fail(
+            f"the API would start degraded: {body.get('error_code')}: {body.get('error_detail')}"
+        )
+
+
+# --------------------------------------------------------------------------- train
+_FRAMES_MANIFEST: Final[str] = "manifest.json"
+_MASKED_MODELS_DIR: Final[str] = "models-masked"
+_TRAIN_ALL: Final[str] = "all"
+_TRAIN_METRIC_ORDER: Final[tuple[str, ...]] = ("ndcg@5", "ndcg@10", "mrr", "recall@10", "recall@50")
+
+
+def _rel_to_data(settings: Settings, path: Path) -> str:
+    """``path`` relative to the parent of the data dir (``data/models/...``); never absolute."""
+    try:
+        return path.resolve().relative_to(settings.data_dir.resolve().parent).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _frames_versions(root: Path, profile: RankingProfile | None = None) -> list[str]:
+    """Frames versions under ``root`` that have a manifest or a profile file, newest first.
+
+    Newest = latest manifest mtime (directory mtime without a manifest), ties by name: the rule
+    ``robosearch.ltr.evaluation`` uses for the Tier 1 qrels. With ``profile``, only versions that
+    hold that profile's Parquet file.
+    """
+    found: list[tuple[int, str]] = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        manifest = entry / _FRAMES_MANIFEST
+        has_files = manifest.is_file() or any(entry.glob("*.parquet"))
+        if not has_files:
+            continue
+        if profile is not None and not (entry / f"{profile.value}.parquet").is_file():
+            continue
+        stamp = (manifest if manifest.is_file() else entry).stat().st_mtime_ns
+        found.append((stamp, entry.name))
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [name for _, name in found]
+
+
+def _resolve_frames_file(
+    settings: Settings, corpus: str, version: str | None, profile: RankingProfile
+) -> tuple[Path, str]:
+    """The frames Parquet of ``profile`` and its version; a missing set is a one-line error that
+    lists the available versions."""
+    root = settings.labels_dir / "frames" / corpus
+    if version is None:
+        versions = _frames_versions(root, profile)
+        chosen = versions[0] if versions else None
+    else:
+        chosen = version if (root / version / f"{profile.value}.parquet").is_file() else None
+    if chosen is None:
+        available = _frames_versions(root)
+        listing = ", ".join(available) if available else "none"
+        wanted = f"version {version!r}" if version is not None else "any version"
+        raise _fail(
+            f"no training frames for profile {profile.value} ({wanted}) in corpus {corpus!r}; "
+            f"available versions: {listing}; collect them with `python -m robosearch.ltr.collect`"
+        )
+    return root / chosen / f"{profile.value}.parquet", chosen
+
+
+def _metric_row(metrics: dict[str, float]) -> dict[str, float]:
+    """The reported metrics of one split (the counts of queries included), rounded."""
+    keys = [k for k in _TRAIN_METRIC_ORDER if k in metrics]
+    keys += [k for k in metrics if k.startswith(("ndcg@", "recall@")) and k not in keys]
+    out = {k: round(float(metrics[k]), 4) for k in keys}
+    if "n_queries" in metrics:
+        out["n_queries"] = int(metrics["n_queries"])
+    return out
+
+
+def _print_metric_table(title: str, rows: dict[str, dict[str, float] | None]) -> None:
+    present = {name: row for name, row in rows.items() if row is not None}
+    if not present:
+        return
+    columns = list(next(iter(present.values())))
+    widths = [max(len(c), 7) for c in columns]
+    typer.echo(f"  {title}")
+    header = "  ".join(c.rjust(w) for c, w in zip(columns, widths, strict=True))
+    typer.echo("    " + "variant".ljust(8) + header)
+    for name, row in present.items():
+        cells = [
+            str(row.get(c, "-")).rjust(w) if c == "n_queries" else f"{row.get(c, 0.0):.4f}".rjust(w)
+            for c, w in zip(columns, widths, strict=True)
+        ]
+        typer.echo("    " + name.ljust(8) + "  ".join(cells))
 
 
 @app.command()
 @_guarded
 def train(
     profile: Annotated[
-        RankingProfile,
-        typer.Option("--profile", help="Ranking profile to train.", case_sensitive=False),
-    ] = RankingProfile.scene_discovery,
+        str,
+        typer.Option(
+            "--profile",
+            help="Ranking profile to train (scene_discovery, sensor_anomaly_debug, "
+            "training_data_mining, sim_config_match) or 'all'.",
+        ),
+    ],
+    frames_version: Annotated[
+        str | None,
+        typer.Option(
+            "--frames-version",
+            help="Frames version under data/labels/frames/<corpus>/ (default: the newest that "
+            "holds the profile).",
+        ),
+    ] = None,
+    corpus: Annotated[
+        str, typer.Option("--corpus", help="Corpus whose frames are trained on.")
+    ] = "bench-medium",
+    masked: Annotated[
+        bool,
+        typer.Option(
+            "--masked/--no-masked",
+            help="Also train the masked twin (leakage-ablation features set aside, CLAUDE.md "
+            "4.6); skipped with a note when the profile's ablation mask is empty.",
+        ),
+    ] = True,
+    export: Annotated[
+        bool,
+        typer.Option(
+            "--export/--no-export",
+            help="Export the models (full to <data dir>/models, masked to "
+            "<data dir>/models-masked) and log the MLflow run (local store). --no-export trains "
+            "and reports only.",
+        ),
+    ] = True,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", help="Trainer config (default: configs/ltr/trainer.yaml)."),
+    ] = None,
+    report_test: Annotated[
+        bool,
+        typer.Option(
+            "--report-test",
+            help="Also print the TEST-split metrics. Off by default to protect the held-out "
+            "split: look at it once per frozen config.",
+        ),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the report as JSON on stdout.")
+    ] = False,
 ) -> None:
-    """Train the learning-to-rank model for a ranking profile."""
-    _ = profile
-    _stub("train", "P3-07")
+    """Train the LightGBM LambdaMART model of a ranking profile (val-only early stopping).
+
+    Prints validation metrics against the RRF baseline; test metrics only with --report-test.
+    An export does not change what is served: `serve` loads only what `promote` points to.
+    """
+    # Training loads LightGBM but never torch (no embedder), so the OpenMP clash of finding F2
+    # cannot occur here. The pin is applied anyway, silently: the reference training runs of
+    # P3-14 used OMP_NUM_THREADS=1 (LightGBM's own threads come from the trainer config), and it
+    # protects a process that gets torch pulled in indirectly.
+    _pin_omp_threads()
+    name = profile.strip().lower()
+    if name == _TRAIN_ALL:
+        profiles = list(RankingProfile)
+    else:
+        try:
+            profiles = [RankingProfile(name)]
+        except ValueError:
+            valid = ", ".join([p.value for p in RankingProfile] + [_TRAIN_ALL])
+            raise _usage_exit(
+                f"invalid value for --profile: {profile!r} (choose from {valid})"
+            ) from None
+    settings = get_settings()
+    corpus_name = _checked_name(corpus, "corpus")
+    if frames_version is not None:
+        frames_version = _checked_name(frames_version, "frames version")
+    config_path = None if config is None else _find_config(config, "configs/ltr")
+
+    from robosearch.ltr.trainer import TrainerConfigError, TrainingSetError, config_sha256
+
+    try:
+        from robosearch.ltr.trainer import load_trainer_config
+
+        cfg = load_trainer_config(config_path)
+    except TrainerConfigError as exc:
+        raise _fail(str(exc)) from exc
+    # resolve every frames file before the first (long) training run
+    sources = {p: _resolve_frames_file(settings, corpus_name, frames_version, p) for p in profiles}
+    report: dict[str, Any] = {
+        "corpus": corpus_name,
+        "trainer_config_sha256": config_sha256(cfg),
+        "report_test": report_test,
+        "export": export,
+        "profiles": {},
+    }
+    if not as_json:
+        typer.echo(f"train corpus={corpus_name} config={config_sha256(cfg)[:12]}")
+    for p in profiles:
+        path, version = sources[p]
+        try:
+            entry = _train_one(
+                p,
+                path,
+                version,
+                cfg,
+                settings=settings,
+                with_masked=masked,
+                export=export,
+                report_test=report_test,
+                quiet=as_json,
+            )
+        except TrainingSetError as exc:
+            raise _fail(f"{p.value}: {exc}") from exc
+        report["profiles"][p.value] = entry
+    if as_json:
+        _echo_json(report)
+    elif not report_test:
+        typer.echo("test metrics withheld (add --report-test once per frozen config)")
+
+
+def _train_one(
+    profile: RankingProfile,
+    frames_file: Path,
+    version: str,
+    cfg: TrainerConfig,
+    *,
+    settings: Settings,
+    with_masked: bool,
+    export: bool,
+    report_test: bool,
+    quiet: bool,
+) -> dict[str, Any]:
+    """Train (+ masked twin), report, export and log one profile; returns its JSON entry."""
+    import time
+
+    from robosearch.ltr._labels.leakage import ablation_feature_mask
+    from robosearch.ltr._labels.tier1_splits import SPLITS
+    from robosearch.ltr.exporter import export_model_dir, latest_model_dir
+    from robosearch.ltr.trainer import (
+        TrainedModel,
+        TrainingSet,
+        log_run,
+        train_profile,
+        train_with_ablation,
+    )
+
+    ts = TrainingSet.load(frames_file)
+    mask = tuple(sorted(ablation_feature_mask(profile)))
+    started = time.monotonic()
+    twin: TrainedModel | None = None
+    note: str | None = None
+    if with_masked and mask:
+        result = train_with_ablation(ts, profile, cfg, mask)
+        full, twin = result.full, result.masked
+    else:
+        full = train_profile(ts, profile, cfg)
+        note = (
+            "masked twin disabled (--no-masked)"
+            if not with_masked
+            else "masked twin skipped: empty ablation mask (masked == full)"
+        )
+    wall = time.monotonic() - started
+    n_q = {sp: ts.n_queries(sp) for sp in SPLITS}
+
+    splits = ["val", *(["test"] if report_test else [])]
+    metrics: dict[str, dict[str, dict[str, float] | None]] = {}
+    for split in splits:
+        metrics[split] = {
+            "rrf": _metric_row(full.baseline_metrics[split])
+            if split in full.baseline_metrics
+            else None,
+            "full": _metric_row(full.metrics[split]) if split in full.metrics else None,
+            "masked": None
+            if twin is None or split not in twin.metrics
+            else _metric_row(twin.metrics[split]),
+        }
+    entry: dict[str, Any] = {
+        "frames_version": version,
+        "n_rows": ts.n_rows,
+        "n_queries": n_q,
+        "ablation_mask": list(mask),
+        "masked_twin": "trained" if twin is not None else note,
+        "best_iteration": {
+            "full": full.best_iteration,
+            "masked": None if twin is None else twin.best_iteration,
+        },
+        "stopped_by_budget": full.stopped_by_budget
+        or (twin is not None and twin.stopped_by_budget),
+        "wall_sec": round(wall, 1),
+        "metrics": metrics,
+        "exports": {},
+    }
+    if not quiet:
+        typer.echo(
+            f"profile {profile.value}: frames {version}; {ts.n_rows} rows; queries "
+            f"train/val/test = {n_q['train']}/{n_q['val']}/{n_q['test']}; "
+            f"best_iteration full={full.best_iteration}"
+            f"{'' if twin is None else f' masked={twin.best_iteration}'}; {wall:.1f} s"
+        )
+        if note is not None:
+            typer.echo(f"  note: {note}")
+        elif mask:
+            typer.echo(f"  ablation mask: {', '.join(mask)}")
+        for split in splits:
+            _print_metric_table(f"{split} metrics", metrics[split])
+    if export:
+        masked_root = settings.data_dir / _MASKED_MODELS_DIR
+        for variant, model, root in (
+            ("full", full, settings.models_dir),
+            ("masked", twin, masked_root),
+        ):
+            if model is None:
+                continue
+            manifest = export_model_dir(model, root=root)
+            target = latest_model_dir(profile, root=root)
+            run_id = log_run(
+                model,
+                ts,
+                run_name=f"{profile.value}-{variant}",
+                extra_tags={"robosearch.variant": variant},
+            )
+            entry["exports"][variant] = {
+                "path": _rel_to_data(settings, target if target is not None else root),
+                "version": manifest.version,
+                "mlflow_run_id": run_id,
+            }
+            if not quiet:
+                typer.echo(
+                    f"  exported {variant}: {entry['exports'][variant]['path']} "
+                    f"(version {manifest.version}, mlflow run {run_id})"
+                )
+    return entry
+
+
+# --------------------------------------------------------------------------- eval
+class _LineSink(io.TextIOBase):
+    """``sys.stdout`` stand-in for the harness: collects its lines and, unless ``forward`` is off,
+    echoes each scrubbed line (no absolute paths) to the real stdout as soon as it is complete."""
+
+    def __init__(self, real: Any, *, forward: bool) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+        self._real = real
+        self._forward = forward
+        self._buffer = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            self._emit(line)
+        return len(text)
+
+    def flush(self) -> None:
+        if self._forward:
+            self._real.flush()
+
+    def finish(self) -> None:
+        if self._buffer:
+            self._emit(self._buffer)
+            self._buffer = ""
+
+    def _emit(self, line: str) -> None:
+        self.lines.append(line)
+        if self._forward:
+            typer.echo(_scrub_text(line), file=self._real)
+
+
+_WROTE_LINE: Final[re.Pattern[str]] = re.compile(r"^wrote (?P<dir>.+) in [0-9.]+s$")
+_PROGRESS_LINE: Final[re.Pattern[str]] = re.compile(r"^\[\d+/\d+\] ")
+
+
+def _harness_argv(
+    command: str,
+    *,
+    config: Path | None,
+    options: dict[str, Path | str | int | None],
+    flags: tuple[str, ...] = (),
+) -> list[str]:
+    """The ``python -m robosearch.ltr.evaluation`` argv: ``--config`` (before the command),
+    then the command, then every option that was given and the flags that are set."""
+    argv: list[str] = [] if config is None else ["--config", str(config)]
+    argv.append(command)
+    for name, value in options.items():
+        if value is not None:
+            argv += [f"--{name}", str(value)]
+    argv += [f"--{flag}" for flag in flags]
+    return argv
+
+
+def _run_harness(argv: list[str], *, as_json: bool) -> tuple[int, list[str]]:
+    """Run ``robosearch.ltr.evaluation.main(argv)`` in this process and return ``(code, lines)``.
+
+    The OpenMP pin is applied BEFORE the harness is imported (finding F2: torch and LightGBM in
+    one process crash otherwise). Its stdout lines are scrubbed on the way out (it prints the
+    absolute report directory); ``--json`` withholds them and returns them for the payload.
+    """
+    warning = _pin_omp_threads()
+    if warning is not None:
+        typer.echo(f"warning: {warning}", err=True)
+    evaluation = importlib.import_module("robosearch.ltr.evaluation")
+    sink = _LineSink(sys.stdout, forward=not as_json)
+    try:
+        with contextlib.redirect_stdout(sink):
+            code = int(evaluation.main(argv))
+    except SystemExit as exc:
+        sink.finish()
+        if exc.code is None or exc.code == 0:
+            return 0, sink.lines
+        if isinstance(exc.code, int):
+            if exc.code == 2:  # argparse already printed its usage line on stderr
+                raise typer.Exit(2) from None
+            raise _fail(f"eval stopped with status {exc.code}") from None
+        raise _fail(str(exc.code)) from None
+    sink.finish()
+    return code, sink.lines
+
+
+def _load_report(lines: list[str]) -> dict[str, Any] | None:
+    """``report.json`` of the run whose ``wrote <dir>`` line the harness printed (best effort)."""
+    for line in lines:
+        match = _WROTE_LINE.match(line)
+        if match is not None:
+            try:
+                loaded: object = json.loads(
+                    (Path(match["dir"]) / "report.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError):
+                return None
+            return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
+    return None
+
+
+def _verdicts(decisions: dict[str, Any]) -> dict[str, Any]:
+    """``{profile: verdict}`` from the ``decisions`` block (its ``g3`` entry is not a profile)."""
+    out: dict[str, Any] = {}
+    for name, entry in decisions.items():
+        if isinstance(entry, dict):
+            out[name] = cast("dict[str, Any]", entry).get("verdict")
+    return out
+
+
+def _eval_payload(command: str, code: int, lines: list[str], settings: Settings) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "command": command,
+        "exit_code": code,
+        "output": [ln for ln in lines if not _PROGRESS_LINE.match(ln)],
+    }
+    report = _load_report(lines) if command == "run" else None
+    if report is not None:
+        decisions = cast("dict[str, Any]", report.get("decisions", {}))
+        payload["run_id"] = report.get("run_id")
+        payload["split"] = report.get("split", "test")
+        payload["quality_digest"] = report.get("quality_digest")
+        payload["g3"] = decisions.get("g3")
+        payload["verdicts"] = _verdicts(decisions)
+        match = next((m for m in map(_WROTE_LINE.match, lines) if m is not None), None)
+        if match is not None:
+            payload["report_dir"] = _rel_to_data(settings, Path(match["dir"]))
+    return payload
+
+
+def _finish_eval(command: str, code: int, lines: list[str], *, as_json: bool) -> None:
+    if as_json:
+        _echo_json(_eval_payload(command, code, lines, get_settings()))
+    if code != 0:
+        raise _fail(f"eval {command} finished with status {code}")
+
+
+def _eval_options(
+    model_root: Path | None,
+    masked_model_root: Path | None,
+    tier1_version: str | None,
+    limit_per_profile: int | None,
+    run_id: str | None,
+    out_dir: Path | None,
+) -> dict[str, Path | str | int | None]:
+    _check_explicit_run_id(run_id)
+    return {
+        "model-root": model_root,
+        "masked-model-root": masked_model_root,
+        "tier1-version": tier1_version,
+        "limit-per-profile": limit_per_profile,
+        "run-id": run_id,
+        "out-dir": out_dir,
+    }
+
+
+_MODEL_ROOT_HELP: Final[str] = "Exported models root (default: <data dir>/models)."
+_MASKED_ROOT_HELP: Final[str] = "Root of the masked ablation twins (default: none, not_run)."
+_TIER1_HELP: Final[str] = "Tier 1 qrels version (default: the newest)."
+_LIMIT_HELP: Final[str] = "Smoke run: the first N queries of each profile."
+_RUN_ID_HELP: Final[str] = "Override the hash-derived run id (a safe directory name)."
+_OUT_DIR_HELP: Final[str] = "Write the run here instead of <data dir>/reports/p3-eval/<run id>."
+_EVAL_CONFIG_HELP: Final[str] = "eval.yaml override (default: configs/ltr/eval.yaml)."
+
+
+@eval_app.command("run")
+@_guarded
+def eval_run(
+    model_root: Annotated[Path | None, typer.Option("--model-root", help=_MODEL_ROOT_HELP)] = None,
+    masked_model_root: Annotated[
+        Path | None, typer.Option("--masked-model-root", help=_MASKED_ROOT_HELP)
+    ] = None,
+    tier1_version: Annotated[str | None, typer.Option("--tier1-version", help=_TIER1_HELP)] = None,
+    no_tier2: Annotated[
+        bool, typer.Option("--no-tier2", help="Skip the Tier 2 (judge) queries.")
+    ] = False,
+    split: Annotated[
+        EvalSplit,
+        typer.Option(
+            "--split",
+            help="Tier 1 fold: 'val' picks settings without reading the test fold (implies "
+            "--no-tier2, computes no verdict); 'test' is the gate run.",
+            case_sensitive=False,
+        ),
+    ] = EvalSplit.TEST,
+    profiles_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--profiles-config",
+            help="profiles.yaml to run the orchestrator with (default: "
+            "configs/search/profiles.yaml; read only, recorded in the report as a hash).",
+        ),
+    ] = None,
+    fresh_vectors: Annotated[
+        bool,
+        typer.Option("--fresh-vectors", help="Ignore the stored query vectors and re-embed."),
+    ] = False,
+    limit_per_profile: Annotated[
+        int | None, typer.Option("--limit-per-profile", min=1, help=_LIMIT_HELP)
+    ] = None,
+    run_id: Annotated[str | None, typer.Option("--run-id", help=_RUN_ID_HELP)] = None,
+    out_dir: Annotated[Path | None, typer.Option("--out-dir", help=_OUT_DIR_HELP)] = None,
+    config: Annotated[Path | None, typer.Option("--config", help=_EVAL_CONFIG_HELP)] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the run summary as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Gate G3 quality run: baseline vs LTR vs masked ablation on the Tier 1 test fold and Tier 2.
+
+    Holds the exclusive index lock and loads embedders: run it as `uv run python
+    scripts/heavy_lock.py -- robosearch eval run`. A completed run exits 0 whatever the verdict
+    (the verdict is data); 1 means the run itself failed.
+    """
+    options = _eval_options(
+        model_root, masked_model_root, tier1_version, limit_per_profile, run_id, out_dir
+    )
+    options["profiles-config"] = profiles_config
+    if split is not EvalSplit.TEST:  # a test run keeps the harness' default (and its run id)
+        options["split"] = split.value
+    argv = _harness_argv(
+        "run",
+        config=config,
+        options=options,
+        flags=tuple(
+            f for f, on in (("no-tier2", no_tier2), ("fresh-vectors", fresh_vectors)) if on
+        ),
+    )
+    code, lines = _run_harness(argv, as_json=as_json)
+    _finish_eval("run", code, lines, as_json=as_json)
+
+
+@eval_app.command("latency")
+@_guarded
+def eval_latency(
+    model_root: Annotated[Path | None, typer.Option("--model-root", help=_MODEL_ROOT_HELP)] = None,
+    masked_model_root: Annotated[
+        Path | None, typer.Option("--masked-model-root", help=_MASKED_ROOT_HELP)
+    ] = None,
+    tier1_version: Annotated[str | None, typer.Option("--tier1-version", help=_TIER1_HELP)] = None,
+    limit_per_profile: Annotated[
+        int | None, typer.Option("--limit-per-profile", min=1, help=_LIMIT_HELP)
+    ] = None,
+    run_id: Annotated[str | None, typer.Option("--run-id", help=_RUN_ID_HELP)] = None,
+    out_dir: Annotated[Path | None, typer.Option("--out-dir", help=_OUT_DIR_HELP)] = None,
+    config: Annotated[Path | None, typer.Option("--config", help=_EVAL_CONFIG_HELP)] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the latency summary as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Latency protocol of ADR-0009 D3 (p95 per profile, DTW cold/warm). Heavy: use the lock."""
+    options = _eval_options(
+        model_root, masked_model_root, tier1_version, limit_per_profile, run_id, out_dir
+    )
+    code, lines = _run_harness(
+        _harness_argv("latency", config=config, options=options), as_json=as_json
+    )
+    _finish_eval("latency", code, lines, as_json=as_json)
+
+
+@eval_app.command("verdict")
+@_guarded
+def eval_verdict(
+    report: Annotated[
+        Path,
+        typer.Option(
+            "--report", help="report.json of an `eval run` (data/reports/p3-eval/<run id>/)."
+        ),
+    ],
+    rule: Annotated[
+        VerdictRule | None,
+        typer.Option(
+            "--rule",
+            help="G3 rule to derive under: adr-0009 or adr-0012-rev1 (ship config "
+            "configs/ltr/ship.yaml). Default: the rule stored in the report (absent: adr-0009).",
+        ),
+    ] = None,
+    write: Annotated[
+        bool,
+        typer.Option(
+            "--write",
+            help="Write verdict.<rule>.json BESIDE the report (report.json is never modified).",
+        ),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the re-derived verdicts as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Re-derive the per-profile verdicts and the G3 line from a stored report.
+
+    No test fold is scored. There is no --config: the evidence and settings come from the report
+    (and the ship config), never from eval.yaml. Without --rule the report's own rule is used;
+    with --rule the verdicts are derived under that rule (a different rule is data: exit 0).
+    Exits 1 only when the stored decisions differ from the ones re-derived under the STORED rule
+    (an altered report or changed rules); the verdicts themselves, failing ones included, are data
+    (exit 0).
+    """
+    rule_value = None if rule is None else rule.value
+    argv = _harness_argv(
+        "verdict",
+        config=None,
+        options={"report": report, "rule": rule_value},
+        flags=("write",) if write else (),
+    )
+    code, _ = _run_harness(argv, as_json=as_json)
+    if as_json:
+        evaluation = importlib.import_module("robosearch.ltr.evaluation")
+        loaded = cast("dict[str, Any]", json.loads(report.read_text(encoding="utf-8")))
+        derived = cast("dict[str, Any]", evaluation.rederive_decisions(loaded, rule_value))
+        _echo_json(
+            {
+                "command": "verdict",
+                "exit_code": code,
+                "stored_equals_rederived": code == 0,
+                "g3": derived.get("g3"),
+                "verdicts": _verdicts(derived),
+                "decisions": derived,
+            }
+        )
+    if code != 0:
+        raise _fail(
+            "the stored decisions differ from the re-derived ones "
+            "(the report was altered or the verdict rules changed)"
+        )
+
+
+# --------------------------------------------------------------------------- simulate
+_SIM_EXIT_USAGE: Final[int] = 2
+_SIM_EXIT_ETA: Final[int] = 3
+_SIM_CONFIG_HELP: Final[str] = "simulator.yaml override (default: configs/ltr/simulator.yaml)."
+_SIM_RUN_ID_HELP: Final[str] = "The run (letters, digits, '.', '_' and '-')."
+
+
+def _simulator_argv(
+    command: str, *, config: Path | None, options: dict[str, str | int | float | None]
+) -> list[str]:
+    """The ``python -m robosearch.ltr.simulation`` argv: ``--config`` (before the command), then
+    the command and every option that was given."""
+    argv: list[str] = []
+    if config is not None:
+        argv += ["--config", str(_find_config(config, "configs/ltr"))]
+    argv.append(command)
+    for name, value in options.items():
+        if value is not None:
+            argv += [f"--{name}", str(value)]
+    return argv
+
+
+def _run_simulator(argv: list[str]) -> None:
+    """Run ``robosearch.ltr.simulation.main(argv)`` with the in-process API as its transport.
+
+    This is the L6 wiring: ``ltr`` never imports ``api``, so the transport is injected here. The
+    OpenMP pin is applied BEFORE either is imported (torch and LightGBM share the process). The
+    harness' stdout (a JSON summary) is scrubbed line by line; its exit status is passed on.
+    """
+    warning = _pin_omp_threads()
+    if warning is not None:
+        typer.echo(f"warning: {warning}", err=True)
+    simulation = importlib.import_module("robosearch.ltr.simulation")
+    inprocess = importlib.import_module("robosearch.api.inprocess")
+    sink = _LineSink(sys.stdout, forward=True)
+    try:
+        with contextlib.redirect_stdout(sink):
+            code = int(
+                simulation.main(
+                    argv, open_transport=inprocess.open_transport, settings=get_settings()
+                )
+            )
+    except SystemExit as exc:  # argparse: it already printed its usage line on stderr
+        sink.finish()
+        if exc.code == _SIM_EXIT_USAGE:
+            raise typer.Exit(_SIM_EXIT_USAGE) from None
+        raise _fail(f"simulate stopped with status {exc.code}") from None
+    sink.finish()
+    if code == _SIM_EXIT_ETA:
+        typer.echo(
+            "error: no usable eta, or eta outside the tolerance (see eta_fit above)", err=True
+        )
+        raise typer.Exit(_SIM_EXIT_ETA)
+    if code == _SIM_EXIT_USAGE:
+        raise typer.Exit(_SIM_EXIT_USAGE)
+    command = argv[2] if argv[:1] == ["--config"] else argv[0]
+    if code != 0:
+        raise _fail(f"simulate {command} finished with status {code}")
+    if command == "verify" and _nothing_verified(sink.lines):
+        raise _fail("nothing was verified: unknown run id, or the run has no finished session")
+
+
+def _nothing_verified(lines: list[str]) -> bool:
+    """True when the ``verify`` summary checked no query at all: the harness answers a run it does
+    not know (an empty journal) with a vacuous pass."""
+    try:
+        summary: object = json.loads("\n".join(lines))
+        found = cast("dict[str, Any]", summary)["verification"]
+        return int(found["feedback_queries"]) + int(found["swap_queries"]) == 0
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+@simulate_app.command("run")
+@_guarded
+def simulate_run(
+    config: Annotated[Path | None, typer.Option("--config", help=_SIM_CONFIG_HELP)] = None,
+    run_id: Annotated[
+        str | None,
+        typer.Option(
+            "--run-id", help="Run to create or resume (default: derived from the config)."
+        ),
+    ] = None,
+    eta_true: Annotated[
+        float | None,
+        typer.Option("--eta-true", help="Position bias of the simulated user (default: 1.0)."),
+    ] = None,
+    streams: Annotated[
+        str | None, typer.Option("--streams", help="feedback,swap (default: both).")
+    ] = None,
+    corpus: Annotated[
+        str | None, typer.Option("--corpus", help="Corpus name of the served index.")
+    ] = None,
+    index_name: Annotated[
+        str | None, typer.Option("--index-name", help="Index directory name under data/index/.")
+    ] = None,
+    seed: Annotated[int | None, typer.Option("--seed", min=0, help="Run seed.")] = None,
+    feedback_sessions: Annotated[
+        int | None,
+        typer.Option("--feedback-sessions", min=1, help="Feedback sessions per profile."),
+    ] = None,
+    swap_impressions: Annotated[
+        int | None,
+        typer.Option("--swap-impressions", min=1, help="Counted randomised swap impressions."),
+    ] = None,
+    no_verify: Annotated[
+        bool, typer.Option("--no-verify", help="Skip the log join verification.")
+    ] = False,
+) -> None:
+    """Run (or resume) simulated-user sessions: real searches and feedback, written to the logs.
+
+    Loads the embedders and the served models in this process and holds the index: run it as
+    `uv run python scripts/heavy_lock.py -- robosearch simulate run`.
+    """
+    if index_name is not None:
+        index_name = _checked_name(index_name, "index name")
+    argv = _simulator_argv(
+        "run",
+        config=config,
+        options={
+            "run-id": run_id,
+            "eta-true": eta_true,
+            "streams": streams,
+            "corpus": corpus,
+            "index-name": index_name,
+            "seed": seed,
+            "feedback-sessions": feedback_sessions,
+            "swap-impressions": swap_impressions,
+        },
+    )
+    if no_verify:
+        argv.append("--no-verify")
+    _heavy_job_notice("simulate run", None, get_settings())
+    _run_simulator(argv)
+
+
+@simulate_app.command("fit-eta")
+@_guarded
+def simulate_fit_eta(
+    run_id: Annotated[str, typer.Option("--run-id", help=_SIM_RUN_ID_HELP)],
+    config: Annotated[Path | None, typer.Option("--config", help=_SIM_CONFIG_HELP)] = None,
+) -> None:
+    """Refit eta from a run's swap sessions and rewrite its report."""
+    _run_simulator(_simulator_argv("fit-eta", config=config, options={"run-id": run_id}))
+
+
+@simulate_app.command("verify")
+@_guarded
+def simulate_verify(
+    run_id: Annotated[str, typer.Option("--run-id", help=_SIM_RUN_ID_HELP)],
+    config: Annotated[Path | None, typer.Option("--config", help=_SIM_CONFIG_HELP)] = None,
+) -> None:
+    """Join a run's sessions with the server logs (orphans and mismatches fail)."""
+    _run_simulator(_simulator_argv("verify", config=config, options={"run-id": run_id}))
+
+
+# --------------------------------------------------------------------------- promotion (ADR-0013)
+_ProfileOption = Annotated[
+    RankingProfile, typer.Option("--profile", help="Ranking profile.", case_sensitive=False)
+]
+
+
+def _prepare_ltr() -> None:
+    """The OpenMP pin, BEFORE ``robosearch.ltr`` (LightGBM) or torch is imported."""
+    warning = _pin_omp_threads()
+    if warning is not None:
+        typer.echo(f"warning: {warning}", err=True)
+
+
+@contextlib.contextmanager
+def _promotion_errors() -> Generator[None]:
+    """``PromotionError`` -> exit codes: a usage error 2; a refusal 1 with one line per reason;
+    any other 1. Messages are scrubbed."""
+    from robosearch.ltr.promotion import (
+        PromotionError,
+        PromotionRefusedError,
+        PromotionUsageError,
+    )
+
+    try:
+        yield
+    except PromotionUsageError as exc:
+        raise _usage_exit(_scrub(str(exc))) from exc
+    except PromotionRefusedError as exc:
+        for reason in exc.reasons:
+            typer.echo(f"error: refused: {_scrub(reason)}", err=True)
+        raise typer.Exit(1) from exc
+    except PromotionError as exc:
+        raise _fail(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _echo_lines(lines: Sequence[str]) -> None:
+    for line in lines:
+        typer.echo(_scrub_text(line))
+
+
+class _Outcome(Protocol):
+    """What every ``promote`` command returns (``CommandOutcome`` / ``PromoteOutcome``)."""
+
+    @property
+    def exit_code(self) -> int: ...
+
+    def lines(self) -> tuple[str, ...]: ...
+
+
+def _finish_outcome(outcome: _Outcome) -> None:
+    """Print the outcome's lines (scrubbed) and exit with its code (ADR-0013 D-14)."""
+    _echo_lines(outcome.lines())
+    if outcome.exit_code != 0:
+        raise typer.Exit(outcome.exit_code)
+
+
+def _parse_cutoff(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise _usage_exit(f"invalid value for --cutoff: {value!r} is not ISO 8601") from None
+    if moment.utcoffset() is None:
+        raise _usage_exit("invalid value for --cutoff: give a UTC offset (e.g. ...+00:00)")
+    return moment
+
+
+@app.command()
+@_guarded
+def retrain(
+    profile: _ProfileOption,
+    session_dir: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--session-dir",
+            help="Run directory of a simulator run (<data dir>/reports/p4/sim/<run id>); repeat "
+            "for EVERY run whose queries are in the logs.",
+        ),
+    ] = None,
+    real_traffic: Annotated[
+        bool,
+        typer.Option(
+            "--real-traffic", help="Allow impressions that belong to no simulator session."
+        ),
+    ] = False,
+    cutoff: Annotated[
+        str | None,
+        typer.Option(
+            "--cutoff",
+            help="Ignore feedback after this ISO 8601 time with a UTC offset (default: now).",
+        ),
+    ] = None,
+    training_corpus: Annotated[
+        str | None,
+        typer.Option(
+            "--training-corpus",
+            help="Corpus whose feedback is trained on (default: that of the Tier 1 frames).",
+        ),
+    ] = None,
+    eta_report: Annotated[
+        Path | None,
+        typer.Option(
+            "--eta-report",
+            help="Fitted position-bias report (<data dir>/reports/p4/eta/<run id>.json); without "
+            "it the default eta is used and recorded as assumed.",
+        ),
+    ] = None,
+    negative_control: Annotated[
+        bool,
+        typer.Option(
+            "--negative-control",
+            help="Also export a degraded candidate (labels shuffled within each query), which the "
+            "gate must refuse.",
+        ),
+    ] = False,
+) -> None:
+    """Train a candidate from the feedback logs plus Tier 1 (ADR-0013 D-6).
+
+    The candidate goes to <data dir>/models-candidates only: it is NOT served until `promote run`
+    promotes it. Give --session-dir (every simulator run) or --real-traffic. Exits 1 when no
+    candidate was produced (for example insufficient feedback). A large job on real corpora; run
+    it as:
+
+    \b
+    OMP_NUM_THREADS=1 uv run python scripts/heavy_lock.py -- robosearch retrain ...
+    """
+    moment = _parse_cutoff(cutoff)
+    if training_corpus is not None:
+        training_corpus = _checked_name(training_corpus, "corpus")
+    if not session_dir and not real_traffic:
+        raise _usage_exit(
+            "give --session-dir (every simulator run behind the logs) or --real-traffic"
+        )
+    _prepare_ltr()
+    settings = get_settings()
+    _heavy_job_notice("retrain", None, settings)
+    from robosearch.ltr.retrain import RetrainRequest
+    from robosearch.ltr.retrain import retrain as run_retrain
+
+    with _promotion_errors():
+        result = run_retrain(
+            settings,
+            RetrainRequest(
+                profile=profile,
+                cutoff=moment,
+                training_corpus=training_corpus,
+                session_dirs=tuple(p.expanduser().resolve() for p in session_dir or ()),
+                real_traffic=real_traffic,
+                eta_report=None if eta_report is None else eta_report.expanduser().resolve(),
+                negative_control=negative_control,
+            ),
+        )
+    _echo_lines(result.lines())
+    typer.echo(f"report: {_rel_to_data(settings, result.report_path)}")
+    if result.candidate is None:
+        raise _fail(f"no candidate was produced: {result.status}")
+
+
+@promote_app.command("init")
+@_guarded
+def promote_init() -> None:
+    """Bootstrap the pointers of the shipped profiles that have none (ADR-0013 D-7; once).
+
+    Points them at the published models of the ship config's evidence run. Until this has run the
+    shipped profiles serve the RRF order. All or nothing: any problem refuses the whole command.
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    from robosearch.ltr.promotion import init_pointers
+
+    with _promotion_errors():
+        outcome = init_pointers(settings)
+    _finish_outcome(outcome)
+
+
+@promote_app.command("rollback")
+@_guarded
+def promote_rollback(
+    profile: _ProfileOption,
+    to_rrf: Annotated[
+        bool, typer.Option("--to-rrf", help="Serve no model and no experiment (the RRF order).")
+    ] = False,
+    restore_demoted: Annotated[
+        bool,
+        typer.Option(
+            "--restore-demoted",
+            help="Restore a model that FAILED on fresh data. This is the user's decision; "
+            "automation and subagents never pass it.",
+        ),
+    ] = False,
+) -> None:
+    """Restore the previous pointer state, or the RRF order (ADR-0013 D-7, D-13.7).
+
+    No gate is run and nothing is deleted. Restart the server to apply it.
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    from robosearch.ltr.promotion import rollback
+
+    with _promotion_errors():
+        outcome = rollback(settings, profile, to_rrf=to_rrf, restore_demoted=restore_demoted)
+    _finish_outcome(outcome)
+
+
+@promote_app.command("share")
+@_guarded
+def promote_share(
+    profile: _ProfileOption,
+    share_bp: Annotated[
+        int,
+        typer.Option(
+            "--share-bp",
+            help="Traffic of the treatment (served) model in basis points, 1..10000; 10000 ends "
+            "the experiment.",
+        ),
+    ],
+) -> None:
+    """Start, change or end the A/B experiment of a profile (ADR-0013 D-11).
+
+    The control is the experiment's control, else the previously served version, else RRF. Restart
+    the server to apply it.
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    from robosearch.ltr.promotion import set_share
+
+    with _promotion_errors():
+        outcome = set_share(settings, profile, share_bp)
+    _finish_outcome(outcome)
+
+
+@promote_app.command("run")
+@_guarded
+def promote_run(
+    profile: _ProfileOption,
+    candidate: Annotated[
+        str, typer.Option("--candidate", help="Candidate version (printed by `retrain`).")
+    ],
+    eval_set: Annotated[
+        str,
+        typer.Option("--eval-set", help="Registered eval set id (`eval gate-set register`)."),
+    ],
+    ab_share_bp: Annotated[
+        int,
+        typer.Option(
+            "--ab-share-bp",
+            help="Traffic of a promoted candidate in basis points (10000: all, no experiment).",
+        ),
+    ] = 10_000,
+    negative_control: Annotated[
+        bool,
+        typer.Option(
+            "--negative-control",
+            help="Run a degraded candidate: it can never promote or demote and uses no look.",
+        ),
+    ] = False,
+) -> None:
+    """The promotion gate: evaluate a candidate and every served model, then publish (D-8, D-13).
+
+    This is the only command that can promote a model, and it DEMOTES a served model that is not
+    PASS on the fresh set to the RRF order. Each new (candidate, served models) pair uses one of
+    the set's looks. Exit codes: 0 done (promote or refuse), 3 a served model was demoted, 4
+    rejected, incomplete or a served model not evaluable. Heavy (embedders, the judge model, the
+    index); run it as:
+
+    \b
+    OMP_NUM_THREADS=1 uv run python scripts/heavy_lock.py -- robosearch promote run ...
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    _heavy_job_notice("promote run", None, settings)
+    from robosearch.ltr.promotion import PromoteRequest, run_promotion
+
+    with _promotion_errors():
+        outcome = run_promotion(
+            settings,
+            PromoteRequest(
+                profile=profile,
+                candidate_version=candidate,
+                eval_set_id=eval_set,
+                ab_share_bp=ab_share_bp,
+                negative_control=negative_control,
+            ),
+        )
+    _finish_outcome(outcome)
+
+
+@promote_app.command("replay")
+@_guarded
+def promote_replay(
+    run_id: Annotated[str, typer.Option("--run-id", help="A recorded promotion run.")],
+) -> None:
+    """Re-evaluate a recorded run read-only; it must reproduce the run's digest (D-9).
+
+    Writes no pointer, look, verdict or tag. Exit codes: 0 reproduced, 1 not reproduced
+    (changed inputs included), 4 no completed run of that id in the ledger, or an unreadable
+    ledger. Heavy; run it as:
+
+    \b
+    OMP_NUM_THREADS=1 uv run python scripts/heavy_lock.py -- robosearch promote replay ...
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    _heavy_job_notice("promote replay", None, settings)
+    from robosearch.ltr.promotion import replay_run
+
+    with _promotion_errors():
+        outcome = replay_run(settings, run_id)
+    _finish_outcome(outcome)
+
+
+def _look_line(look: LookSummary) -> str:
+    verdicts = ", ".join(f"{role} {version}={verdict}" for role, version, verdict in look.verdicts)
+    line = (
+        f"look {look.look_no} of {look.profile.value} on {look.eval_set_id}: "
+        f"{'complete' if look.complete else 'INCOMPLETE'}; candidate {look.candidate_version}: "
+        f"{look.candidate_decision or '-'}; action {look.action or '-'}; "
+        f"verdicts {verdicts or '-'}; runs {', '.join(look.run_ids)}"
+    )
+    return line + ("; set closed" if look.closes_set else "")
+
+
+@promote_app.command("status")
+@_guarded
+def promote_status(
+    profile: Annotated[
+        RankingProfile | None,
+        typer.Option("--profile", help="Only this profile.", case_sensitive=False),
+    ] = None,
+) -> None:
+    """What a server started now would load, its warnings, and every counted look (D-14, D-10).
+
+    Read only. Exits 1 when the ledger cannot be read (the pointer status is still printed).
+    """
+    _prepare_ltr()
+    settings = get_settings()
+    from robosearch.ltr.promotion import looks_summary, promotion_status, status_lines
+
+    with _promotion_errors():
+        _, statuses = promotion_status(settings)
+        if profile is not None:
+            statuses = {p: s for p, s in statuses.items() if p is profile}
+        _echo_lines(status_lines(statuses))
+        looks = looks_summary(settings, profile)
+    _echo_lines([_look_line(look) for look in looks] or ["looks: none"])
+
+
+@gate_set_app.command("register")
+@_guarded
+def gate_set_register(
+    corpus_name: Annotated[
+        str, typer.Option("--corpus-name", help="Catalog name of the fresh corpus.")
+    ],
+    run_seed: Annotated[int, typer.Option("--run-seed", min=0, help="Run seed of that corpus.")],
+    index_name: Annotated[
+        str, typer.Option("--index-name", help="Index directory name under <data dir>/index/.")
+    ],
+    tier1_version: Annotated[
+        str,
+        typer.Option(
+            "--tier1-version", help="Tier 1 qrels version of the corpus (corpus pool scope)."
+        ),
+    ],
+    tier2_queries: Annotated[
+        str,
+        typer.Option(
+            "--tier2-queries", help="New Tier 2 query file, RELATIVE to the data directory."
+        ),
+    ],
+    judge_partition_id: Annotated[
+        str | None,
+        typer.Option(
+            "--judge-partition-id",
+            help="Judge partition (default: gate_set.judge_partition_id of promotion.yaml).",
+        ),
+    ] = None,
+) -> None:
+    """Register a fresh evaluation set BEFORE any candidate is scored on it (ADR-0013 D-9).
+
+    Every rule is checked and any violation refuses the registration. Registering identical
+    content again returns the same id. Prints the eval set id for `promote run --eval-set`.
+    """
+    corpus_name = _checked_name(corpus_name, "corpus")
+    index_name = _checked_name(index_name, "index name")
+    tier1_version = _checked_name(tier1_version, "Tier 1 version")
+    queries = Path(tier2_queries)
+    if queries.is_absolute() or ".." in queries.parts:
+        raise _usage_exit(
+            "invalid value for --tier2-queries: give a path inside the data directory, relative "
+            "to it"
+        )
+    _prepare_ltr()
+    settings = get_settings()
+    from robosearch.ltr.promotion import (
+        GateSetRequest,
+        LakeGateSources,
+        PromotionPaths,
+        load_promotion_config,
+        register_gate_set,
+    )
+
+    with _promotion_errors():
+        config = load_promotion_config()
+        record = register_gate_set(
+            GateSetRequest(
+                corpus_name=corpus_name,
+                run_seed=run_seed,
+                index_name=index_name,
+                tier1_version=tier1_version,
+                tier2_queries=queries.as_posix(),
+                judge_partition_id=judge_partition_id or config.gate_set.judge_partition_id,
+            ),
+            paths=PromotionPaths.from_settings(settings),
+            sources=LakeGateSources(settings),
+            config=config,
+        )
+    identity = record.identity
+    counts = ", ".join(f"{name}={n}" for name, n in sorted(identity.tier2_counts.items()))
+    _echo_lines(
+        [
+            f"eval set {record.eval_set_id} is registered",
+            f"corpus {record.corpus_name} (run seed {identity.run_seed}, "
+            f"{len(identity.episode_ids)} episodes), index {record.index_name}, Tier 1 "
+            f"{record.tier1_version} (seed {identity.tier1_seed})",
+            f"Tier 2 queries: {counts}",
+        ]
+    )
 
 
 # --------------------------------------------------------------------------- version

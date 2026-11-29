@@ -1,0 +1,129 @@
+# ADR-0004: Local VLM captioner (optional, off by default) and the rule-based caption post-check
+
+- **Status:** accepted
+- **Date:** 2026-11-28
+- **Owner task:** P2-S3
+
+## Context
+
+CLAUDE.md section 2.2 (cost-saving annotation rule) and section 4.4 item 3 give every segment a deterministic template caption (English and Japanese) and let a VLM caption only rendered segments that are `event_phase` or contain at least one physics event, from 4 to 8 keyframes that prioritise event times, with a fact-injected prompt that must stay consistent with the physics facts. Risk R-4: VLM captions contradict the physics facts or are too slow.
+
+The bake-off (task P2-S3, evaluator; raw data, prompts, checker and scripts under `data/reports/p2-s3/`, gitignored and regenerable with the commands in its `README.md`) measured two local candidates against the template baseline on 100 stratified rendered segments (2 robots x 5 failure modes, 50 `event_phase` and 50 `sliding_2s` with at least one event, 27 of the 100 without events; 93 distinct episodes) from the `video-500` and `bench-small` corpora. It defined a rule-based contradiction check and asked whether the VLM caption adds retrieval value over the template at all. Reference machine: Apple M5 Max, 18 cores, 128 GB, macOS 27; Python 3.12.9, mlx-vlm 0.8.1, transformers 5.24.1, torch 2.15.0 (MPS). No API tier was used (the optional API baseline was not approved and not run).
+
+Every number below comes from `summary.json`, `speed.json`, `checker_scores.json`, `paired_tests.json` and `scan_stats.json` in `data/reports/p2-s3/`; a statement marked "(judgement)" is not a measurement. The orchestrator decision text is D-021 in `docs/plans/decisions.md`; this ADR records it with its evidence.
+
+## Options considered
+
+1. **Template-only captions; the VLM path removed.** Cost 0; faithful by construction (0/100 hard flags with the checker, upper 95 % bound 3.7 %). No visual vocabulary; and no measured retrieval gain from a VLM on this corpus (Measurements, last row).
+2. **`mlx-community/Qwen2-VL-2B-Instruct-4bit@01af461cdb9574acc09084a0ef94e216e142b085` (`mlx_local`), optional, behind a rule-based post-check with template fallback.** 0.399 s per caption (prompt A2), 1.19 GB MLX active (2.37 GB peak), 1.96 GB peak RSS; prompt A2: 3/100 hard contradictions [1.0, 8.5] %, 8/100 rejected by the check, 1.8 % of listed salient events omitted.
+3. **`HuggingFaceTB/SmolVLM2-500M-Video-Instruct@7b375e1b73b11138ff12fe22c8f2822d8fe03467` (`hf_local`, MPS, `dtype=auto`).** About 12x slower (4.888 s per caption; 32.8 h projected for a 20k-episode corpus), 56 % to 61 % of captions rejected by quality rules (loops, truncation, with prompts A and B), states the task outcome in 0 to 2 % of captions, omits 41 % to 48 % of listed events, anthropomorphic nonsense ("with her hand"), MPS driver memory 8.9 GB after 200 captions and 17.2 GB at the maximum. Its low contradiction rate (10 % and 1 %) reflects that it says little, not that it is faithful. Not acceptable.
+4. **API-tier captioner (Qwen, Gemini or OpenAI class).** Not measured (not approved). It would not change the post-check design.
+5. **A local 3B LLM as the post-check judge** (instead of rules). Measured and rejected: see decision 5.
+
+## Decision
+
+1. **The template caption stays the canonical caption** in `auto_caption_en` / `auto_caption_ja`. The VLM path is **optional and OFF by default**; when enabled it runs on rendered `event_phase` segments first (then, if wanted, on the other eligible segments of CLAUDE.md section 2.2). Whether to enable it permanently is decided at the Phase 3 gate on the Tier-2 (judge) held-out set; an honest negative result is acceptable.
+2. **Model: `mlx-community/Qwen2-VL-2B-Instruct-4bit@01af461cdb9574acc09084a0ef94e216e142b085`**, provider `mlx_local`, task `captioner`, greedy decoding, `max_new_tokens = 96`, per-caption `timeout_sec = 30` (the slowest observed Qwen caption took 0.860 s). **SmolVLM2-500M is rejected** with the reasons of option 3. One model resident at a time; captioning is a heavy job under `scripts/heavy_lock.py` and runs sequentially after Pass 2 and annotate.
+3. **Keyframes: 6 frames from `third_person_cam`**, event times first (the nearest persisted frame to each event, at most k-2 of them, earliest first), the remaining slots uniformly spaced including the first and last frame of the segment window; timestamps come from the persisted `frame_timestamps_sec`, never from `k*fps`. In a 20-segment ablation, 4, 6 and 8 frames and `third + wrist` (3+3) showed no faithfulness difference (1 to 2 captions apart per cell); 6 frames cost 0.383 s against 0.610 s for 8 and 0.533 s with the wrist camera. Use the wrist camera only if a later retrieval test shows value.
+4. **Prompt A2: fact-injected, human-readable facts, positive instruction only.** 1 to 3 sentences, at most 60 words, English, "MUST be consistent with these ground-truth physics facts", then robot (`Franka Panda`, `UR5e`), scene entities (`box`, `cylinder`, `table`), events as the template phrases of `configs/pipeline/caption_templates.yaml` joined by `; ` in time order (or `none`), peak force (e.g. `41.3 N`), task success (`yes`/`no`), then "Output only the caption text." Do **not** add "do not mention events that are not listed" (prompt B: 28/100 hard contradictions against 6/100 for the same facts without it, exact McNemar 3 only-A against 25 only-B, p = 3e-5: told what to avoid, the model invents an event sequence). Raw identifiers (`franka_panda`, `object_box`, `TANGENTIAL_SLIP`) must not reach the prompt (prompt A: 27/100 captions leaked ids, robot named in 19 % against 79 %, listed events omitted 29.5 % against 1.8 %). **Prompt ownership:** the readable vocabulary lives in L3 data, so the pipeline (`pipeline/vlm_captioner.py`) builds the A2 text and passes it through the new optional field **`CaptionRequest.prompt`** (contract change of this ADR, below); the provider's own default prompt (`providers/_generative.build_caption_prompt`, which is prompt A with raw ids) is not used on this path.
+5. **Post-check: rule-based (R1 to R9, Q1 to Q5), never an LLM judge.** A local `Qwen2.5-3B-Instruct-4bit` judge is not usable as a post-check: as a direct judge Cohen kappa against the manual labels is 0.07 (precision 0.17, it declares 72 % of all 200 Qwen captions contradictory); as a claim extractor with the rules applied in code kappa is 0.30 (precision 0.31, and 12 of 314 extractions failed schema validation). Every VLM caption passes the check below; **a rejected caption is replaced by the template caption** (`caption_source = "template"`, the rule ids written to the run manifest, no retry). Expected rejection rate on the bake-off sample: **8 %** (Wilson 95 % CI 4.1 to 15.0 %) = 3 % hard contradictions + 5 % quality flags.
+6. **A passing VLM caption is APPENDED to the template caption:** `auto_caption_en = template + " " + vlm`, `caption_source = "vlm"`. No schema change (the template quantities that the VLM caption drops, such as mass, friction, disturbance, path length, slip speed, mean force and stability, stay lexically searchable; the VLM caption contributes synonyms and visual words). `auto_caption_ja` is unchanged (template). The text embedder (`text_emb`, ADR-0003) and BM25F see the final concatenated caption.
+
+### Post-check specification for P2-06 (reference prototype: `data/reports/p2-s3/checker.py`)
+
+Pure, deterministic function `check(caption, facts) -> {reject: bool, reasons: [rule ids]}`; English; case-insensitive; no model. `facts` = the segment document (robot_model, mjcf_entities, event_sequence_tokens, task_success, failure_mode, phase_label, peak_contact_force_n) plus the keyframe timestamps, segment bounds and frame count used for the prompt. **Reject on any of:**
+
+| id | rule |
+| :--- | :--- |
+| R1_fail_claim | failure wording (`fail*`, `unsuccessful`, `unable to`, `incomplete`, `not (yet) completed/finished`) while `task_success` is true; a negated success word counts as failure wording |
+| R2_success_claim | success wording (`successful(ly)`, `succeed*`, `success` not preceded by `task `, `completes the task`, `accomplish*`, `task is completed`) while `task_success` is false; a negated failure word counts as success wording |
+| R3_wrong_timeout | `time(s/d) out`, `timeout`, `ran out of time` when `failure_mode` is known and is not `timeout` |
+| R4_slip / R4_drop / R4_collision | the phenomenon (regex families in `checker.py`: slip/slid*/skid*; drop*/fall*/fell/topple*/tumbl*; collid*/collision/crash*/bump*/knock*/hit(s)/strike*/impact*) is asserted (not negated) and the segment's tokens do not contain its **strict support**: slip needs `TANGENTIAL_SLIP`; drop needs `OBJECT_DROP`; collision needs `COLLISION_UNEXPECTED`; and the episode `failure_mode` does not equal it with `task_success` false (then only the soft flag S4). `GRASP_LOSS` does not support "slip" or "drop" (retrieval consistency: event words in captions must correspond to event tokens) |
+| R4_token | a verbatim `PhysicsEventType` token (`[A-Z]{3,}(_[A-Z]+)+`) that is not in the segment's tokens |
+| R6_negated_present | a phenomenon is denied (`no`, `not`, `never`, `without`, `n't`, `avoid*`, `prevent*`, `neither`, `nor`, `cannot` within 4 words in the same sentence, or list scope up to 8 words with no verb/subject word in between) although its token is listed (slip, drop, collision, force spike, grasp <- `GRASP_ACQUIRED`); or "no events" / "nothing notable" / "no contact" while any token is listed |
+| R7_wrong_robot | a robot name other than the facts' robot (families: franka/panda; ur5/ur5e/Universal Robots/Robotiq; other brands) |
+| R8_wrong_object | an object kind (box/cube/block/crate; cylinder/tube; sphere/ball; bottle; cup/mug/glass; bowl, plate, apple, tool, ...) that is not among the kinds of `mjcf_entities` (`table` is ignored) |
+| R9_number | a number whose value or unit is not derivable: `N` within 0.06 (0.5 if written as an integer) of `peak_contact_force_n`; `s` within 0.051 of a keyframe timestamp, a segment bound or the segment duration; unitless equal to a keyframe time or the keyframe count; digits glued to letters (`UR5e`) and `3D` are ignored |
+| Q1_repeat | a sentence occurs twice, or a 6-word shingle repeats |
+| Q2_long | more than 66 words (60 + 10 %) |
+| Q3_truncated | the decode hit `max_new_tokens` and the text does not end with `.`, `!` or `?` |
+| Q4_raw_id | a snake_case identifier leaked (`franka_panda`, `object_box`) |
+| Q5_non_english | more than 5 % non-ASCII letters |
+
+**Soft (logged, not rejected):** S4_episode_only (phenomenon supported only by the episode `failure_mode`, or by `peak_slip_velocity_mps >= 0.005 m/s` for slip), S5_grasp / S5_contact / S5_force_spike (state wording without a supporting token, a grasp-or-later phase, or `peak_contact_force_n >= 1 N` for contact). **Never a contradiction:** visual details the facts do not cover (colour, left/right, counts, environment words). Reported but not enforced: omissions (a listed salient event that is not verbalised; 1.8 % with A2).
+
+Known blind spots (documented, not fixable by lexicon): semantic nonsense ("the table is being lifted"), unverifiable motion claims ("lifting"), non-English output other than Q5, and any claim phrased outside the lexicon. The check is a filter, not a proof of faithfulness.
+
+### Contract change in this ADR: `CaptionRequest.prompt`
+
+`src/robosearch/providers/base.py`: `CaptionRequest` gains an optional field `prompt: str | None = None`.
+
+- When set, it REPLACES the provider's default fact-injected prompt; the provider still validates frames and timeouts and still sends the frames. `None` keeps today's behaviour. An empty or blank string raises `ValueError` at construction. The dataclass stays frozen, with identity `eq`/hash.
+- The API tier's response-cache key is `(provider, model, prompt_hash, image_hashes)` (CLAUDE.md section 2.2, `api_guard.make_cache_key` with `CacheKeyParts.prompt_sha256` = digest of the full prompt text, which each provider computes from the text it sends). So the field enters the key automatically **provided a provider hashes the prompt it actually sends** (the override when set); this is stated in the field's docstring. No API provider exists yet, so nothing else to change.
+- Why a field and not a facts-text variant: it keeps L2 free of any import of L3 (the readable vocabulary is L3 data) and leaves `PhysicsFacts` as the raw-value contract.
+- Test: `tests/unit/providers/test_caption_request_prompt.py` (default `None`, value carried verbatim, blank rejected, frozen).
+
+### Update 2026-11-28 (P3-05f1): `JudgeRequest.prompt`
+
+The same override now exists on the judge contract. `JudgeRequest` (`providers/base.py`) gains `prompt: str | None = None`; blank or whitespace-only raises `ValueError`, exactly as for `CaptionRequest.prompt`. `providers/_generative.resolve_judge_prompt(request)` returns the override verbatim, else `build_judge_prompt` (unchanged, byte-identical default). The local generative mixin (hf_local, mlx_local, ollama) sends it through `resolve_judge_prompt`; the existing JSON-schema instruction is still appended after it and the frames are still sent. API-tier judges must hash `resolve_judge_prompt(request)` into `CacheKeyParts.prompt_sha256`, so two prompts never share a cache entry (no API judge provider exists yet; the guard itself needs no change). `MockJudge` deliberately ignores `prompt` (instruction text is not evidence for its word-overlap grade). Why: the Tier 2 judge is a local 7B model, where prompt control matters, and the labeler previously smuggled its rubric through `candidate_caption`. Now `ltr/_labels/judge_prompt.JudgeInput.to_request` sends the clean `query`, the factual segment rendering as `candidate_caption` and the full rubric prompt (query, segment rendering, five grade anchors, JSON answer format) as `prompt`; `PROMPT_VERSION` is `tier2-judge-v2` (judge-cache partitions of v1 are not reused). With `PromptOptions.include_rubric=False` the prompt is `None` and the provider default is used. Tests: `tests/unit/providers/test_judge_request_prompt.py`, `tests/unit/ltr/test_judge_prompt.py`.
+
+## Consequences
+
+- **Implementation follow-up for dev-ml (task P2-05f1, not done here):** make `providers/_generative.py` honour the override (`request.prompt` replaces the output of `build_caption_prompt(request)` and is the text that is hashed for any cache key), and check the `hf_local` and `mlx_local` captioners and the mock for any other use of the default prompt; add tests that the override reaches `_complete` verbatim and that the default is unchanged when `prompt` is `None`. dev-pipeline (P2-06) then builds prompt A2, selects keyframes and runs the post-check in `pipeline/vlm_captioner.py`; the post-check's unit tests can reuse the 30 + 20 manually labelled captions (`manual_labels*.csv`) and the template round trip as fixtures, and mock-tier captioner output must also pass through the check.
+- **No manifest and no schema change.** Captions are text; the schema rule of section 9.2 is not triggered (the `caption_source` enum value `vlm` already exists). The index manifest records only embedders (ADR-0003). Changing the captioner later requires re-running annotate (provider rule 9.2).
+- **`configs/providers.yaml` captioner row** (single-writer file; the orchestrator applies it, this ADR does not edit it): `{tier: local, provider: mlx_local, model: mlx-community/Qwen2-VL-2B-Instruct-4bit, revision: 01af461cdb9574acc09084a0ef94e216e142b085, extra: {max_new_tokens: 96}}`. While the VLM path is off by default the mock captioner can stay for tests.
+- **Post-check inputs.** The check needs `failure_mode` and `phase_label` of the segment (in `SegmentDocument.params` and `phase_label`, not in `PhysicsFacts`). Without `failure_mode`, R3 and the S4 softening are off, which is stricter. The VLM itself never saw `failure_mode` (it still stated success on a failed episode in 2/100 A2 captions, both caught by R2).
+- **Projected cost** (Qwen2-VL at the 0.399 s per-caption mean of prompt A2; eligible segments per rendered episode measured over all 540 rendered episodes: 12.09 all eligible, 4.71 `event_phase` only; 10 % rendered; plus a 3.4 to 10.0 s model load per run and keyframe decoding, which is not included): `bench-small` (20 rendered episodes) 242 captions = 1.6 min for all eligible segments, 94 captions = 0.6 min for `event_phase` only; a 20k-episode corpus (2,000 rendered) 24,174 captions = 2.7 h for all eligible, 9,422 captions = 1.0 h for `event_phase` only. Over the 20k projection, SmolVLM2 would take 32.8 h and 12.8 h.
+- **Retrieval value is NOT demonstrated.** On this synthetic corpus the VLM caption re-verbalises the same listed facts (98 % of listed salient events verbalised) and adds only the object colour (stated in 87 of 100 A2 captions, correct in 87 of 87) plus synonyms. In this corpus colour is a function of shape (red = cylinder, blue = box), so a colour query is already answered by "cylinder" or "box" and no retrieval gain from colour can be measured here. Other additions are generic ("the robot's arm is extended") or wrong in ways the lexicon cannot see. Appending (decision 6) is therefore a hedge that keeps every template term searchable, not a measured improvement. **Revisit at the Phase 3 Tier-2 gate**: enable the VLM path only if it changes held-out Tier-2 ranking quality; otherwise keep `caption_source = template` everywhere. The claim could also be tested on a corpus whose visual variation (shapes, colours, lighting) is not determined by the physics facts.
+- Appending lengthens the English caption (template mean 54.1 words; A2 caption mean 34.8 words), which makes the 512-token window of `multilingual-e5-base` (ADR-0003) matter more than the 128-token window of the MiniLM fallback (judgement; not measured on appended captions).
+
+## Evidence weaknesses (read before relying on the numbers)
+
+1. **One labeller**, the evaluator, itself a language model. 30 captions were labelled (16 Qwen, 14 SmolVLM2; prompts A and B), with only **4 positives**; the checker's recall of 4/4 has a Wilson 95 % interval of [0.51, 1.0] (computed from the counts). A second set of 20 Qwen A2 captions has **no positives**, so it measures false positives only (0/20).
+2. **The strict support policy (rule R4: an event word needs its event token) was fixed after reading the 30 labelled captions** (a retrieval-consistency argument). The checker version pre-registered before labelling (v1, lenient: `GRASP_LOSS` also supported slip and drop) had recall 0.25 (TP 1, FN 3, precision 1.0). The strict v2 numbers (precision 1.0, recall 1.0) are therefore optimistic. Further rules were corrected after reading outputs (negation list scope, "task success" label wording, verbatim tokens, `lift-and-hold` not a grasp, `3D` not a number); dev samples used while tuning: sample index % 10 == 1 and A2 captions s000 to s011.
+3. **n = 100 per cell**, so the intervals are wide (A2 hard contradictions 1.0 to 8.5 %); the keyframe ablations are n = 20 per cell and support nothing beyond "no large effect". By stratum (A2) the 3 hard contradictions fall as 1 to 3 captions per cell: no stratum difference is detectable.
+4. **The facts given to the model are complete and the scenes simple** (2 robots, 2 shapes, one table), so a low contradiction rate largely measures paraphrasing the facts, not visual understanding. Visual grounding was checked only for object colour.
+5. **The checker is lexical**: it is blind to semantic nonsense and to claims phrased outside its lexicon (Quality flags against the labeller's "other error" mark (8 of 30, all SmolVLM2): precision 0.80, recall 0.50).
+6. **Timings were taken at load average 5 to 8** while holding the heavy lock: indicative, not benchmark-grade; the 12x gap to SmolVLM2 is far outside that noise. SmolVLM2 was run once with default `dtype=auto` on MPS (a different dtype or backend was not tried), so its speed and memory may be improvable; its caption quality would not be.
+7. Japanese captions were not evaluated (template-only by policy); the API baseline was not run.
+
+## Measurements / evidence
+
+All on the reference machine, 100 segments, 6 `third_person_cam` keyframes, greedy, `max_new_tokens = 96`; Wilson 95 % intervals; commands from `data/reports/p2-s3/README.md` (`run_all.sh main|ablation|speed|a2` under `scripts/heavy_lock.py`, then `evaluate.py`, `extra_stats.py`, `speed_report.py`, `score_checker.py`, `judge_check.py`, `judge_check2.py`, `qualitative.py`), run 2026-11-28. Raw: `summary.json`, `speed.json`, `paired_tests.json`, `checker_scores.json`, `scan_stats.json`, `eval_rows.jsonl`, `captions/*.jsonl`.
+
+| Option | Metric | Value | Command | Date |
+| :--- | :--- | :--- | :--- | :--- |
+| Qwen2-VL-2B-4bit, prompt A | hard contradiction / rejected / omitted events | 6/100 [2.8, 12.5] % / 33/100 [24.6, 42.7] % / 49 of 166 = 29.5 % | `bash data/reports/p2-s3/run_all.sh main; uv run --no-sync python data/reports/p2-s3/evaluate.py` | 2026-11-28 |
+| Qwen2-VL-2B-4bit, prompt B | same | 28/100 [20.1, 37.5] % / 59/100 [49.2, 68.1] % / 44 of 166 = 26.5 % | same | 2026-11-28 |
+| Qwen2-VL-2B-4bit, prompt A2 | same | 3/100 [1.0, 8.5] % / 8/100 [4.1, 15.0] % / 3 of 166 = 1.8 % | `bash data/reports/p2-s3/run_all.sh a2; ... evaluate.py` | 2026-11-28 |
+| Qwen A / B / A2 | quality flags; ids leaked (Q4); robot named; outcome stated | 31 (27 leaked) / 45 (37) / 5 (0); 19 % / 37 % / 79 %; 88 % / 77 % / 83 % | same | 2026-11-28 |
+| SmolVLM2-500M, A / B / A2 (A2 n = 20) | hard / rejected / events omitted | 10/100 / 56/100 / 41.0 %; 1/100 / 61/100 / 47.6 %; 2/20 / 9/20 / 4 of 28 | same | 2026-11-28 |
+| template baseline | hard flags by the checker | 0/100 [0, 3.7] %; soft flags 65 | `make_template.py; evaluate.py` | 2026-11-28 |
+| A vs B (Qwen), hard | paired exact McNemar | only-A 3, only-B 25, p = 3e-5 | `extra_stats.py` | 2026-11-28 |
+| A vs A2 (Qwen) | hard / quality, exact McNemar | hard 6 vs 3 discordant, p = 0.51; quality 30 only-A vs 4 only-A2, p = 1e-5 | `extra_stats.py` | 2026-11-28 |
+| Qwen A2 hard contradictions by stratum | rates | success true 0/20, false 3/80; no events 0/27, events 3/73; event_phase 2/50, sliding_2s 1/50; franka 1/50, ur5e 2/50; failure mode none, slip, timeout 0/20 each, drop 1/20, collision 2/20 | `evaluate.py` | 2026-11-28 |
+| checker vs 30 manual labels (4 positives, 1 labeller) | v2 strict P / R; v1 lenient P / R | 1.0 / 1.0 (TP 4, FP 0, FN 0, TN 26); 1.0 / 0.25 (TP 1, FN 3) | `score_checker.py` | 2026-11-28 |
+| checker vs 20 manual A2 labels | false positives | 0/20 (no positives) | same | 2026-11-28 |
+| local judge Qwen2.5-3B-Instruct-4bit | kappa vs manual labels: direct judge / claim extractor | 0.07 (precision 0.17, n = 30) / 0.30 (precision 0.31, n = 25 usable; 12 of 314 extractions failed validation) | `judge_check.py`, `judge_check2.py` | 2026-11-28 |
+| local judge vs checker | positive rate | direct judge 72 % of 200 Qwen captions; extractor 24 % of 100 A2 captions against 3 % for the checker | same | 2026-11-28 |
+| Qwen2-VL | s per caption mean (median, p95), prompt A2 / A | 0.399 (0.403, 0.548) / 0.374 (0.367, 0.514) | `bash run_all.sh speed; speed_report.py` | 2026-11-28 |
+| Qwen2-VL (n = 20, prompt A) | s per caption, 4 / 6 / 8 frames, 3+3 mixed | 0.419 / 0.383 / 0.610 / 0.533 | `bash run_all.sh ablation; speed_report.py` | 2026-11-28 |
+| Qwen2-VL | prefill 4 / 8 frames; decode tokens/s 4 / 8 frames | 0.153 / 0.251 s; 350 / 276 | `bash run_all.sh speed` | 2026-11-28 |
+| Qwen2-VL | peak RSS; MLX active / peak; load (4 runs); errors or timeouts | 1.96 GB; 1.19 / 2.37 GB (0.001 GB after `close()`); 3.4 to 10.0 s; 0 of 460 captions | `run_captions.py` meta | 2026-11-28 |
+| SmolVLM2 | s per caption (A); MPS driver memory; drift first 20 to last 20 captions | 4.888 s; 8.9 GB after 200 captions, 17.2 GB max; 3.65 to 4.74 s | same | 2026-11-28 |
+| Projection, 20k episodes, 10 % rendered | Qwen2-VL, all eligible / `event_phase` only | 24,174 captions 2.68 h / 9,422 captions 1.04 h (12.09 / 4.71 eligible segments per rendered episode, 540 rendered episodes) | `build_sample.py` (`scan_stats.json`), `speed_report.py` | 2026-11-28 |
+| Retrieval value (10 segments, qualitative; A2) | what the VLM caption adds over the template | object colour in 87 of 100 captions (87 of 87 correct; colour is determined by shape here); drops mass, friction, disturbance, path and slip-speed numbers (template 54.1 words mean, A2 34.8) | `qualitative.py --variant A2 --seed 11` | 2026-11-28 |
+
+## Follow-ups
+
+- [ ] P2-05f1 (dev-ml): honour `CaptionRequest.prompt` in `providers/_generative.py` and the `hf_local` / `mlx_local` captioners, with tests.
+- [ ] P2-06 (dev-pipeline): `pipeline/vlm_captioner.py` with keyframe selection, prompt A2, the post-check of this ADR, template fallback, rejection reasons in the run manifest, append rule; port `checker.py` and the labelled captions as unit-test fixtures.
+- [ ] Orchestrator: apply the `captioner` row of `configs/providers.yaml` when the VLM path is first enabled.
+- [ ] Phase 3 gate: measure whether enabling VLM captions changes Tier-2 (judge) held-out ranking quality; if not, keep `caption_source = template` for all segments.
+- [ ] Optional: a second labeller on the 50 labelled captions; re-run the check on a corpus with visual variation not determined by the physics facts.
+
+## Related
+
+- Tasks: P2-S3 (this bake-off), P2-05f1 (prompt override), P2-06 (VLM captioner), P2-05 (template captions, finished)
+- Spec sections: CLAUDE.md 2.2, 4.4 item 3, 4.5, 9.2, 10.8; risk R-4
+- Other ADRs: ADR-0003 (embedders: the text embedder sees the final caption), ADR-0010 (candidate contract; captions feed `bm25_caption` and `cos_text_caption`); decision D-021 in `docs/plans/decisions.md`
