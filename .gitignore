@@ -242,3 +242,48 @@ mlartifacts/
 **/.DS_Store
 .claude/settings.local.json
 .import_linter_cache/
+
+# Secrets and local credentials (".env" and ".env.*" are covered above)
+*.pem
+*.key
+
+# Model weights and checkpoints: models live in the Hugging Face cache or under data/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
+*.onnx
+
+# Stray run artifacts in the repository root. Everything real belongs under data/.
+# (Anchored on purpose: tests/fixtures/ holds small committed Zarr/Parquet/JSON fixtures.)
+/*.parquet
+/*.npz
+/*.npy
+/*.mp4
+/*.zip
+/*.h5
+/*.hdf5
+/*.duckdb
+/*.zarr/
+/exports/
+
+# Browser smoke tests (Playwright)
+test-results/
+playwright-report/
+blob-report/
+
+# Editors and temporary files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Claude Code local state (the shared agent definitions in .claude/agents/ are committed)
+.claude/scheduled_tasks.lock
+.claude/*.local.*
