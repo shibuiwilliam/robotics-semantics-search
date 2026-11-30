@@ -1,0 +1,88 @@
+# OPTIONAL services for Phase 5 (CLAUDE.md sections 3.3 and 7). Nothing in the default local
+# setup needs Docker. Start only what you need, and stop it afterwards:
+#
+#   docker compose --profile vespa up -d --wait
+#   docker compose --profile s3 up -d --wait
+#   docker compose --profile clickhouse up -d --wait
+#   docker compose --profile vespa --profile s3 --profile clickhouse down        # keeps volumes
+#
+# Every port is published on 127.0.0.1 only. Images are pinned by digest; update a digest only
+# together with the tests that run against it.
+
+name: robosearch
+
+services:
+  vespa:
+    # Vespa 8.796.11
+    image: vespaengine/vespa@sha256:0b049bedfff829c4df34503b521796e4b6d5415b96e70710278d9fa0101e192b
+    profiles: [vespa]
+    hostname: robosearch-vespa
+    ports:
+      - "127.0.0.1:8080:8080" # query and document API
+      - "127.0.0.1:19071:19071" # config server (application deployment)
+    volumes:
+      - vespa-var:/opt/vespa/var
+    mem_limit: 8g
+    healthcheck:
+      # The config server answers first; the container port 8080 only after an application is deployed.
+      test: ["CMD", "curl", "-fsS", "http://localhost:19071/state/v1/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  s3:
+    # SeaweedFS 4.53, standing in for MinIO (D-043). Anonymous access; local development only.
+    image: chrislusf/seaweedfs@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
+    profiles: [s3]
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=8333
+      - -master.volumeSizeLimitMB=1024
+      - -volume.max=32
+      - -master.telemetry=false # SeaweedFS reports usage statistics by default
+    ports:
+      - "127.0.0.1:8333:8333" # S3 API
+    volumes:
+      - s3-data:/data
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9333/cluster/status"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+
+  clickhouse:
+    # ClickHouse 26.11.5.8
+    image: clickhouse/clickhouse-server@sha256:32c69c954eaaf66b5a37522f9883b918131f126209caa913af97b81f705d2da9
+    profiles: [clickhouse]
+    environment:
+      # Throw-away credentials for a loopback-only development server; override from the environment.
+      CLICKHOUSE_USER: ${ROBOSEARCH_CLICKHOUSE_USER:-robosearch}
+      CLICKHOUSE_PASSWORD: ${ROBOSEARCH_CLICKHOUSE_PASSWORD:-robosearch-local}
+      CLICKHOUSE_DB: robosearch
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    ports:
+      - "127.0.0.1:8123:8123" # HTTP interface
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      # ClickHouse sends crash reports by default.
+      - ./docker/clickhouse/disable-reporting.xml:/etc/clickhouse-server/config.d/disable-reporting.xml:ro
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+
+volumes:
+  vespa-var:
+  s3-data:
+  clickhouse-data:

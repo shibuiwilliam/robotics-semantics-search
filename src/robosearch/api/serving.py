@@ -14,7 +14,9 @@ imports L5, so the L5 ``LTRReranker`` and the DTW hook meet the orchestrator her
   (``ship_config | pointer_invalid | demoted | rrf_fallback | not_promoted``), shown by
   ``/v1/health`` as ``SkippedModel``; one the reranker rejects is ``rejected``. A broken pointer
   or model never stops startup; a broken reranker / logger configuration disables LTR (identity
-  order) with a note, it does not stop the app either. Candidate roots are never read.
+  order) with a note, it does not stop the app either. Candidate roots are never read. The
+  reranker is told the lexical scorer the backend declares (ADR-0014): a model trained on another
+  scorer's features is refused (``rejected``, RRF order).
 * **A/B split** (D-11): when a pointer carries an experiment, one ``LTRReranker`` per arm (both
   writing to the shared feature log) behind an ``api.ab.AbReranker``; profiles without an
   experiment use the base (treatment) reranker. Without an experiment the wired reranker is the
@@ -52,9 +54,18 @@ imports L5, so the L5 ``LTRReranker`` and the DTW hook meet the orchestrator her
   answers 503 and ``/v1/health`` says why. Without a feature log the feedback cannot be used for
   training (D-3): logged here and shown by ``/v1/health``.
 
+* **Log mirror** (ADR-0016, :func:`wire_mirror`): only with ``Settings.log_sink = clickhouse``.
+  A ``LogShipper`` over a ``ClickHouseLogSink`` becomes the ``on_partition`` listener of the
+  feature log and of the feedback sink built here (a caller-injected sink or reranker is left
+  alone). Nothing waits for the server: the tables are prepared in a daemon thread, a sink that
+  cannot be built is one warning and the app starts without the mirror, and what was not
+  delivered is sent later by ``robosearch logs sync``. ``/v1/health`` shows whether it is on, why
+  not, and the shipper's counters (:func:`mirror_health`).
+
 Shutdown closers are returned in start order and ``Services.close`` runs them reversed, after the
 orchestrator: ``orchestrator -> reranker.close() (both A/B arms) -> logger.close() -> feedback
-sink.close() -> DTW (stop prewarm, clear cache)`` and then the embedders and the backend.
+sink.close() -> log shipper (bounded) -> mirror sink -> DTW (stop prewarm, clear cache)`` and then
+the embedders and the backend.
 """
 
 from __future__ import annotations
@@ -88,13 +99,15 @@ from robosearch.api.models import (
     DemotionHealth,
     ExperimentHealth,
     LastGateHealth,
+    LogMirrorHealth,
     ModelSkipCode,
     ProfileServingHealth,
     RestoredModelHealth,
     ServedVerdictHealth,
 )
 from robosearch.api.recording import recording_allowed
-from robosearch.index.base import IndexBackend
+from robosearch.index.base import IndexBackend, backend_scorer_id
+from robosearch.ltr.base import LogSink, PartitionListener, PartitionShipper
 from robosearch.ltr.exporter import list_models
 from robosearch.ltr.feature_logger import FeatureLogger, load_logger_config
 from robosearch.ltr.promotion import (
@@ -111,6 +124,7 @@ from robosearch.ltr.ranker import LTRReranker, RankerConfigError, load_ranker_co
 from robosearch.ltr.ship import load_ship_config
 from robosearch.ltr.trainer import TrainedModel
 from robosearch.schemas import (
+    LEXICAL_SCORER_TANTIVY,
     CandidatePayload,
     FeedbackSink,
     ParsedSearchPlan,
@@ -122,9 +136,10 @@ from robosearch.schemas import (
     TsMatch,
     uri_from_local_path,
 )
+from robosearch.schemas.errors import LogSinkError
 from robosearch.search.dtw_reranker import make_dtw_attach
 from robosearch.search.ranker import IdentityReranker, QueryContext, Reranker
-from robosearch.settings import Settings
+from robosearch.settings import LogSinkKind, ServiceConfigError, Settings
 from robosearch.storage.export import DatasetExporter, load_export_config
 
 __all__ = [
@@ -136,6 +151,7 @@ __all__ = [
     "FallbackProfile",
     "FeedbackWiring",
     "LtrWiring",
+    "MirrorWiring",
     "ModelSkipCode",
     "PrewarmHandle",
     "PrewarmReport",
@@ -150,6 +166,7 @@ __all__ = [
     "dtw_cache_entries",
     "episode_uris",
     "experiment_lines",
+    "mirror_health",
     "promotion_health",
     "reranker_stats",
     "resolve_ship",
@@ -158,6 +175,7 @@ __all__ = [
     "wire_export",
     "wire_feedback",
     "wire_ltr",
+    "wire_mirror",
 ]
 
 _log = logging.getLogger(__name__)
@@ -524,23 +542,38 @@ def _build_reranker(
     logger: FeatureLogger | None,
     skipped: list[SkippedModel],
     arm: ArmName = "served",
+    *,
+    scorer_id: str | None = LEXICAL_SCORER_TANTIVY,
 ) -> LTRReranker:
-    """``LTRReranker`` over ``models``; one the reranker rejects is skipped, not fatal."""
+    """``LTRReranker`` over ``models`` for a backend with the lexical scorer ``scorer_id``; a
+    model the reranker rejects or refuses is skipped, not fatal."""
     ranker_config = load_ranker_config()  # a broken config raises here, before any blame is placed
+
+    def build(usable: dict[RankingProfile, TrainedModel], log: FeatureLogger | None) -> LTRReranker:
+        return LTRReranker(
+            models=usable, logger=log, config=ranker_config, backend_scorer_id=scorer_id
+        )
+
     try:
-        return LTRReranker(models=models, logger=logger, config=ranker_config)
+        reranker = build(models, logger)
     except RankerConfigError:
-        usable: dict[RankingProfile, TrainedModel] = {}
+        accepted: dict[RankingProfile, TrainedModel] = {}
         for profile, model in models.items():
             try:
-                LTRReranker(models={profile: model}, config=ranker_config).close()
+                probe = build({profile: model}, None)
             except RankerConfigError as exc:
                 reason = scrub(str(exc), limit=_MAX_REASON)
                 skipped.append(SkippedModel(profile.value, "rejected", reason, arm))
                 _log.warning("skipping the %s %s model (rejected): %s", profile.value, arm, reason)
             else:
-                usable[profile] = model
-        return LTRReranker(models=usable, logger=logger, config=ranker_config)
+                probe.close()
+                accepted[profile] = model
+        reranker = build(accepted, logger)
+    for profile, refusal in reranker.refused_models.items():  # logged by the reranker
+        skipped.append(
+            SkippedModel(profile.value, "rejected", scrub(refusal, limit=_MAX_REASON), arm)
+        )
+    return reranker
 
 
 def _version_of(reranker: object, profile: RankingProfile) -> str | None:
@@ -554,14 +587,17 @@ def _build_arms(
     resolution: ServingResolution,
     logger: FeatureLogger | None,
     skipped: list[SkippedModel],
+    scorer_id: str | None,
 ) -> LTRReranker | AbReranker:
     """The base reranker, wrapped in an A/B split when the resolution holds experiments."""
-    treatment = _build_reranker(resolution.served_models(), logger, skipped)
+    treatment = _build_reranker(resolution.served_models(), logger, skipped, scorer_id=scorer_id)
     experiments = resolution.experiments()
     if not experiments:
         return treatment
     try:
-        control = _build_reranker(resolution.control_models(), logger, skipped, "control")
+        control = _build_reranker(
+            resolution.control_models(), logger, skipped, "control", scorer_id=scorer_id
+        )
     except BaseException:
         treatment.close()
         raise
@@ -684,8 +720,17 @@ def _log_promotion_warnings(loaded: ServingResolution, ledger_path: Path) -> Non
         )
 
 
-def wire_ltr(settings: Settings, config: LtrServingConfig) -> LtrWiring:
+def wire_ltr(
+    settings: Settings,
+    config: LtrServingConfig,
+    *,
+    scorer_id: str | None = LEXICAL_SCORER_TANTIVY,
+    on_partition: PartitionListener | None = None,
+) -> LtrWiring:
     """Build the L5 reranker and its feature logger per ``config`` (never raises).
+
+    ``scorer_id``: the lexical scorer of the serving backend (``index.base.backend_scorer_id``;
+    ``None``: undeclared, no model may score). ``on_partition``: the log mirror's listener.
 
     The pointers under the models directory are resolved ONCE, here (ADR-0013 D-7): what they name
     is what is served until the next start; there is no fallback to "latest" or to a previous
@@ -726,7 +771,9 @@ def wire_ltr(settings: Settings, config: LtrServingConfig) -> LtrWiring:
             try:
                 logger_config = load_logger_config()
                 logger = _RequestGatedFeatureLogger(
-                    settings.data_dir / logger_config.log_root, logger_config
+                    settings.data_dir / logger_config.log_root,
+                    logger_config,
+                    on_partition=on_partition,
                 )
             except Exception as exc:
                 off = scrub(
@@ -734,7 +781,7 @@ def wire_ltr(settings: Settings, config: LtrServingConfig) -> LtrWiring:
                 )
                 _log.warning("%s", off)
                 note = off if note is None else f"{note}; {off}"
-        reranker = _build_arms(resolution, logger, skipped)
+        reranker = _build_arms(resolution, logger, skipped, scorer_id)
         loaded = _as_loaded(resolution, reranker, skipped)
         ship_state = _loaded_state(status, loaded, reranker, skipped)
         _log_promotion_warnings(loaded, ledger_path)
@@ -774,20 +821,109 @@ class FeedbackWiring:
     note: str | None = None
 
 
-def wire_feedback(settings: Settings, config: FeedbackServingConfig) -> FeedbackWiring:
-    """Open the L5 feedback log under ``settings.feedback_logs_dir`` (never raises)."""
+def wire_feedback(
+    settings: Settings,
+    config: FeedbackServingConfig,
+    *,
+    on_partition: PartitionListener | None = None,
+) -> FeedbackWiring:
+    """Open the L5 feedback log under ``settings.feedback_logs_dir`` (never raises).
+    ``on_partition``: the log mirror's listener."""
     if not config.enabled:
         return FeedbackWiring(note=_FEEDBACK_DISABLED)
     try:
         # imported here so that a broken feedback log only switches feedback off
         from robosearch.ltr.feedback_log import FeedbackLogSink
 
-        sink: FeedbackSink = FeedbackLogSink(settings.feedback_logs_dir)
+        sink: FeedbackSink = FeedbackLogSink(settings.feedback_logs_dir, on_partition=on_partition)
     except Exception as exc:
         note = scrub(f"feedback is unavailable: {type(exc).__name__}: {exc}", limit=_MAX_REASON)
         _log.error("%s", note)
         return FeedbackWiring(note=note)
     return FeedbackWiring(sink)
+
+
+# --------------------------------------------------------------------------------- log mirror
+@dataclass(frozen=True, slots=True)
+class MirrorWiring:
+    """The optional log mirror of a server. ``closers`` are in start order (they must be appended
+    before the closers of every log writer); ``configured``: the settings ask for a mirror;
+    ``note`` (scrubbed) says why a configured one is off."""
+
+    on_partition: PartitionListener | None = None
+    closers: tuple[Callable[[], None], ...] = ()
+    shipper: PartitionShipper | None = None
+    note: str | None = None
+    configured: bool = False
+
+
+def _mirror_error(exc: BaseException) -> str:
+    """The type, plus the message only of the errors whose contract keeps secrets out of it."""
+    if isinstance(exc, (LogSinkError, ServiceConfigError)):
+        return scrub(f"{type(exc).__name__}: {exc}", limit=_MAX_REASON)
+    return type(exc).__name__
+
+
+def _prepare_tables(sink: LogSink, closing: threading.Event) -> None:
+    try:
+        sink.ensure_schema()
+    except Exception as exc:
+        if closing.is_set():  # the server stopped first: nothing to report
+            _log.debug("preparing the log mirror tables ended with %s", type(exc).__name__)
+            return
+        _log.warning(
+            "the log mirror tables could not be prepared (%s); the local logs are complete and "
+            "`robosearch logs sync` creates the tables and sends what was missed",
+            _mirror_error(exc),
+        )
+
+
+def wire_mirror(settings: Settings) -> MirrorWiring:
+    """Build the ClickHouse mirror when ``settings.log_sink`` asks for it (never raises, never
+    waits for the server)."""
+    if settings.log_sink is not LogSinkKind.CLICKHOUSE:
+        return MirrorWiring()
+    sink: LogSink | None = None
+    try:
+        # imported only here: the default server needs neither the module nor the extra
+        from robosearch.ltr.clickhouse_sink import ClickHouseLogSink
+        from robosearch.ltr.log_sink import LogShipper
+
+        sink = ClickHouseLogSink.from_settings(settings)  # does not connect
+        shipper = LogShipper(sink)
+        closing = threading.Event()
+        threading.Thread(
+            target=_prepare_tables, args=(sink, closing), name="log-mirror-schema", daemon=True
+        ).start()
+    except Exception as exc:
+        note = f"the log mirror is off: {_mirror_error(exc)}"
+        _log.warning("%s", note)
+        if sink is not None:
+            sink.close()
+        return MirrorWiring(note=note, configured=True)
+
+    def close_sink(sink: LogSink = sink) -> None:
+        closing.set()
+        sink.close()
+
+    return MirrorWiring(shipper.submit, (close_sink, shipper.close), shipper, configured=True)
+
+
+def mirror_health(mirror: MirrorWiring) -> LogMirrorHealth:
+    """The mirror block of ``/v1/health`` (never raises; counters only, no secret, no path)."""
+    stats: dict[str, int] | None = None
+    if mirror.shipper is not None:
+        try:
+            counters = asdict(mirror.shipper.stats())
+            stats = {name: int(v) for name, v in counters.items() if isinstance(v, int)}
+        except Exception as exc:  # health must answer even when the mirror is broken
+            _log.warning("the log mirror counters cannot be read: %s", type(exc).__name__)
+    return LogMirrorHealth(
+        configured=mirror.configured,
+        active=mirror.shipper is not None,
+        note=mirror.note,
+        stats=stats,
+    )
 
 
 # ------------------------------------------------------------------------------------- export
@@ -1039,6 +1175,7 @@ class ServingInfo:
     feedback_note: str | None = None
     loaded: ServingResolution | None = None
     ledger_path: Path | None = None
+    mirror: MirrorWiring = field(default_factory=lambda: MirrorWiring())
 
 
 @dataclass(slots=True)
@@ -1063,9 +1200,10 @@ def build_serving(
     reranker: Reranker | None = None,
     feedback_sink: FeedbackSink | None = None,
 ) -> Wired:
-    """Wire DTW + LTR + feedback for the default services. ``reranker`` (given by the caller, who
-    owns it) suppresses the LTR wiring; DTW is wired either way. ``feedback_sink`` (also owned by
-    the caller) replaces the default sink unless feedback is disabled. Never raises."""
+    """Wire DTW + LTR + feedback (+ the optional log mirror) for the default services.
+    ``reranker`` (given by the caller, who owns it) suppresses the LTR wiring; DTW is wired either
+    way. ``feedback_sink`` (also owned by the caller) replaces the default sink unless feedback is
+    disabled. Models are bound to the lexical scorer ``backend`` declares. Never raises."""
     info = ServingInfo()
     closers: list[Callable[[], None]] = []
 
@@ -1096,10 +1234,14 @@ def build_serving(
 
         closers.append(close_dtw)
 
+    mirror = wire_mirror(settings)
+    info.mirror = mirror
+    closers.extend(mirror.closers)  # appended first: closed AFTER every log writer
+
     if feedback_sink is not None and config.feedback.enabled:
         info.feedback = feedback_sink
     else:
-        feedback = wire_feedback(settings, config.feedback)
+        feedback = wire_feedback(settings, config.feedback, on_partition=mirror.on_partition)
         info.feedback = feedback.sink
         info.feedback_note = feedback.note
         if feedback.sink is not None:  # appended first: closed AFTER the reranker and logger
@@ -1107,7 +1249,12 @@ def build_serving(
 
     chosen = reranker
     if reranker is None:
-        wiring = wire_ltr(settings, config.ltr)
+        wiring = wire_ltr(
+            settings,
+            config.ltr,
+            scorer_id=backend_scorer_id(backend),
+            on_partition=mirror.on_partition,
+        )
         info.logger = wiring.logger
         info.skipped_models = wiring.skipped
         info.ltr_note = wiring.note

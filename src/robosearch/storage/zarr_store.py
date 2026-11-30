@@ -1,6 +1,6 @@
 """Raw Stream (Tier 3) Zarr store: layout writer and time-slice reader (CLAUDE.md 4.1).
 
-L2: imports ``schemas``, ``storage.uri``, ``storage.lake_paths`` and third-party ``zarr`` /
+L2: imports ``schemas``, other ``storage`` modules and third-party ``zarr`` /
 ``numpy`` only. A thin typed wrapper so ``pyright --strict`` stays meaningful; callers never
 touch ``zarr`` objects.
 
@@ -28,8 +28,8 @@ Invariants honoured here:
 * 3 (``.copy()`` buffered views): :meth:`EpisodeArrays.from_buffers` copies every caller buffer;
   the writer streams into Zarr and keeps no reference to caller memory.
 * 10 (resource safety): :class:`TelemetryReader` is a context manager.
-* 14 (storage via ``StorageURI``): every entry point takes a URI. Only ``file://`` is
-  implemented; other schemes raise :class:`~robosearch.storage.uri.StorageError` (Phase 5).
+* 14 (storage via ``StorageURI``): every entry point takes a URI. ``file://`` and ``s3://`` are
+  implemented; other schemes raise :class:`~robosearch.storage.uri.StorageError`.
 
 Atomicity: an episode is written into a hidden sibling directory ``.<8 hex>.tmp`` (the same
 naming ``storage.uri.list_dir`` hides) and published with ``os.rename``; an overwrite first moves
@@ -38,6 +38,15 @@ previous complete episode or the new complete episode, never a partial one. A pr
 SIGKILL cannot clean up and leaves an invisible ``.<8 hex>.tmp`` directory (harmless; delete it).
 Re-writing an episode replaces everything, including ``frame_timestamps_sec`` (the old video no
 longer matches the new telemetry).
+
+Object stores (ADR-0015) have no rename. The store is written locally by the same writer (so the
+stored bytes equal the local ones) and published with ``storage.uri.publish_tree``: the root
+``zarr.json`` is the commit marker, deleted first and uploaded last, so a killed writer leaves
+objects that read as "no such episode" and an overwrite goes old, absent, new. One camera of
+``frame_timestamps_sec`` is committed the same way by its own ``zarr.json``. Readers go through
+``storage._remote_zarr``: a reader sees exactly the object versions that existed when it was
+opened, and an object replaced or deleted under it raises ``StorageError`` (never a mix of old
+and new data, never zeros for a vanished chunk).
 
 NaN policy: ``time`` must be finite and strictly increasing. The other arrays are stored as
 given (a diverged rollout legitimately contains non-finite values); the 50 Hz block mean of
@@ -48,12 +57,14 @@ confined to its own block.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import math
 import os
 import re
 import secrets
 import shutil
+import tempfile
 from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,7 +79,7 @@ from zarr.codecs import BloscCodec
 from zarr.core.array import AsyncArray
 from zarr.core.group import AsyncGroup
 from zarr.core.sync import sync
-from zarr.storage import LocalStore
+from zarr.storage import FsspecStore, LocalStore
 
 from robosearch.schemas.episode import ULID_PATTERN
 from robosearch.schemas.raw import (
@@ -80,9 +91,10 @@ from robosearch.schemas.raw import (
     ZARR_FRAME_TIMESTAMPS_GROUP,
     ZARR_OPTIONAL_ARRAY_NAMES,
 )
-from robosearch.schemas.uri import is_local, local_path_from_uri, validate_storage_uri
+from robosearch.storage import _s3
+from robosearch.storage._remote_zarr import RemoteTree
 from robosearch.storage.lake_paths import CAMERA_PATTERN
-from robosearch.storage.uri import StorageError
+from robosearch.storage.uri import exists, join, local_store_path, publish_tree, upload
 
 __all__ = [
     "CANONICAL_50HZ_CHUNK",
@@ -115,7 +127,7 @@ def _open_group(store: LocalStore, mode: str, *, zarr_format: int | None = None)
     return cast("zarr.Group", _ZARR.open_group(store=store, mode=mode, zarr_format=zarr_format))
 
 
-async def _open_group_async(store: LocalStore) -> AsyncGroup:
+async def _open_group_async(store: LocalStore | FsspecStore) -> AsyncGroup:
     return cast("AsyncGroup", await _ZARR_ASYNC.open_group(store=store, mode="r"))
 
 
@@ -323,16 +335,6 @@ def _check_columns(name: str, arr: NDArray[Any], columns: int) -> None:
 
 
 # ------------------------------------------------------------------------------------ paths
-def _local_dir(uri: str) -> Path:
-    """Local directory of a ``file://`` store URI; other schemes are not implemented yet."""
-    validate_storage_uri(uri)
-    if not is_local(uri):
-        raise StorageError(
-            f"remote Zarr stores ({uri.split('://', 1)[0]}://) are not implemented before Phase 5"
-        )
-    return local_path_from_uri(uri)
-
-
 def _temp_sibling(target: Path) -> Path:
     return target.parent / f".{secrets.token_hex(4)}.tmp"
 
@@ -374,10 +376,11 @@ def sweep_temp_entries(episode_dir_uri: str) -> int:
     would otherwise accumulate and, if hashed, make a resumed build differ from a clean one.
     Call it only while no writer is active for this episode (an in-flight temp would be
     destroyed). Returns the number of top-level entries removed; a missing directory is not an
-    error (returns 0). Real data never matches the pattern and is left untouched.
+    error (returns 0). Real data never matches the pattern and is left untouched. An object
+    store has no temp entries (writers stage locally): returns 0.
     """
-    base = _local_dir(episode_dir_uri)
-    if not base.is_dir():
+    base = local_store_path(episode_dir_uri)
+    if base is None or not base.is_dir():
         return 0
     removed = 0
     for root, dirs, files in os.walk(base):
@@ -426,9 +429,9 @@ def write_episode(
     ``canonical_50hz`` is derived here from ``arrays.canonical`` (a caller-supplied value was
     already checked for consistency by :class:`EpisodeArrays`). ``extra_attrs`` (JSON values)
     are stored as root attributes; the layout's own keys are reserved. Nothing is created at
-    ``uri`` unless the whole episode was written.
+    ``uri`` unless the whole episode was written (remote: see the module docstring).
     """
-    target = _local_dir(uri)
+    target = local_store_path(uri)
     if not _ULID.fullmatch(episode_id):
         raise ValueError(f"episode_id is not a valid ULID: {episode_id!r}")
     if not math.isfinite(timestep_sec) or timestep_sec <= 0.0:
@@ -445,37 +448,47 @@ def write_episode(
         "contact_summary_columns": list(CONTACT_SUMMARY_COLUMNS),
         **extra,
     }
-    canonical_50hz = block_mean_downsample(arrays.canonical)
-
+    if target is None:
+        with tempfile.TemporaryDirectory(prefix="robosearch-zarr-") as scratch:
+            staged = Path(scratch) / "telemetry.zarr"
+            _write_store(staged, arrays, attrs)
+            publish_tree(staged, uri)
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = _temp_sibling(target)
     try:
-        with LocalStore(tmp) as store:
-            root = _open_group(store, "w", zarr_format=3)
-            root.attrs.update(attrs)
-            _write_array(root, "time", arrays.time, chunk_rows=STEPS_PER_CHUNK, dtype="float64")
-            for name in _STANDARD_500HZ:
-                data: F32 = getattr(arrays, name)
-                _write_array(root, name, data, chunk_rows=STEPS_PER_CHUNK, dtype="float32")
-            optional: dict[str, F32 | None] = {
-                "mocap_pos": arrays.mocap_pos,
-                "mocap_quat": arrays.mocap_quat,
-            }
-            assert set(optional) == set(ZARR_OPTIONAL_ARRAY_NAMES)
-            for name, mocap in optional.items():
-                if mocap is not None:
-                    _write_array(root, name, mocap, chunk_rows=STEPS_PER_CHUNK, dtype="float32")
-            _write_array(
-                root,
-                _CANONICAL_50HZ,
-                canonical_50hz,
-                chunk_rows=CANONICAL_50HZ_CHUNK,
-                dtype="float32",
-            )
+        _write_store(tmp, arrays, attrs)
         publish_dir(tmp, target)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+
+
+def _write_store(path: Path, arrays: EpisodeArrays, attrs: Mapping[str, JsonValue]) -> None:
+    """Write the complete telemetry store into the new local directory ``path``."""
+    canonical_50hz = block_mean_downsample(arrays.canonical)
+    with LocalStore(path) as store:
+        root = _open_group(store, "w", zarr_format=3)
+        root.attrs.update(attrs)
+        _write_array(root, "time", arrays.time, chunk_rows=STEPS_PER_CHUNK, dtype="float64")
+        for name in _STANDARD_500HZ:
+            data: F32 = getattr(arrays, name)
+            _write_array(root, name, data, chunk_rows=STEPS_PER_CHUNK, dtype="float32")
+        optional: dict[str, F32 | None] = {
+            "mocap_pos": arrays.mocap_pos,
+            "mocap_quat": arrays.mocap_quat,
+        }
+        assert set(optional) == set(ZARR_OPTIONAL_ARRAY_NAMES)
+        for name, mocap in optional.items():
+            if mocap is not None:
+                _write_array(root, name, mocap, chunk_rows=STEPS_PER_CHUNK, dtype="float32")
+        _write_array(
+            root,
+            _CANONICAL_50HZ,
+            canonical_50hz,
+            chunk_rows=CANONICAL_50HZ_CHUNK,
+            dtype="float32",
+        )
 
 
 def write_frame_timestamps(
@@ -492,7 +505,7 @@ def write_frame_timestamps(
     is given ``abs(ts[k] - k / fps) <= timestep / 2``. Replaces an existing camera atomically
     (idempotent). ``FileNotFoundError`` if the episode does not exist.
     """
-    store_dir = _local_dir(uri)
+    store_dir = local_store_path(uri)
     if not _CAMERA.fullmatch(camera):
         raise ValueError(f"camera must match {CAMERA_PATTERN}, got {camera!r}")
     _require_dtype("timestamps_sec", timestamps_sec, np.float64)
@@ -528,24 +541,44 @@ def write_frame_timestamps(
                     f"{timestep / 2.0:.6g} s"
                 )
 
+    if store_dir is None:
+        _publish_remote_timestamps(uri, camera, stamps)
+        return
     with LocalStore(store_dir) as store:
         root = _open_group(store, "r+")
         root.require_group(ZARR_FRAME_TIMESTAMPS_GROUP)
     group_dir = store_dir / ZARR_FRAME_TIMESTAMPS_GROUP
     tmp = _temp_sibling(store_dir)
     try:
-        with LocalStore(tmp) as tmp_store:
-            array = _create_array(
-                tmp_store,
-                shape=stamps.shape,
-                chunks=(stamps.shape[0],),
-                dtype="float64",
-            )
-            array[...] = stamps
+        _write_timestamps_array(tmp, stamps)
         publish_dir(tmp, group_dir / camera)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+
+
+def _write_timestamps_array(path: Path, stamps: F64) -> None:
+    """The one-chunk array of one camera as a standalone store in the new directory ``path``."""
+    with LocalStore(path) as store:
+        array = _create_array(store, shape=stamps.shape, chunks=(stamps.shape[0],), dtype="float64")
+        array[...] = stamps
+
+
+def _publish_remote_timestamps(uri: str, camera: str, stamps: F64) -> None:
+    """Remote twin of the local publish: the group metadata is created if absent, then the camera
+    array is published as a tree (old ``zarr.json`` removed first, chunk before ``zarr.json``)."""
+    group = join(uri, ZARR_FRAME_TIMESTAMPS_GROUP)
+    group_marker = join(group, "zarr.json")
+    with tempfile.TemporaryDirectory(prefix="robosearch-zarr-") as scratch:
+        if not exists(group_marker):
+            parent_dir = Path(scratch) / "parent"
+            with LocalStore(parent_dir) as store:
+                root = _open_group(store, "w", zarr_format=3)
+                root.require_group(ZARR_FRAME_TIMESTAMPS_GROUP)
+            upload(parent_dir / ZARR_FRAME_TIMESTAMPS_GROUP / "zarr.json", group_marker)
+        staged = Path(scratch) / camera
+        _write_timestamps_array(staged, stamps)
+        publish_tree(staged, join(group, camera))
 
 
 # ------------------------------------------------------------------------------------ reader
@@ -579,36 +612,51 @@ class TelemetryReader:
     """
 
     def __init__(self, uri: str) -> None:
-        path = _local_dir(uri)
-        if not (path / "zarr.json").is_file():
-            raise FileNotFoundError(f"no telemetry.zarr at {uri}")
+        path = local_store_path(uri)
         self._uri = uri
-        self._store: LocalStore | None = LocalStore(path, read_only=True)
+        self._remote: RemoteTree | None = None
+        self._store: LocalStore | FsspecStore | None
+        if path is None:
+            self._remote = RemoteTree(uri)  # FileNotFoundError unless committed
+            self._store = self._remote.store
+        elif not (path / "zarr.json").is_file():
+            raise FileNotFoundError(f"no telemetry.zarr at {uri}")
+        else:
+            self._store = LocalStore(path, read_only=True)
         try:
-            self._group: AsyncGroup = sync(_open_group_async(self._store))
+            with self._errors():
+                self._group: AsyncGroup = sync(_open_group_async(self._store))
             layout = self._group.attrs.get("layout")
             if layout != LAYOUT_VERSION:
                 raise ValueError(
                     f"{uri}: unsupported Zarr layout {layout!r}, expected {LAYOUT_VERSION!r}"
                 )
             self._arrays: dict[str, AsyncArray[Any]] = {}
-            time = np.array(sync(self._array("time").getitem(slice(None))), dtype=np.float64)
+            time_array = self._array("time")
+            with self._errors():
+                time = np.array(sync(time_array.getitem(slice(None))), dtype=np.float64)
             if time.ndim != 1 or (time.shape[0] > 1 and not bool((np.diff(time) > 0.0).all())):
                 raise ValueError(f"{uri}: stored time is not 1-D strictly increasing")
             time.flags.writeable = False
             self._time: F64 = time
             self._time_50hz: F64 | None = None
         except BaseException:
-            self._store.close()
-            self._store = None
+            self.close()
             raise
+
+    def _errors(self) -> contextlib.AbstractContextManager[None]:
+        """Scrub endpoint and credentials from the errors of a remote store."""
+        return contextlib.nullcontext() if self._remote is None else _s3.scrubbed_errors()
 
     # -- lifecycle
     def close(self) -> None:
         """Release the store handle (idempotent)."""
-        if self._store is not None:
-            self._store.close()
-            self._store = None
+        store, self._store = self._store, None
+        remote, self._remote = self._remote, None
+        if remote is not None:
+            remote.close()
+        elif store is not None:
+            store.close()
         self._arrays = {}
 
     def __enter__(self) -> Self:
@@ -632,7 +680,8 @@ class TelemetryReader:
         if cached is not None:
             return cached
         try:
-            node = sync(self._group.getitem(name))
+            with self._errors():
+                node = sync(self._group.getitem(name))
         except KeyError:
             raise KeyError(f"array {name!r} is not in {self._uri}") from None
         if not isinstance(node, AsyncArray):
@@ -658,35 +707,41 @@ class TelemetryReader:
 
     def has_array(self, name: str) -> bool:
         self._ensure_open()
-        return bool(sync(self._group.contains(name)))
+        with self._errors():
+            return bool(sync(self._group.contains(name)))
 
     def camera_names(self) -> tuple[str, ...]:
         """Cameras that have ``frame_timestamps_sec`` (sorted)."""
         self._ensure_open()
         if not self.has_array(ZARR_FRAME_TIMESTAMPS_GROUP):
             return ()
-        node = sync(self._group.getitem(ZARR_FRAME_TIMESTAMPS_GROUP))
+        with self._errors():
+            node = sync(self._group.getitem(ZARR_FRAME_TIMESTAMPS_GROUP))
         if not isinstance(node, AsyncGroup):
             return ()
 
         async def keys() -> list[str]:
             return [key async for key in node.array_keys()]
 
-        return tuple(sorted(sync(keys())))
+        with self._errors():
+            return tuple(sorted(sync(keys())))
 
     # -- reads
     def read_array(self, name: str) -> NDArray[Any]:
         """Read one whole array (``time`` and ``canonical_50hz`` included)."""
-        return np.array(sync(self._array(name).getitem(slice(None))), copy=True)
+        array = self._array(name)
+        with self._errors():
+            return np.array(sync(array.getitem(slice(None))), copy=True)
 
     def read_frame_timestamps(self, camera: str) -> F64:
         """``frame_timestamps_sec/<camera>`` as float64 ``(F,)``; ``KeyError`` if absent."""
         self._ensure_open()
         if camera not in self.camera_names():
             raise KeyError(f"no frame_timestamps_sec for camera {camera!r} in {self._uri}")
-        node = cast("AsyncGroup", sync(self._group.getitem(ZARR_FRAME_TIMESTAMPS_GROUP)))
-        array = cast("AsyncArray[Any]", sync(node.getitem(camera)))
-        return np.array(sync(array.getitem(slice(None))), dtype=np.float64)
+        with self._errors():
+            node = cast("AsyncGroup", sync(self._group.getitem(ZARR_FRAME_TIMESTAMPS_GROUP)))
+            array = cast("AsyncArray[Any]", sync(node.getitem(camera)))
+            return np.array(sync(array.getitem(slice(None))), dtype=np.float64)
 
     def index_range(
         self, t0_sec: float, t1_sec: float, *, atol_sec: float = DEFAULT_WINDOW_ATOL_SEC
@@ -763,7 +818,8 @@ class TelemetryReader:
         async def gather() -> list[Any]:
             return await asyncio.gather(*(fetch(arr) for arr in handles.values()))
 
-        blocks = sync(gather())
+        with self._errors():
+            blocks = sync(gather())
         return {
             name: np.array(block, dtype=np.float32, copy=True)
             for name, block in zip(handles, blocks, strict=True)

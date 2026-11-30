@@ -14,6 +14,16 @@ machine-wide lock file, default ``${XDG_CACHE_HOME:-~/.cache}/robosearch/heavy.l
 they come from the environment or the gitignored ``<repo>/.env`` and never appear in ``repr``,
 dumps or logs (CLAUDE.md section 2.2, rule 5).
 
+Optional scale-out services (Phase 5; none is needed or contacted by the default local setup):
+``LAKE_URI`` (``file://`` or ``s3://`` lake root; unset = ``<data_dir>/lake``),
+``S3_ENDPOINT_URL``, ``S3_REGION``, ``S3_ACCESS_KEY_ID``, ``S3_SECRET_ACCESS_KEY`` (both or
+neither; neither = anonymous), ``VESPA_URL``, ``VESPA_CONFIG_URL``, ``CLICKHOUSE_URL``,
+``CLICKHOUSE_DATABASE``, ``CLICKHOUSE_USER``, ``CLICKHOUSE_PASSWORD``, ``LOG_SINK``
+(``none`` | ``clickhouse``) and ``ALLOW_REMOTE_SERVICES``. Service URLs must be loopback unless
+``ALLOW_REMOTE_SERVICES=1`` and must not carry credentials. The S3 client is always configured
+explicitly from these values, so the AWS credential chain (``~/.aws``, ``AWS_*``) is never used.
+Endpoints and credentials are read from the environment only: never persist or log them.
+
 ``.env`` location: ``ROBOSEARCH_ENV_FILE`` (if set, even empty) overrides the path; empty means
 no env file. Otherwise ``<repo>/.env`` is used when it exists, probed at ``Settings``
 construction. ``Settings(_env_file=None)`` also disables it.
@@ -32,6 +42,7 @@ fallback logic for unavailable backends does not swallow it.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import subprocess
@@ -41,6 +52,7 @@ from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar, Final, Self, cast
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -57,6 +69,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from robosearch.schemas.errors import ApiNotAllowedError
 from robosearch.schemas.index import VECTOR_FIELD_TO_TASK
+from robosearch.schemas.uri import is_local, uri_from_local_path, validate_storage_uri
 
 __all__ = [
     "OPTIONAL_TASK_NAMES",
@@ -66,9 +79,11 @@ __all__ = [
     "TASK_NAMES",
     "ApiNotAllowedError",
     "DeviceChoice",
+    "LogSinkKind",
     "ProviderTaskConfig",
     "ProvidersConfig",
     "ProvidersConfigError",
+    "ServiceConfigError",
     "Settings",
     "Tier",
     "clear_settings_cache",
@@ -99,6 +114,56 @@ class DeviceChoice(StrEnum):
 
 class ProvidersConfigError(ValueError):
     """Raised when ``configs/providers.yaml`` is missing, unparsable or invalid."""
+
+
+class LogSinkKind(StrEnum):
+    """Optional mirror of the local serving logs (ADR-0016)."""
+
+    NONE = "none"
+    CLICKHOUSE = "clickhouse"
+
+
+class ServiceConfigError(ValueError):
+    """An optional service is not configured well enough to be used. Holds no secret."""
+
+
+_DATABASE_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
+_SERVICE_URL_FIELDS: Final[tuple[str, ...]] = (
+    "s3_endpoint_url",
+    "vespa_url",
+    "vespa_config_url",
+    "clickhouse_url",
+)
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _service_url(value: str) -> str:
+    """``http(s)://host[:port]`` without credentials, path, query or fragment.
+
+    Error messages never repeat the value (it may hold a pasted credential).
+    """
+    try:
+        parts = urlsplit(value)
+        _ = parts.port  # raises ValueError for a malformed port
+    except ValueError:
+        raise ValueError("service URL is malformed") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("service URL must be http(s)://host[:port]")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("service URL must not contain credentials; use the credential variables")
+    if parts.path not in ("", "/") or parts.query or parts.fragment or "?" in value or "#" in value:
+        raise ValueError("service URL must not contain a path, query or fragment")
+    if any(ch.isspace() or ord(ch) < 32 for ch in value):
+        raise ValueError("service URL must not contain whitespace or control characters")
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 # --------------------------------------------------------------------------- task catalogue
@@ -272,6 +337,7 @@ class Settings(BaseSettings):
         extra="ignore",
         frozen=True,
         validate_default=True,
+        hide_input_in_errors=True,  # a rejected URL or credential is never echoed
     )
 
     data_dir: Path = Field(default_factory=_default_data_dir)
@@ -282,6 +348,18 @@ class Settings(BaseSettings):
     api_budget_usd: float = Field(default=5.0, ge=0, allow_inf_nan=False)
     providers_config_path: Path = Field(default_factory=_default_providers_path)
     heavy_lock: Path = Field(default_factory=_default_heavy_lock_path)
+
+    # Optional scale-out services (Phase 5, ADR-0014..0018). Unused unless selected.
+    lake_uri: str | None = None
+    allow_remote_services: bool = False
+    s3_endpoint_url: str | None = None
+    s3_region: str = Field(default="us-east-1", min_length=1)
+    vespa_url: str = "http://127.0.0.1:8080"
+    vespa_config_url: str = "http://127.0.0.1:19071"
+    clickhouse_url: str = "http://127.0.0.1:8123"
+    clickhouse_database: str = "robosearch"
+    clickhouse_user: str | None = None
+    log_sink: LogSinkKind = LogSinkKind.NONE
 
     # Secrets: not ROBOSEARCH_-prefixed, never in repr or dumps. Because of the validation
     # aliases, init kwargs use the alias too: ``Settings(OPENAI_API_KEY=...)``.
@@ -294,6 +372,24 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        repr=False,
+        exclude=True,
+    )
+    s3_access_key_id: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ROBOSEARCH_S3_ACCESS_KEY_ID"),
+        repr=False,
+        exclude=True,
+    )
+    s3_secret_access_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ROBOSEARCH_S3_SECRET_ACCESS_KEY"),
+        repr=False,
+        exclude=True,
+    )
+    clickhouse_password: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ROBOSEARCH_CLICKHOUSE_PASSWORD"),
         repr=False,
         exclude=True,
     )
@@ -314,6 +410,55 @@ class Settings(BaseSettings):
     @classmethod
     def _resolve_shared_dir(cls, value: Path | None) -> Path | None:
         return None if value is None else value.expanduser().resolve()
+
+    @field_validator(*_SERVICE_URL_FIELDS)
+    @classmethod
+    def _check_service_url(cls, value: str | None) -> str | None:
+        return None if value is None else _service_url(value)
+
+    @field_validator("lake_uri")
+    @classmethod
+    def _check_lake_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            validate_storage_uri(value)
+        except ValueError:
+            # The URI validator quotes its input, which may carry userinfo or a signed query.
+            raise ValueError(
+                "lake_uri is not a valid storage URI (file:///abs/path or s3://bucket/prefix; "
+                "no credentials, query, fragment or spaces)"
+            ) from None
+        if not (is_local(value) or value.startswith("s3://")):
+            raise ValueError("lake_uri must be a file:// or s3:// URI")
+        return value
+
+    @field_validator("clickhouse_database")
+    @classmethod
+    def _check_database(cls, value: str) -> str:
+        if not _DATABASE_RE.fullmatch(value):
+            raise ValueError("clickhouse_database must be a plain identifier")
+        return value
+
+    @model_validator(mode="after")
+    def _check_services(self) -> Self:
+        if not self.allow_remote_services:
+            for name in _SERVICE_URL_FIELDS:
+                url: str | None = getattr(self, name)
+                if url is not None and not _is_loopback_host(urlsplit(url).hostname or ""):
+                    raise ValueError(
+                        f"{name} is not a loopback address; set "
+                        "ROBOSEARCH_ALLOW_REMOTE_SERVICES=1 to send data to another host"
+                    )
+        if (self.s3_access_key_id is None) != (self.s3_secret_access_key is None):
+            raise ValueError("set both S3 credential variables or neither (anonymous access)")
+        if (
+            self.lake_uri is not None
+            and self.lake_uri.startswith("s3://")
+            and self.s3_endpoint_url is None
+        ):
+            raise ValueError("an s3:// lake_uri requires ROBOSEARCH_S3_ENDPOINT_URL")
+        return self
 
     # ------------------------------------------------------------------ API guard
     def require_api_allowed(self, task: str) -> None:
@@ -469,6 +614,67 @@ class Settings(BaseSettings):
         """Create the data directory tree (idempotent). The only method that touches disk."""
         for path in self._managed_dirs():
             path.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------ optional services
+    @property
+    def lake_root_uri(self) -> str:
+        """Root URI of the data lake: ``lake_uri``, else ``file://<data_dir>/lake``.
+
+        ``lake_dir`` remains the *local default* directory and does not follow ``lake_uri``.
+        """
+        return self.lake_uri if self.lake_uri is not None else uri_from_local_path(self.lake_dir)
+
+    @property
+    def dagster_home(self) -> Path:
+        """``DAGSTER_HOME`` of the optional orchestrator (created by it, not by
+        :meth:`ensure_dirs`)."""
+        return self.data_dir / "dagster"
+
+    @property
+    def jax_cache_dir(self) -> Path:
+        """Persistent XLA compilation cache of the optional MJX backend."""
+        return self.cache_dir / "jax"
+
+    def s3_storage_options(self) -> dict[str, object]:
+        """Keyword arguments of ``fsspec.filesystem("s3", ...)``. CONTAINS SECRETS: pass it to
+        the client only, never log or persist it.
+
+        Anonymous unless both credential variables are set, so the AWS credential chain is never
+        consulted; listings are never cached (a cached listing hides objects written by another
+        process). Raises :class:`ServiceConfigError` without an endpoint.
+        """
+        if self.s3_endpoint_url is None:
+            raise ServiceConfigError("set ROBOSEARCH_S3_ENDPOINT_URL to use s3:// URIs")
+        options: dict[str, object] = {
+            "anon": True,
+            "client_kwargs": {
+                "endpoint_url": self.s3_endpoint_url,
+                "region_name": self.s3_region,
+            },
+            "use_listings_cache": False,
+        }
+        if self.s3_access_key_id is not None and self.s3_secret_access_key is not None:
+            options["anon"] = False
+            options["key"] = self.s3_access_key_id.get_secret_value()
+            options["secret"] = self.s3_secret_access_key.get_secret_value()
+        return options
+
+    def clickhouse_client_options(self) -> dict[str, object]:
+        """Keyword arguments of ``clickhouse_connect.get_client``. CONTAINS SECRETS (see
+        :meth:`s3_storage_options`). Raises :class:`ServiceConfigError` without a user."""
+        if self.clickhouse_user is None:
+            raise ServiceConfigError("set ROBOSEARCH_CLICKHOUSE_USER to use ClickHouse")
+        parts = urlsplit(self.clickhouse_url)
+        secure = parts.scheme == "https"
+        password = self.clickhouse_password
+        return {
+            "host": parts.hostname,
+            "port": parts.port if parts.port is not None else (8443 if secure else 8123),
+            "secure": secure,
+            "database": self.clickhouse_database,
+            "username": self.clickhouse_user,
+            "password": "" if password is None else password.get_secret_value(),
+        }
 
     def load_providers(self) -> ProvidersConfig:
         """Load ``providers_config_path``."""

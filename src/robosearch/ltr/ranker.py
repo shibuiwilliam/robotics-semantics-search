@@ -29,6 +29,16 @@ Modes (per query)
       (``rrf_score`` descending, ties by id) and ``model_version`` is ``None``; features are still
       computed and logged so the next training set accumulates.
 
+Lexical-scorer binding (ADR-0014, ``schemas.model_may_score``)
+    A model may rank only the candidates of a backend whose lexical scorer produced its training
+    data. ``backend_scorer_id`` is what the serving backend declares (``index.base
+    .backend_scorer_id``; the default is the local backend's, ``None`` = undeclared, refused); a
+    model without a recorded scorer is ``tantivy-bm25-v1``. A refused model behaves as ABSENT:
+    it is neither verified nor scored, the profile serves the RRF order (also under
+    ``on_missing_model: raise``: a refusal is never an error), ``model_version`` is ``None``, and
+    it is counted (``stats.models_refused``) and logged once, at construction
+    (``refused_models`` gives the reasons).
+
 Failure policy (decision recorded here; ``configs/ltr/ranker.yaml`` holds the switches)
     * Duplicate candidate ids raise ``ValueError`` (the Protocol).
     * A model that raises, returns the wrong shape or a non-finite score raises ``RerankerError``
@@ -92,11 +102,13 @@ from robosearch.ltr._ranker.config import (
 )
 from robosearch.ltr._ranker.pending import PendingMap, PendingQuery
 from robosearch.ltr._ranker.rows import build_feature_logs
+from robosearch.ltr._ranker.scorer import scorer_refusal
 from robosearch.ltr._ranker.stats import Counters, RankerStats
 from robosearch.ltr.feature_logger import FeatureLogger, TrainingFrame
 from robosearch.ltr.features import compute_features
 from robosearch.ltr.trainer import TrainedModel
 from robosearch.schemas import (
+    LEXICAL_SCORER_TANTIVY,
     CandidatePayload,
     RankingProfile,
     feature_names,
@@ -200,18 +212,31 @@ class LTRReranker:
         *,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = _utc_now,
+        backend_scorer_id: str | None = LEXICAL_SCORER_TANTIVY,
     ) -> None:
         self._cfg = _coerce_config(config)
         self._loaded: dict[RankingProfile, _Loaded] = {}
+        self._refused: dict[RankingProfile, str] = {}
         for key, model in (models or {}).items():
             profile = RankingProfile(key)
+            refusal = scorer_refusal(model, backend_scorer_id)
+            if refusal is not None:  # absent for this backend: not verified, never scored
+                self._refused[profile] = refusal
+                continue
             _verify_model(profile, model)
             self._loaded[profile] = _Loaded(model, model_version_of(model), threading.Lock())
+        for profile, refusal in self._refused.items():  # only once construction can succeed
+            _LOG.warning(
+                "model of profile %s refused (%s): the profile serves the RRF order",
+                profile.value,
+                refusal,
+            )
         self._logger = logger
         self._clock = clock
         self._now = now
         self._pending = PendingMap(self._cfg.pending_max_queries, self._cfg.pending_ttl_sec)
         self._counters = Counters()
+        self._counters.bump("models_refused", len(self._refused))
         self._closed = False
         self._close_lock = threading.Lock()
         self._warn_lock = threading.Lock()
@@ -243,9 +268,15 @@ class LTRReranker:
         return len(self._pending)
 
     def model_version(self, profile: RankingProfile) -> str | None:
-        """The model version served for ``profile`` (None if the profile has no model)."""
+        """The model version served for ``profile`` (None if the profile has no model, or its
+        model was refused for the backend)."""
         loaded = self._loaded.get(profile)
         return None if loaded is None else loaded.version
+
+    @property
+    def refused_models(self) -> dict[RankingProfile, str]:
+        """``profile -> reason`` of the models refused for the backend's lexical scorer."""
+        return dict(self._refused)
 
     # ------------------------------------------------------------------ Reranker protocol
     def rerank(
@@ -374,7 +405,11 @@ class LTRReranker:
         if self._cfg.log_only:
             return None
         loaded = self._loaded.get(profile)
-        if loaded is None and self._cfg.on_missing_model == "raise":
+        if (
+            loaded is None
+            and profile not in self._refused
+            and self._cfg.on_missing_model == "raise"
+        ):
             raise RerankerError(f"no model loaded for profile {profile.value!r}")
         return loaded
 

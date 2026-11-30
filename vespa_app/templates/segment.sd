@@ -1,0 +1,44 @@
+# Segment documents of one vector layout (ADR-0014). Rendered from FILTERABLE_FIELDS,
+# SegmentVectors and the LTR feature names; do not edit the deployed copy.
+schema $schema {
+  document $schema {
+    field index_id type string {
+      indexing: attribute
+      match: cased
+      attribute: fast-search
+    }
+$fields
+    field events type string {
+      indexing: summary
+    }
+    field boost_num type tensor<double>(f{}) {
+      indexing: attribute
+    }
+    field boost_cat type tensor<double>(v{}) {
+      indexing: attribute
+    }
+    field self_key type tensor<double>(d{}) {
+      indexing: attribute
+    }
+    field doc type string {
+      indexing: summary
+    }
+  }
+
+  document-summary $summary_ids {
+    summary c_segment_id {}
+  }
+
+  document-summary $summary_events {
+    summary c_segment_id {}
+    summary events {}
+  }
+
+$vector_summaries  rank-profile $profile_unranked {
+    first-phase {
+      expression: 0
+    }
+  }
+
+$profiles
+}

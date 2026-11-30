@@ -39,6 +39,12 @@ In-flight loss on SIGKILL / power loss: at most the queue contents plus the unfl
 buffers (bounded by ``queue_max_items``, ``max_rows_per_partition``, ``max_bytes_per_partition``
 and ``flush_interval_sec``). ``close()`` (also run at interpreter exit) flushes everything.
 
+Mirror hook (ADR-0016): ``on_partition`` is called with every ``queries`` / ``features``
+partition after it became visible and durable, outside the logger's locks, from the writer thread
+(``flush`` returns after the calls of its partitions) or, for what ``close`` writes itself, from the
+closing thread. It must return immediately (``LogShipper.submit``); its result is discarded and
+anything it raises is swallowed and counted (``listener_errors``). Without it nothing changes.
+
 Numerics: features are stored as float64 and the query vectors as exact float32, so
 :func:`replay_features` reproduces the logged features bit for bit.
 """
@@ -72,6 +78,7 @@ from robosearch.ltr._logging.layout import (
     query_vectors_ref_for,
     scrub_message,
 )
+from robosearch.ltr._logging.notify import PartitionNotifier, register_mirrored
 from robosearch.ltr._logging.reader import (
     NOT_DISPLAYED,
     FeatureSpecMismatch,
@@ -83,7 +90,8 @@ from robosearch.ltr._logging.reader import (
     read_query_log,
     replay_features,
 )
-from robosearch.schemas import FeatureLog, QueryLogRecord, QueryVectorKey
+from robosearch.ltr.base import PartitionListener
+from robosearch.schemas import FeatureLog, LogKind, QueryLogRecord, QueryVectorKey
 
 __all__ = [
     "NOT_DISPLAYED",
@@ -154,7 +162,13 @@ class _Buffered[R]:
 class FeatureLogger:
     """Thread-safe asynchronous writer of the search log (see the module docstring)."""
 
-    def __init__(self, root: Path | str, config: FeatureLoggerConfig | None = None) -> None:
+    def __init__(
+        self,
+        root: Path | str,
+        config: FeatureLoggerConfig | None = None,
+        *,
+        on_partition: PartitionListener | None = None,
+    ) -> None:
         self._root = Path(root)
         self._config = config if config is not None else load_logger_config()
         self._queue: queue.Queue[_Item] = queue.Queue(maxsize=self._config.queue_max_items)
@@ -171,6 +185,7 @@ class FeatureLogger:
         self._seq = 0
         self._last_warn = 0.0
         self._suppressed = 0
+        self._notifier = PartitionNotifier(on_partition, self._warn)
         self._q_buf: list[_Buffered[rows.QueryRow]] = []
         self._f_buf: list[_Buffered[rows.FeatureRow]] = []
         self._root.mkdir(parents=True, exist_ok=True)
@@ -181,6 +196,8 @@ class FeatureLogger:
         self._thread = threading.Thread(target=self._run, name="feature-logger", daemon=True)
         self._thread.start()
         _LIVE.add(self)
+        if self._notifier.enabled:
+            register_mirrored(self)
 
     # ------------------------------------------------------------------ construction helpers
     def _warm_up(self) -> None:
@@ -191,12 +208,17 @@ class FeatureLogger:
             self._warn(f"the write path could not be warmed up: {exc}")
 
     @classmethod
-    def from_settings(cls, config: FeatureLoggerConfig | None = None) -> FeatureLogger:
+    def from_settings(
+        cls,
+        config: FeatureLoggerConfig | None = None,
+        *,
+        on_partition: PartitionListener | None = None,
+    ) -> FeatureLogger:
         """Logger rooted at ``<settings.data_dir>/<config.log_root>`` (default data/logs/search)."""
         from robosearch.settings import get_settings
 
         cfg = config if config is not None else load_logger_config()
-        return cls(get_settings().data_dir / cfg.log_root, cfg)
+        return cls(get_settings().data_dir / cfg.log_root, cfg, on_partition=on_partition)
 
     @property
     def root(self) -> Path:
@@ -217,6 +239,11 @@ class FeatureLogger:
             return LoggerStats(
                 self._enqueued, self._written, self._dropped, self._errors, self._partitions
             )
+
+    @property
+    def listener_errors(self) -> int:
+        """``on_partition`` calls that raised (swallowed; the local log is unaffected)."""
+        return self._notifier.errors
 
     def __enter__(self) -> FeatureLogger:
         return self
@@ -274,6 +301,12 @@ class FeatureLogger:
 
     def close(self) -> None:
         """Flush and stop. Idempotent, thread-safe, bounded by ``close_timeout_sec``."""
+        try:
+            self._close()
+        finally:
+            self._notifier.deliver()  # what close wrote itself: reported outside its lock
+
+    def _close(self) -> None:
         with self._close_lock:
             if self._finished:
                 return
@@ -459,7 +492,7 @@ class FeatureLogger:
                 take += 1
                 taken_bytes += b.row.size
             try:
-                self._write_partition(kind, day, [c.row for c in buffer[:take]])
+                target = self._write_partition(kind, day, [c.row for c in buffer[:take]])
             except Exception as exc:
                 del buffer[:take]
                 self._count_errors(take, f"partition write failed: {exc}")
@@ -470,14 +503,18 @@ class FeatureLogger:
             with self._cond:
                 self._written += take
                 self._partitions += 1
+            self._notifier.add(LogKind(kind), target)
+            if threading.current_thread() is self._thread:  # holds no lock here
+                self._notifier.deliver()
 
-    def _write_partition(self, kind: str, day: str, chunk: list[Any]) -> None:
+    def _write_partition(self, kind: str, day: str, chunk: list[Any]) -> Path:
         self._seq += 1
         name = f"part-{self._seq:06d}-{layout.new_uuid_hex()}.parquet"
         target = self._root / kind / f"dt={day}" / name
         codec = self._codec()
         write = arrow_io.write_queries if kind == "queries" else arrow_io.write_features
         layout.atomic_write(target, lambda handle: write(handle, chunk, codec))
+        return target
 
     def _codec(self) -> str | None:
         return None if self._config.compression == "none" else self._config.compression

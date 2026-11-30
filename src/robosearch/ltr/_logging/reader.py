@@ -14,7 +14,8 @@ features with the real ``ltr.features.compute_features``.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -58,7 +59,9 @@ __all__ = [
     "iter_training_frames",
     "load_query_vectors",
     "read_feature_logs",
+    "read_feature_partition",
     "read_query_log",
+    "read_query_partition",
     "replay_features",
     "rrf_positions",
 ]
@@ -68,6 +71,7 @@ NOT_DISPLAYED: Final[int] = 0
 are 1-based, so 0 is unambiguous)."""
 
 _NAMES: Final[tuple[str, ...]] = feature_names()
+_YIELD_EVERY_ROWS: Final[int] = 8
 _FEATURE_COLUMNS: Final[tuple[str, ...]] = feature_columns()
 _ROW_COLUMNS: Final[tuple[str, ...]] = (
     "query_id",
@@ -285,11 +289,54 @@ def read_feature_logs(
             data.take([i for i, o in enumerate(orphan) if not o])
     matrix = data.matrix
     assert matrix is not None
-    out: list[FeatureLog] = []
-    for i in range(data.n):
-        row: dict[str, Any] = {name: data.columns[name][i] for name in _ROW_COLUMNS}
-        row.update(zip(_FEATURE_COLUMNS, matrix[i].tolist(), strict=True))
-        out.append(feature_log_from_row(row))
+    return [_feature_log_at(data.columns, matrix, i) for i in range(data.n)]
+
+
+def _feature_log_at(
+    columns: Mapping[str, list[Any]], matrix: NDArray[np.float64], i: int
+) -> FeatureLog:
+    row: dict[str, Any] = {name: columns[name][i] for name in _ROW_COLUMNS}
+    row.update(zip(_FEATURE_COLUMNS, matrix[i].tolist(), strict=True))
+    return feature_log_from_row(row)
+
+
+# ------------------------------------------------------------------------------ one partition
+def read_query_partition(path: Path) -> list[QueryLogRecord]:
+    """Every row of one queries partition in file order (not de-duplicated).
+
+    Raises :class:`FeatureLogError`; the message names the file only, never a record value.
+    """
+    blobs: list[Any] = arrow_io.read_partition(path, ["record_json"])["record_json"]
+    out: list[QueryLogRecord] = []
+    try:
+        for i, blob in enumerate(blobs):
+            out.append(QueryLogRecord.model_validate_json(blob))
+            if i % _YIELD_EVERY_ROWS == _YIELD_EVERY_ROWS - 1:
+                time.sleep(0)  # let search threads take the GIL (this runs in the shipper)
+    except (ValueError, TypeError):
+        raise FeatureLogError(f"invalid QueryLogRecord in partition {path.name}") from None
+    return out
+
+
+def read_feature_partition(path: Path) -> list[FeatureLog]:
+    """Every row of one features partition in file order (not de-duplicated).
+
+    Raises :class:`FeatureSpecMismatch` for a partition of another ``FEATURE_SPEC`` and
+    :class:`FeatureLogError` otherwise; the message names the file only, never a record value.
+    """
+    try:
+        _check_spec(path)
+        columns = arrow_io.read_partition(path, _ROW_COLUMNS)
+        matrix = arrow_io.read_matrix(path)
+        out: list[FeatureLog] = []
+        for i in range(len(columns["query_id"])):
+            out.append(_feature_log_at(columns, matrix, i))
+            if i % _YIELD_EVERY_ROWS == _YIELD_EVERY_ROWS - 1:
+                time.sleep(0)
+    except FeatureLogError:
+        raise
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+        raise FeatureLogError(f"invalid FeatureLog in partition {path.name}") from None
     return out
 
 

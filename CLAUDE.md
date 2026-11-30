@@ -6,7 +6,7 @@ Claude Code MUST read and obey the invariants (§8), layer rules (§3.1), local-
 
 **Conventions:** Talk to the user in Japanese. Code, identifiers, comments, docstrings and commit messages are in English. Japanese appears only in user-facing example queries, glossary data and test fixtures.
 
-**Project status:** Phase 0 COMPLETE (gate G0 passed 2026-11-28); Phase 1 COMPLETE (gate G1 passed 2026-11-28: two-pass generation, Zarr/video/Parquet data lake, deterministic corpora `bench-tiny`/`bench-small`, measured capacity in §2.4 and `docs/benchmarks.md`); Phase 2 COMPLETE (gate G2 passed 2026-11-28: annotation, local hybrid search MVP with RRF + NMS, `LocalIndexBackend`, rules-only router, FastAPI/CLI; model choices in ADR-0002..0006, measurements in `docs/benchmarks.md`). Phase 3 (exact TS reranking and profile LTR) is IMPLEMENTED but **gate G3 is NOT closed** (2026-11-29): the user revised the acceptance rule (ADR-0012 rev1: shipped models `sensor_anomaly_debug` and `training_data_mining`, `scene_discovery` and `sim_config_match` serve RRF; named deviations approved) and its quality side passes on run `p3-eval-cf330fdf543c`, but no valid latency measurement exists (host never quiet; `docs/phase3-ltr.md`, `docs/benchmarks.md`). Phase 4 (feedback loop) was started on the user's decision (D-039) and is IMPLEMENTED; its end-to-end run on the fresh set `bench-gate` gave **gate G4 = FAIL** (D-041): the served models failed the fresh-data check and were demoted automatically, so **all four profiles currently serve RRF** (`docs/phase4-feedback.md`; ADR-0008, ADR-0013); how to proceed is the user's decision. **Live status is in `PLAN.md` (hub: dashboard, roadmap, ADR registry); the task boards per phase, decisions, risks and progress logs are in `docs/plans/`** (maintained only by the orchestrator, §10); update this line when a phase gate passes.
+**Project status:** Phase 0 COMPLETE (gate G0 passed 2026-11-28); Phase 1 COMPLETE (gate G1 passed 2026-11-28: two-pass generation, Zarr/video/Parquet data lake, deterministic corpora `bench-tiny`/`bench-small`, measured capacity in §2.4 and `docs/benchmarks.md`); Phase 2 COMPLETE (gate G2 passed 2026-11-28: annotation, local hybrid search MVP with RRF + NMS, `LocalIndexBackend`, rules-only router, FastAPI/CLI; model choices in ADR-0002..0006, measurements in `docs/benchmarks.md`). Phase 3 (exact TS reranking and profile LTR) is IMPLEMENTED but **gate G3 is NOT closed** (2026-11-29): the user revised the acceptance rule (ADR-0012 rev1: shipped models `sensor_anomaly_debug` and `training_data_mining`, `scene_discovery` and `sim_config_match` serve RRF; named deviations approved) and its quality side passes on run `p3-eval-cf330fdf543c`, but no valid latency measurement exists (host never quiet; `docs/phase3-ltr.md`, `docs/benchmarks.md`). Phase 4 (feedback loop) was started on the user's decision (D-039) and is IMPLEMENTED; its end-to-end run on the fresh set `bench-gate` gave **gate G4 = FAIL** (D-041): the served models failed the fresh-data check and were demoted automatically, so **all four profiles currently serve RRF** (`docs/phase4-feedback.md`; ADR-0008, ADR-0013); how to proceed is the user's decision. Phase 5 (optional scale-out) was started on the user's decision (D-042) and is IMPLEMENTED except for one item (2026-12-01): Vespa backend with native LightGBM parity, S3 lake (SeaweedFS replaces MinIO, D-043), ClickHouse log mirror, Dagster scheduling and an MJX Pass 1 backend pass their acceptance tests, but **the CUDA acceptance of MJX (`P5-B2`) is BLOCKED (no Linux+CUDA host), so Phase 5 is not closed**; MJX covers Franka box scenes only and its contact signals are not interchangeable with reference data (D-045), and Vespa serving is not wired (`docs/phase5-scaleout.md`; ADR-0014..0018). **Live status is in `PLAN.md` (hub: dashboard, roadmap, ADR registry); the task boards per phase, decisions, risks and progress logs are in `docs/plans/`** (maintained only by the orchestrator, §10); **to resume work, read `docs/plans/handoff.md` first**; update this line when a phase gate passes.
 
 ---
 
@@ -288,20 +288,22 @@ Model ids/revisions are **config, not code**. Candidate families: 7B-class 4-bit
 ```text
 .
 ├── CLAUDE.md  IDEATION.md  README.md  LICENSE
-├── pyproject.toml                       # uv; extras: ml-local, api, vespa, ray, gpu(linux); ruff, pyright, import-linter
+├── pyproject.toml                       # uv; extras: ml-local, api, vespa, s3, clickhouse, orchestration, mjx, ray, gpu(linux)
 ├── .python-version
 ├── .claude/agents/                      # subagent definitions, model-routed (§10.3)
 ├── scripts/                             # heavy_lock.py (§10.6), view_episode.py, ...
-├── docker-compose.yml                   # OPTIONAL: vespa, minio (profiles); never required
+├── docker-compose.yml                   # OPTIONAL: vespa, s3 (SeaweedFS), clickhouse (profiles); loopback only; never required
+├── docker/                              # OPTIONAL service configuration mounted by compose
 ├── third_party/mujoco_menagerie/        # git submodule, pinned commit
 ├── configs/
 │   ├── sim/                             # robot/task YAML, DR bounds, bench-* corpora
 │   ├── pipeline/                        # windowing, SAX, caption eligibility, embedders
 │   ├── search/                          # profile weights, NMS/MMR/DTW params, glossary_ja_en.yaml
+│   ├── orchestration/                   # OPTIONAL: Dagster smoke job config
 │   └── providers.yaml                   # task -> tier/provider/model@revision, budgets
 ├── docs/                                # benchmarks.md, decisions/ (ADRs, bake-off results)
 ├── data/                                # GITIGNORED: lake/, catalog/, index/, logs/, .cache/ (api, ledger)
-├── vespa_app/                           # OPTIONAL (Phase 5): services.xml, schemas/*.sd, models/
+├── vespa_app/                           # OPTIONAL (Phase 5): templates/ rendered per vector layout (ADR-0014)
 ├── src/robosearch/
 │   ├── settings.py                      # L1 typed settings (paths, tiers, budgets, device)
 │   ├── schemas/                         # L1: episode.py segment.py events.py search.py ltr.py index.py
@@ -316,6 +318,7 @@ Model ids/revisions are **config, not code**. Candidate families: 7B-class 4-bit
 │   ├── search/                          # L4: query_router orchestrator dtw_reranker postprocess ranker(Reranker Protocol)
 │   ├── ltr/                             # L5: features ranker feature_logger labeler trainer exporter
 │   ├── api/                             # L6: app routes_search routes_media routes_feedback
+│   ├── orchestration/                   # OPTIONAL, above cli: Dagster job running CLI stages as subprocesses (ADR-0017)
 │   └── cli.py                           # `robosearch <stage>` idempotent/resumable stage runner
 └── tests/
     ├── unit/                            # schemas, SAX, DTW, NMS, events, layer contracts, parity
@@ -323,7 +326,7 @@ Model ids/revisions are **config, not code**. Candidate families: 7B-class 4-bit
     ├── integration/                     # backend contract tests (local always; vespa if up)
     └── ranking_eval/                    # NDCG/MRR, skew, latency on bench-medium
 ```
-Pytest markers: `unit` (default), `sim`, `integration`, `models` (needs cached HF/MLX weights; skipped otherwise), `gpu` (Linux/CUDA only), `vespa`, `api` (never run by default).
+Pytest markers: `unit` (default), `sim`, `integration`, `models` (needs cached HF/MLX weights; skipped otherwise), `gpu` (Linux/CUDA only), `vespa`, `s3`, `clickhouse` (running Docker service), `mjx` (CPU JAX, slow), `api` (never run by default). `vespa`, `s3`, `clickhouse` and `mjx` are excluded by default.
 
 ---
 
@@ -332,7 +335,7 @@ Pytest markers: `unit` (default), `sim`, `integration`, `models` (needs cached H
 - **core:** `mujoco, numpy, scipy, numba, zarr, numcodecs, pyarrow, duckdb, pydantic>=2, pydantic-settings, fastapi, uvicorn, lightgbm, tantivy, httpx, fsspec, imageio[ffmpeg], typer, mlflow, sudachipy, sudachidict-core, pyyaml, filelock`; dev group: `ruff, pyright, pytest, pytest-cov, pytest-timeout, hypothesis, import-linter, types-PyYAML`
 - **`ml-local`:** `torch, transformers, sentence-transformers, safetensors`; `mlx, mlx-lm, mlx-vlm` with marker `sys_platform == 'darwin'`
 - **`api`:** `openai, google-genai`
-- **`vespa`:** `pyvespa` · **`ray`:** `ray` · **`gpu`:** `jax[cuda], mujoco-mjx, mujoco-warp` with marker `sys_platform == 'linux'`
+- **`vespa`:** `pyvespa` · **`s3`:** `s3fs` · **`clickhouse`:** `clickhouse-connect` · **`orchestration`:** `dagster, dagster-webserver` · **`mjx`:** `jax, mujoco-mjx` (CPU) · **`ray`:** `ray` · **`gpu`:** `jax[cuda], mujoco-mjx, mujoco-warp` with marker `sys_platform == 'linux'`. Optional extras are installed together (`uv sync --extra ml-local --extra vespa ...`); a plain `uv sync --extra ml-local` removes them
 - **dev:** `ruff, pyright, pytest, import-linter`
 - Use **`uv sync --extra ml-local`** locally. **Never `--all-extras` on macOS** (it pulls Linux/CUDA-only packages). Wrap untyped third-party APIs (`mujoco`, `numba`, `zarr`) in thin typed modules so `pyright --strict` stays meaningful.
 
@@ -436,7 +439,7 @@ uv run uvicorn robosearch.api.app:app --host 127.0.0.1 --port 8000 --reload
 uv run mjpython scripts/view_episode.py --episode-id <id>
 
 # Optional
-docker compose --profile vespa up -d               # Phase 5 only
+docker compose --profile vespa up -d --wait        # Phase 5 only; also --profile s3, --profile clickhouse (docs/phase5-scaleout.md)
 ollama serve                                       # local LLM tier for router/judge
 ```
 The API server binds to `127.0.0.1` by default; exposing it on `0.0.0.0` is an explicit user decision.

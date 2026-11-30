@@ -1,0 +1,4 @@
+    field $name type $type {
+      indexing: $indexing
+$match      attribute: fast-search
+    }

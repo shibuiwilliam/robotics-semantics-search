@@ -1,0 +1,6 @@
+    function k_$name() {
+      expression: $k1 * ($one_minus_b + $b * attribute(len_$name) / query(avg_$name))
+    }
+    function comp_$name() {
+      expression: sum(join(query(idf_$name), attribute(tf_$name), f(i,n)(i * n * $k1_plus_1)) / join(query(idf_$name) * 0 + 1, attribute(tf_$name) + k_$name, f(o,d)(o * d)))
+    }

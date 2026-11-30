@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-node application of the optional Vespa backend (ADR-0014).
+     Rendered by robosearch.index._vespa.app; deploy with scripts/vespa_deploy.py. -->
+<services version="1.0">
+  <container id="$container_id" version="1.0">
+    <document-api/>
+    <search/>
+  </container>
+  <content id="$content_cluster" version="1.0">
+    <redundancy>1</redundancy>
+    <documents>
+$documents
+    </documents>
+    <nodes>
+      <node hostalias="node1" distribution-key="0"/>
+    </nodes>
+  </content>
+</services>

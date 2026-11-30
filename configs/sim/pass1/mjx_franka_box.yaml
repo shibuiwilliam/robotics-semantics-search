@@ -1,0 +1,17 @@
+# Pass 1 on the MJX backend (ADR-0018). Needs the mjx extra; verified on CPU JAX only.
+# A correctness backend, not a corpus generator: on CPU one kernel compilation takes about 70 s
+# and every physics step 0.05-0.1 s (an uncapped 8.4 s episode took 293 s, compilation included).
+# Run it under the heavy-job lock (scripts/heavy_lock.py).
+# Episode ids are offset from the reference backend's, so both can share one data directory.
+# `workers: 0` runs inline: every spawned worker would compile its own kernels.
+description: "MJX Pass 1: 2 Franka box pick-and-place episodes"
+physics_backend: mjx
+dr_spec: configs/sim/dr/mjx_franka_box.yaml
+n_episodes: 2
+run_seed: 1
+shard_size: 1
+catalog_batch_size: 1
+workers: 0
+# One shard is one episode here; a full episode on CPU outlives the default claim TTL only if a
+# single episode exceeds it (the heartbeat is per episode).
+claim_ttl_sec: 3600

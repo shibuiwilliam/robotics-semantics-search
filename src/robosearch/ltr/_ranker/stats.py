@@ -19,6 +19,8 @@ class RankerStats:
     again under the same query id). ``log_dropped`` counts logger calls that returned False (queue
     full / closed), ``log_errors`` exceptions caught on the logging path, ``finalize_unknown``
     finalize calls with no pending entry (second call, late call after expiry, no such query).
+    ``models_refused`` counts MODELS, once each at construction: those whose recorded lexical
+    scorer does not allow them on the serving backend (their queries are ordinary ``rrf_queries``).
     """
 
     queries: int = 0
@@ -35,6 +37,7 @@ class RankerStats:
     log_dropped: int = 0
     log_errors: int = 0
     late_after_close: int = 0
+    models_refused: int = 0
 
 
 _NAMES = frozenset(f.name for f in fields(RankerStats))

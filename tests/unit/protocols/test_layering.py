@@ -60,7 +60,12 @@ def test_ranker_imports_no_l5_l6_or_pipeline() -> None:
 
 @pytest.mark.parametrize(
     ("rel", "allowed"),
-    [("index/base.py", {"schemas"}), ("providers/base.py", {"schemas", "settings"})],
+    [
+        ("index/base.py", {"schemas"}),
+        ("providers/base.py", {"schemas", "settings"}),
+        ("sim/base.py", {"schemas"}),
+        ("ltr/base.py", {"schemas"}),
+    ],
 )
 def test_l2_protocol_modules_import_only_allowed_layers(rel: str, allowed: set[str]) -> None:
     imports = imported_subpackages(PKG / rel)

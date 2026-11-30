@@ -31,6 +31,31 @@ _DENSE_FRACTION = 0.6
 """At or above this share of passing rows a contiguous scan beats a gather (ADR-0002)."""
 
 
+def unit_query(query: Sequence[float], dims: int) -> F64Array:
+    """The query as a float64 unit vector; ``ValueError`` unless it has the field dimensions and
+    a finite, non-zero norm."""
+    q64 = np.asarray(query, dtype=np.float64)
+    qn = float(np.linalg.norm(q64))
+    if q64.shape != (dims,) or not np.isfinite(qn) or qn == 0.0:
+        raise ValueError("query vector must have the field dimensions and a non-zero norm")
+    return q64 / qn
+
+
+def exact_cosines(rows: F16Array, q64: F64Array) -> F64Array:
+    """float64 cosine of float16 ``(n, dims)`` rows with a unit query, clipped to ``[-1, 1]``
+    (0.0 for a zero row).
+
+    Row-wise pairwise sums (not BLAS): the value of a row never depends on its neighbours.
+    """
+    v = rows.astype(np.float64)
+    dot = np.sum(v * q64, axis=1)
+    norm = np.sqrt(np.sum(v * v, axis=1))
+    safe = np.where(norm > 0.0, norm, 1.0)
+    scores: F64Array = np.where(norm > 0.0, dot / safe, 0.0)
+    np.clip(scores, -1.0, 1.0, out=scores)
+    return scores
+
+
 def inverse_norms(block: F16Array, chunk_rows: int = 32_768) -> F32Array:
     """Per-row ``1 / ||v||`` of float16 rows, computed in float64 (0.0 for zero rows)."""
     out = np.zeros(block.shape[0], dtype=np.float32)
@@ -136,11 +161,7 @@ def cosine_top_k(
 
     ``query`` need not be normalised and must have the field's dimensions and a non-zero norm.
     """
-    q64 = np.asarray(query, dtype=np.float64)
-    qn = float(np.linalg.norm(q64))
-    if q64.shape != (view.dims,) or not np.isfinite(qn) or qn == 0.0:
-        raise ValueError("query vector must have the field dimensions and a non-zero norm")
-    q64 = q64 / qn
+    q64 = unit_query(query, view.dims)
     n = int(view.data.shape[0])
     rows: I64Array = np.flatnonzero(mask[:n] & view.present).astype(np.int64)
     m = int(rows.shape[0])
@@ -155,11 +176,5 @@ def cosine_top_k(
     scores = np.empty(int(cand.shape[0]), dtype=np.float64)
     for a in range(0, int(cand.shape[0]), chunk_rows):
         sel = cand[a : a + chunk_rows]
-        v = view.data[sel].astype(np.float64)
-        # Row-wise pairwise sums (not BLAS): the value of a row never depends on its neighbours.
-        dot = np.sum(v * q64, axis=1)
-        norm = np.sqrt(np.sum(v * v, axis=1))
-        safe = np.where(norm > 0.0, norm, 1.0)
-        scores[a : a + chunk_rows] = np.where(norm > 0.0, dot / safe, 0.0)
-    np.clip(scores, -1.0, 1.0, out=scores)
+        scores[a : a + chunk_rows] = exact_cosines(view.data[sel], q64)
     return top_k(cand, scores, k, ids, rank_of=rank_of, large_tie_group=large_tie_group)

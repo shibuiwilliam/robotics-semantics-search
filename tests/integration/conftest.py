@@ -10,15 +10,19 @@ EXPECTED ENTRY POINTS (the contract between this suite and the backend implement
   class whose zero-argument constructor yields a callable instance. The location handed in is
   always a ``file://`` URI of a fresh temporary directory.
 * ``robosearch.index.vespa_backend`` (Phase 5, optional) exposes ``VespaIndexBackendFactory``
-  or ``make_vespa_backend`` with the same signature; it only runs with ``-m vespa``.
+  or ``make_vespa_backend`` with the same signature; it only runs with ``-m vespa``. A selected
+  Vespa test FAILS (it is never skipped) when the server cannot be reached. Every index opened
+  through ``backend_spec.factory`` (the contract and scenario modules alike) is closed and reset
+  when the module is done, so that no document stays on the server.
 
 Discovery is lazy and honest: a MISSING module skips that backend's tests (reported as skipped);
 a module that exists but cannot be imported, or exposes neither name, FAILS collection of its
 parameter (it must never silently drop out of the suite).
 
 APPROXIMATE BACKENDS: ``exact_ann`` and ``ann_recall_floor`` live in :class:`BackendSpec`.
-Exact backends (reference, local) must reach tolerant recall@k == 1.0; an approximate backend
-(e.g. Vespa HNSW) sets ``exact_ann=False`` and a floor (default 0.95).
+Exact backends (reference, local, and Vespa, whose ANN is a brute-force rank expression,
+ADR-0014) must reach tolerant recall@k == 1.0; an approximate backend (e.g. HNSW) sets
+``exact_ann=False`` and a floor (default 0.95).
 """
 
 from __future__ import annotations
@@ -32,8 +36,19 @@ from typing import Final
 
 import pytest
 
-from robosearch.index.base import IndexBackend, IndexBackendFactory
-from robosearch.schemas import IndexManifest, SegmentDocument, uri_from_local_path
+from robosearch.index.base import (
+    IndexBackend,
+    IndexBackendFactory,
+    ResettableIndexBackendFactory,
+)
+from robosearch.schemas import (
+    IndexManifest,
+    IndexUnavailableError,
+    SegmentDocument,
+    StorageURI,
+    uri_from_local_path,
+)
+from robosearch.settings import get_settings
 from tests.integration.contract_support import base_manifest, standard_corpus
 from tests.integration.reference_backend import ReferenceBackendFactory
 
@@ -92,18 +107,71 @@ def _backend_params() -> list[object]:
             "robosearch.index.local_backend", LOCAL_FACTORY_NAMES, exact_ann=True, label="local"
         ),
         _discover(
-            "robosearch.index.vespa_backend", VESPA_FACTORY_NAMES, exact_ann=False, label="vespa"
+            "robosearch.index.vespa_backend", VESPA_FACTORY_NAMES, exact_ann=True, label="vespa"
         ),
     ]
 
 
+def require_vespa() -> None:
+    """FAIL (never skip) a selected Vespa test when the server cannot be reached."""
+    from robosearch.index._vespa.deploy import deployed_schemas, http_request
+
+    settings = get_settings()
+    try:
+        deployed_schemas(config_url=settings.vespa_config_url, timeout_sec=10.0)
+        code, _ = http_request("GET", f"{settings.vespa_url}/ApplicationStatus", timeout=10.0)
+    except IndexUnavailableError as exc:
+        pytest.fail(f"Vespa tests were selected but the server is not usable: {exc}")
+    if code != 200:
+        pytest.fail(f"Vespa tests were selected but the query endpoint answers HTTP {code}")
+
+
+class CleaningVespaFactory:
+    """The Vespa factory of the suite: remembers every index it is asked to open, so that all of
+    them can be removed from the server, also those of tests that never reset their own."""
+
+    def __init__(self, inner: IndexBackendFactory) -> None:
+        assert isinstance(inner, ResettableIndexBackendFactory)
+        self._inner = inner
+        self._opened: list[IndexBackend] = []
+        self._locations: set[StorageURI] = set()
+
+    def __call__(
+        self, location: StorageURI, manifest: IndexManifest, *, create: bool = False
+    ) -> IndexBackend:
+        self._locations.add(location)  # also when the creation fails half way
+        backend = self._inner(location, manifest, create=create)
+        self._opened.append(backend)
+        return backend
+
+    def reset(self, location: StorageURI) -> None:
+        self._inner.reset(location)
+
+    def clean_up(self) -> None:
+        for backend in self._opened:
+            backend.close()
+        failures: list[str] = []
+        for location in sorted(self._locations):
+            try:
+                self._inner.reset(location)
+            except (IndexUnavailableError, RuntimeError, ValueError) as exc:
+                failures.append(f"{type(exc).__name__}: {exc}")
+        assert not failures, f"test indexes were left on the Vespa server: {failures}"
+
+
 @pytest.fixture(params=_backend_params(), scope="module")
-def backend_spec(request: pytest.FixtureRequest) -> BackendSpec:
+def backend_spec(request: pytest.FixtureRequest) -> Iterator[BackendSpec]:
     spec: BackendSpec | None = request.param
     assert spec is not None
-    if not spec.exact_ann and spec.ann_recall_floor == 1.0:
-        return BackendSpec(spec.name, spec.factory, False, DEFAULT_APPROX_RECALL_FLOOR)
-    return spec
+    if spec.name == "vespa":
+        require_vespa()
+        cleaning = CleaningVespaFactory(spec.factory)
+        yield BackendSpec(spec.name, cleaning, spec.exact_ann, spec.ann_recall_floor)
+        cleaning.clean_up()  # after every fixture and test that used it
+    elif not spec.exact_ann and spec.ann_recall_floor == 1.0:
+        yield BackendSpec(spec.name, spec.factory, False, DEFAULT_APPROX_RECALL_FLOOR)
+    else:
+        yield spec
 
 
 @pytest.fixture

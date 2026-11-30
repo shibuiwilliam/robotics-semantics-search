@@ -1,0 +1,95 @@
+# Domain randomization for the MJX Pass 1 backend (ADR-0018): Franka only, box target only.
+# MJX 4.0.1 has no cylinder-mesh collision and refuses the UR5e scenes, so neither is offered.
+# Same bounds as configs/sim/dr/default.yaml; robot_model, task_type and target_object are
+# constants (a constant takes no Sobol dimension).
+description: "MJX domain randomization (Franka, box pick-and-place)"
+params:
+  robot_model:
+    kind: constant
+    value: franka_panda
+  task_type:
+    kind: constant
+    value: pick_and_place
+  ctrl_mode:
+    kind: constant
+    value: position
+  lighting_preset:
+    kind: categorical
+    choices: [default, dim, bright, warm, cool]
+
+  # --- physical parameters (SI)
+  object_mass_kg:
+    kind: continuous
+    low: 0.05
+    high: 1.5
+    scale: log
+  surface_friction:
+    kind: continuous
+    low: 0.2
+    high: 1.5
+  gravity_mps2:
+    kind: continuous
+    low: 9.0
+    high: 10.6
+  disturbance_force_n:
+    kind: continuous
+    low: 0.0
+    high: 15.0
+
+  # --- dimensionless scale factors
+  joint_damping_scale:
+    kind: continuous
+    low: 0.5
+    high: 2.0
+    scale: log
+  controller_kp_scale:
+    kind: continuous
+    low: 0.6
+    high: 1.6
+    scale: log
+  controller_kd_scale:
+    kind: continuous
+    low: 0.6
+    high: 1.6
+    scale: log
+
+  # --- scripted controller
+  waypoint_jitter_m:
+    kind: continuous
+    low: 0.0
+    high: 0.03
+  ctrl_noise_std:
+    kind: continuous
+    low: 0.0
+    high: 0.02
+  duration_sec:
+    kind: continuous
+    low: 8.0
+    high: 12.0
+  target_object:
+    kind: constant
+    value: box
+  grasp_strength:
+    kind: continuous
+    low: 0.85
+    high: 1.0
+  lift_speed_mps:
+    kind: continuous
+    low: 0.12
+    high: 0.3
+  approach_speed_mps:
+    kind: continuous
+    low: 0.22
+    high: 0.4
+  ik_gain_per_sec:
+    kind: continuous
+    low: 4.0
+    high: 8.0
+  disturbance_time_frac:
+    kind: continuous
+    low: 0.15
+    high: 0.85
+  disturbance_duration_sec:
+    kind: continuous
+    low: 0.05
+    high: 0.2

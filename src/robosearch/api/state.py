@@ -40,6 +40,8 @@ from robosearch.schemas import (
     IndexManifest,
     ManifestMismatchError,
     feature_spec_hash,
+    is_local,
+    local_path_from_uri,
     uri_from_local_path,
 )
 from robosearch.search.orchestrator import SearchOrchestrator
@@ -50,10 +52,12 @@ from robosearch.storage.export import DatasetExporter
 __all__ = [
     "INDEX_MANIFEST_FILE",
     "AppState",
+    "RemoteLakeError",
     "Services",
     "ServicesFactory",
     "StartupFailure",
     "build_default_services",
+    "require_local_lake",
 ]
 
 INDEX_MANIFEST_FILE: Final[str] = "index_manifest.json"
@@ -289,9 +293,32 @@ def build_default_services(
     )
 
 
+class RemoteLakeError(ValueError):
+    """The active data lake is not on the local filesystem, which this API needs (ADR-0015). The
+    message names no URI."""
+
+
+def require_local_lake(settings: Settings) -> Path:
+    """The directory of the ACTIVE lake (``Settings.lake_root_uri``).
+
+    Raises :class:`RemoteLakeError` for a remote lake: media streaming and dataset export read
+    local files, and serving the unused ``<data_dir>/lake`` instead would silently answer from
+    other data.
+    """
+    uri = settings.lake_root_uri
+    if not is_local(uri):
+        raise RemoteLakeError(
+            "the API needs a local data lake: ROBOSEARCH_LAKE_URI names a remote lake, and media "
+            "streaming and dataset export read local files only (ADR-0015); unset it or point it "
+            "at a file:// lake"
+        )
+    return local_path_from_uri(uri)
+
+
 def default_media_roots(settings: Settings) -> list[Path]:
-    """Lake roots the media routes may read: ``<data_dir>/lake`` and, if set, the shared lake."""
-    roots = [settings.lake_dir]
+    """Lake roots the media routes and the export may read: the active lake and, if set, the
+    shared lake. Raises :class:`RemoteLakeError` for a remote active lake."""
+    roots = [require_local_lake(settings)]
     if settings.shared_data_dir is not None:
         roots.append(settings.shared_data_dir / "lake")
     return roots

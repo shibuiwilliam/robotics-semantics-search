@@ -61,7 +61,8 @@ def test_the_default_wiring_builds_the_sink_over_the_feedback_log_dir(
 ) -> None:
     built: list[tuple[Path, MemorySink]] = []
 
-    def factory(root: Path) -> MemorySink:
+    def factory(root: Path, *, on_partition: object = None) -> MemorySink:
+        assert on_partition is None  # no log mirror by default (ADR-0016)
         sink = MemorySink()
         built.append((root, sink))
         return sink
@@ -102,8 +103,8 @@ def test_close_order_is_reranker_then_feature_log_then_feedback_sink(
     monkeypatch.setattr(LTRReranker, "close", close_reranker)
     monkeypatch.setattr(FeatureLogger, "close", close_logger)
 
-    def recording_sink(root: Path) -> MemorySink:
-        del root
+    def recording_sink(root: Path, *, on_partition: object = None) -> MemorySink:
+        del root, on_partition
         return Recording()
 
     install_sink_class(monkeypatch, recording_sink)
@@ -148,7 +149,7 @@ def test_disabled_feedback_builds_and_writes_nothing(
 def test_a_sink_that_cannot_be_built_switches_feedback_off_without_stopping_the_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: Settings, how: str
 ) -> None:
-    def broken(root: Path) -> MemorySink:
+    def broken(root: Path, *, on_partition: object = None) -> MemorySink:
         raise OSError(f"unreadable partition {root}/events/part-000001.parquet")
 
     if how == "constructor":

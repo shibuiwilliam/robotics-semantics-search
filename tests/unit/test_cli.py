@@ -75,6 +75,7 @@ COMMANDS = (
     "simulate",
     "retrain",
     "promote",
+    "logs",
     "status",
     "doctor",
     "version",

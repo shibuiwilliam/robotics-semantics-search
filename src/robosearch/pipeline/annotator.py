@@ -491,7 +491,9 @@ def annotate_run(
 
     Raises:
         ValueError: ``run_id`` is invalid or has no episodes in the catalog.
-        ConfigMismatchError: never in practice (the stage manifest is keyed by the config hash).
+        ConfigMismatchError: the stage manifest of this run and configuration was created for
+            another data lake (``ROBOSEARCH_LAKE_URI`` differs, ADR-0015). A configuration change
+            cannot raise it: the manifest is keyed by the configuration hash.
     """
     t0 = _time.perf_counter()
     cfg_settings = get_settings() if settings is None else settings
@@ -552,6 +554,7 @@ def annotate_run(
         f"annotate-{resolved}-{sha[:8]}",
         identity,
         max_attempts=cfg.max_attempts,
+        settings=cfg_settings,
     )
     report = AnnotateReport(
         run_id=resolved, annotation_config_sha256=sha, episodes_total=len(episodes)

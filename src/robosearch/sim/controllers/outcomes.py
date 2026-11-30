@@ -4,6 +4,12 @@ Everything here is derived from *simulator state* (object pose / velocity, conta
 forces), never from controller intent. The only controller input is the optional phase-budget
 ``timeout`` flag, which the spec defines as "a phase did not complete in its budget".
 
+The monitor is shared by every Pass 1 backend (ADR-0018), so it reads only host-view fields
+(:data:`robosearch.sim.base.CONSUMED_VIEW_FIELDS`) and calls no MuJoCo function on ``data``: the
+normal force of contact ``i`` is the constraint row ``efc_force[contact.efc_address[i]]`` (0 for a
+contact without rows). With elliptic cones and no contact adhesion this is exactly
+``mj_contactForce``'s normal component; both conditions are checked at construction.
+
 Definitions (thresholds in ``configs/sim/controllers/<robot>.yaml``, section ``outcome``)::
 
     touching   >= 1 finger-object contact with normal force > contact_force_min_n
@@ -42,7 +48,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from robosearch.schemas.episode import FailureMode
-from robosearch.sim import import_mujoco
 from robosearch.sim._collision import (
     CLS_FINGER,
     CLS_TARGET,
@@ -54,8 +59,6 @@ from robosearch.sim.controllers.base import MjData, MjModel, Outcome
 from robosearch.sim.controllers.config import OutcomeThresholds
 from robosearch.sim.robot_descriptor import RobotDescriptor
 
-mj = import_mujoco()
-
 __all__ = [
     "HoldGoal",
     "OutcomeMonitor",
@@ -66,6 +69,7 @@ __all__ = [
 type Vec = NDArray[np.float64]
 
 _FINITE_FIELDS = ("qpos", "qvel", "qacc", "act", "ctrl", "actuator_force", "cvel")
+_CONE_ELLIPTIC = 1  # mjCONE_ELLIPTIC
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,16 @@ class OutcomeMonitor:
         goal: Goal,
         thr: OutcomeThresholds,
     ) -> None:
+        if int(model.opt.cone) != _CONE_ELLIPTIC:
+            raise ValueError(
+                "OutcomeMonitor requires opt.cone == elliptic (the normal force is read from the "
+                "contact's first constraint row)"
+            )
+        if np.any(np.asarray(model.geom_adhesion)) or np.any(np.asarray(model.pair_adhesion)):
+            raise ValueError(
+                "OutcomeMonitor does not support contact adhesion: the contact normal force "
+                "would not be the constraint row alone"
+            )
         self._thr = thr
         self._goal = goal
         spec = desc.objects[target_object]  # type: ignore[index]  # Literal key, validated upstream
@@ -117,7 +131,6 @@ class OutcomeMonitor:
         self._ee_site = int(model.site(desc.ee_site).id)
         self._cls = classify_geoms(model, desc, target_object)
         self._policy = CollisionPolicy.from_thresholds(thr)
-        self._buf: Vec = np.zeros(6)
         self._period = thr.monitor_period_sec
         self.reset_state()
 
@@ -153,7 +166,10 @@ class OutcomeMonitor:
             self.timeout_onset = float(t_sec)
 
     def observe(self, model: MjModel, data: MjData) -> None:
-        """Update the event state from ``data`` (sub-sampled to ``monitor_period_sec``)."""
+        """Update the event state from ``data`` (sub-sampled to ``monitor_period_sec``).
+
+        ``model`` is accepted for the controller interface; only ``data`` is read here.
+        """
         t = float(data.time)
         self._last_t = t
         if t + 1e-9 < self._next_t:
@@ -167,7 +183,7 @@ class OutcomeMonitor:
         height = float(obj[2]) - self._rest_z
         self._max_height = max(self._max_height, height)
 
-        touching, coll_force = self._scan_contacts(model, data)
+        touching, coll_force = self._scan_contacts(data)
 
         # --- collision accumulators
         if coll_force > thr.collision_force_n:
@@ -211,7 +227,7 @@ class OutcomeMonitor:
         rot = np.asarray(data.site_xmat[self._ee_site], dtype=np.float64).reshape(3, 3)
         return rot.T @ (obj - ee_pos)
 
-    def _scan_contacts(self, model: MjModel, data: MjData) -> tuple[bool, float]:
+    def _scan_contacts(self, data: MjData) -> tuple[bool, float]:
         """(touching, max unexpected normal force) from the active contacts."""
         n = int(data.ncon)
         if n == 0:
@@ -225,9 +241,11 @@ class OutcomeMonitor:
         coll_force = 0.0
         touching = False
         thr = self._thr
+        address = np.asarray(con.efc_address[:n], dtype=np.intp)
+        efc_force = data.efc_force
         for i in np.flatnonzero(self._cls.unexpected[c1, c2] | ft):
-            mj.mj_contactForce(model, data, int(i), self._buf)
-            f = float(self._buf[0])
+            row = int(address[i])
+            f = float(efc_force[row]) if row >= 0 else 0.0
             coll_force = max(
                 coll_force,
                 float(

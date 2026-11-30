@@ -180,8 +180,8 @@ class PartitionWriter:
         with self._lock:
             return self._written
 
-    def write(self, kind: str, day: str, chunk: Sequence[Row]) -> None:
-        """One durable, atomically published partition ``<kind>/dt=<day>/part-...``.
+    def write(self, kind: str, day: str, chunk: Sequence[Row]) -> Path:
+        """One durable, atomically published partition ``<kind>/dt=<day>/part-...``; its path.
 
         All rows must carry a ``timestamp`` of the UTC date ``day``. Raises on failure; then no
         partition is visible.
@@ -202,6 +202,7 @@ class PartitionWriter:
         )
         with self._lock:
             self._written += 1
+        return target
 
 
 # ------------------------------------------------------------------------------ reading

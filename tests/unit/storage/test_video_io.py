@@ -589,4 +589,4 @@ def test_non_local_scheme_for_array_stores_is_a_clear_error() -> None:
     from robosearch.storage.uri import StorageError
 
     with pytest.raises(StorageError):
-        write_depth_mm("s3://bucket/ep/cam_depth.zarr", depth_frames(1))
+        write_depth_mm("gs://bucket/ep/cam_depth.zarr", depth_frames(1))

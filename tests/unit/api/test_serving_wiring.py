@@ -940,7 +940,15 @@ def test_health_block_reports_counters_without_any_path(
         r = client.get("/v1/health")
         body = r.json()
         serving = body["serving"]
-        assert set(serving) == {"reranker", "dtw", "logger", "feedback", "promotion"}
+        assert set(serving) == {
+            "reranker",
+            "dtw",
+            "logger",
+            "feedback",
+            "log_mirror",
+            "promotion",
+        }
+        assert serving["log_mirror"]["configured"] is False
         assert serving["feedback"]["enabled"] is True
         assert serving["feedback"]["usable_for_training"] is True
         assert set(serving["logger"]) == {

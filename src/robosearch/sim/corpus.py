@@ -29,7 +29,9 @@ of the run (sorted by ``episode_id``, every lake URI rewritten to a lake-relativ
 B-12: the raw ``file://`` URIs embed the data-dir location) and over the sha256 of every file of
 every episode, in sorted relative-path order. The same recipe rebuilt into a fresh data dir on
 the same platform yields the same fingerprint. Fingerprinting and byte accounting read the lake
-through the local filesystem (the lake root of a build is the local default root).
+through the local filesystem, so building, fingerprinting and reporting a corpus need a
+``file://`` lake (the default, or ``ROBOSEARCH_LAKE_URI``): a remote lake is refused before
+anything is read or written (ADR-0015), never replaced by the local one.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from robosearch.schemas.episode import EpisodeRecord, FailureMode, Sha256Hex
-from robosearch.schemas.uri import local_path_from_uri, uri_from_local_path
+from robosearch.schemas.uri import is_local, local_path_from_uri, uri_from_local_path
 from robosearch.settings import Settings, get_settings
 from robosearch.sim.pass1_physics import Pass1Config, Pass1Progress, Pass1Summary, run_pass1
 from robosearch.sim.pass2_render import Pass2Config, Pass2Summary, run_pass2
@@ -244,6 +246,14 @@ class CorpusReport(BaseModel):
     config_sha256: Sha256Hex
 
 
+def _require_local_lake(settings: Settings) -> None:
+    if not is_local(settings.lake_root_uri):
+        raise CorpusError(
+            "corpus build, fingerprint and report need a file:// lake; the configured lake is "
+            "remote (ROBOSEARCH_LAKE_URI), which is not supported (ADR-0015)"
+        )
+
+
 def corpus_manifest_path(name: str, settings: Settings | None = None) -> Path:
     """``<data_dir>/corpora/<name>.json`` (a local operational file; holds no absolute path)."""
     cfg_settings = get_settings() if settings is None else settings
@@ -340,10 +350,11 @@ def corpus_fingerprint(name: str, settings: Settings | None = None) -> str:
 
     Raises:
         ValueError: unsafe corpus name.
-        CorpusError: no episodes for the run, or an episode's files are missing.
+        CorpusError: a remote lake, no episodes for the run, or an episode's files are missing.
     """
     _check_name(name)
     cfg_settings = get_settings() if settings is None else settings
+    _require_local_lake(cfg_settings)
     paths = LakePaths.from_settings(cfg_settings)
     records = sorted(
         Catalog(paths).query_episodes(run_id=name), key=lambda r: r.episode_id
@@ -503,10 +514,12 @@ def build_corpus(
     Raises:
         CorpusMismatchError: the manifest belongs to another configuration of the same name (a
             different config also fails the Pass 1 run manifest check).
-        CorpusError: a stage did not finish; completed work is kept and the next call resumes.
+        CorpusError: a stage did not finish (completed work is kept and the next call resumes),
+            or the lake is remote (ADR-0015; refused before anything is read or written).
     """
     cfg = load_corpus_config(name_or_path)
     cfg_settings = get_settings() if settings is None else settings
+    _require_local_lake(cfg_settings)
     say: Callable[[str], None] = progress if progress is not None else (lambda _message: None)
     config_sha = cfg.config_sha256()
     manifest_path = corpus_manifest_path(cfg.name, cfg_settings)

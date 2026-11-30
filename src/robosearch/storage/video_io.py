@@ -1,7 +1,7 @@
 """Video and image-array storage for rendered episodes (CLAUDE.md 4.1 Video, invariants 2, 10, 14).
 
-L2 (``storage``): imports ``schemas`` and ``storage.uri`` only (plus numpy, zarr, ffmpeg as a
-subprocess). Never mujoco.
+L2 (``storage``): imports ``schemas`` and other ``storage`` modules only (plus numpy, zarr,
+ffmpeg as a subprocess). Never mujoco.
 
 Three artifacts per camera (names from :mod:`robosearch.storage.lake_paths`):
 
@@ -30,10 +30,12 @@ before the target (a keyframe exists every 15 frames, ``-g 15 -keyint_min 15``) 
 forward to the exact frame, so a seek costs at most one GOP of decode.
 
 Atomicity: videos are encoded into a private temp directory and published with
-:func:`robosearch.storage.uri.open_write` (temp file + rename for ``file://``), so a reader never
-sees a half-written MP4 and an exception leaves any previous file untouched. Zarr stores are
-built in a sibling ``.<8 hex>.tmp`` directory and renamed into place on a clean exit
-(``file://`` only for now; other schemes raise :class:`StorageError`).
+:func:`robosearch.storage.uri.open_write` (temp file + rename for ``file://``, one object upload
+for ``s3://``), so a reader never sees a half-written MP4 and an exception leaves any previous
+file untouched. Local Zarr stores are built in a sibling ``.<8 hex>.tmp`` directory and renamed
+into place on a clean exit; ``s3://`` stores are built in a local temporary directory and
+published with :func:`robosearch.storage.uri.publish_tree` (root ``zarr.json`` committed last;
+ADR-0015). Other schemes raise :class:`StorageError`.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -53,8 +56,10 @@ from typing import Any, Final, Literal, Protocol, Self, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from robosearch.schemas.uri import is_local, local_path_from_uri, validate_storage_uri
-from robosearch.storage.uri import StorageError, open_write, resolve
+from robosearch.schemas.uri import is_local, validate_storage_uri
+from robosearch.storage import _s3
+from robosearch.storage._remote_zarr import RemoteTree
+from robosearch.storage.uri import exists, local_store_path, open_write, publish_tree, resolve
 from robosearch.storage.zarr_store import publish_dir
 
 __all__ = [
@@ -438,16 +443,15 @@ def read_video_window(
     if not (np.isfinite(fps) and fps > 0):
         raise ValueError(f"fps must be a positive finite number, got {fps}")
     exe = ffmpeg_exe or find_ffmpeg()
-    fs, path = resolve(uri)
-    if not fs.exists(path):
+    if not exists(uri):
         raise FileNotFoundError(uri)
+    fs, path = resolve(uri)
     if is_local(uri):
         frames, _ = _decode(exe, path, i0, i1 - i0, float(fps))
     else:  # ffmpeg needs a seekable local file: stage the object once
         with tempfile.TemporaryDirectory(prefix="robosearch-video-") as tmp:
             staged = Path(tmp) / "in.mp4"
-            with fs.open(path, "rb") as src, staged.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
+            fs.get_file(path, str(staged))
             frames, _ = _decode(exe, str(staged), i0, i1 - i0, float(fps))
     return DecodedFrames(
         frames=frames,
@@ -465,15 +469,6 @@ class _ZarrArray(Protocol):
 
     def append(self, data: NDArray[Any], axis: int = ...) -> tuple[int, ...]: ...
     def __getitem__(self, key: Any) -> NDArray[Any]: ...
-
-
-def _local_dir(uri: str) -> Path:
-    validate_storage_uri(uri)
-    if not is_local(uri):
-        raise StorageError(
-            f"zarr image stores support file:// URIs only for now (object stores: Phase 5): {uri}"
-        )
-    return local_path_from_uri(uri)
 
 
 def _check_codec(codec: str) -> None:
@@ -500,13 +495,27 @@ def _create_array(
     return cast(_ZarrArray, arr)
 
 
-def _open_array(uri: str, expected_dtype: str, what: str) -> _ZarrArray:
-    path = _local_dir(uri)
-    if not path.is_dir():
-        raise FileNotFoundError(uri)
+@contextlib.contextmanager
+def _open_array(uri: str, expected_dtype: str, what: str) -> Generator[_ZarrArray]:
+    """The validated array of an image store, readable inside the ``with`` block."""
+    path = local_store_path(uri)
     zarr: Any = importlib.import_module("zarr")
-    storage: Any = importlib.import_module("zarr.storage")
-    arr: Any = zarr.open_array(storage.LocalStore(path, read_only=True), mode="r")
+    if path is not None:
+        if not path.is_dir():
+            raise FileNotFoundError(uri)
+        storage: Any = importlib.import_module("zarr.storage")
+        local = storage.LocalStore(path, read_only=True)
+        yield _check_array(zarr.open_array(local, mode="r"), expected_dtype, what)
+        return
+    tree = RemoteTree(uri)
+    try:
+        with _s3.scrubbed_errors():
+            yield _check_array(zarr.open_array(tree.store, mode="r"), expected_dtype, what)
+    finally:
+        tree.close()
+
+
+def _check_array(arr: Any, expected_dtype: str, what: str) -> _ZarrArray:
     if arr.dtype != np.dtype(expected_dtype) or len(arr.shape) != 3:
         raise DepthFormatError(
             f"{what} store must be {expected_dtype} (F, H, W); found {arr.dtype} {arr.shape}"
@@ -527,7 +536,9 @@ class _FrameArrayWriter:
     def __init__(
         self, uri: str, *, height: int, width: int, chunk_frames: int = 4, codec: str = "zstd"
     ) -> None:
-        self._final = _local_dir(uri)
+        self._uri = uri
+        self._final = local_store_path(uri)  # None: staged locally and uploaded on exit
+        self._stage: tempfile.TemporaryDirectory[str] | None = None
         _check_codec(codec)
         if height <= 0 or width <= 0 or chunk_frames <= 0:
             raise ValueError("height, width and chunk_frames must be positive")
@@ -545,8 +556,12 @@ class _FrameArrayWriter:
     def __enter__(self) -> Self:
         if self._array is not None:
             raise RuntimeError(f"{type(self).__name__} is not re-entrant")
-        self._final.parent.mkdir(parents=True, exist_ok=True)
-        self._tmp_path = self._final.parent / f".{secrets.token_hex(4)}{_TMP_SUFFIX}"
+        if self._final is None:
+            self._stage = tempfile.TemporaryDirectory(prefix="robosearch-zarr-")
+            self._tmp_path = Path(self._stage.name) / "store.zarr"
+        else:
+            self._final.parent.mkdir(parents=True, exist_ok=True)
+            self._tmp_path = self._final.parent / f".{secrets.token_hex(4)}{_TMP_SUFFIX}"
         try:
             self._array = _create_array(
                 self._tmp_path,
@@ -573,6 +588,9 @@ class _FrameArrayWriter:
         if self._tmp_path is not None:
             shutil.rmtree(self._tmp_path, ignore_errors=True)
             self._tmp_path = None
+        if self._stage is not None:
+            self._stage.cleanup()
+            self._stage = None
 
     def __exit__(
         self,
@@ -583,8 +601,11 @@ class _FrameArrayWriter:
         tmp = self._tmp_path
         try:
             if exc_type is None and tmp is not None:
-                publish_dir(tmp, self._final)  # move-aside publish: old or new array, never none
-                self._tmp_path = None
+                if self._final is None:
+                    publish_tree(tmp, self._uri)  # old, absent, then new: never partial
+                else:
+                    publish_dir(tmp, self._final)  # move-aside publish: old or new, never none
+                    self._tmp_path = None
         finally:
             self._discard()
 
@@ -656,11 +677,11 @@ def write_seg_ids(
 
 
 def _read(uri: str, dtype: str, what: str, start: int, stop: int | None) -> NDArray[Any]:
-    arr = _open_array(uri, dtype, what)
-    n = int(arr.shape[0])
-    lo = max(0, start)
-    hi = n if stop is None else min(n, stop)
-    return np.asarray(arr[lo:hi] if hi > lo else arr[0:0])
+    with _open_array(uri, dtype, what) as arr:
+        n = int(arr.shape[0])
+        lo = max(0, start)
+        hi = n if stop is None else min(n, stop)
+        return np.asarray(arr[lo:hi] if hi > lo else arr[0:0])
 
 
 def read_depth_mm(uri: str, start: int = 0, stop: int | None = None) -> NDArray[np.uint16]:

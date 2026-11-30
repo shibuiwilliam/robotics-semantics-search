@@ -1,0 +1,6 @@
+    function squared_norm() {
+      expression: sum(attribute(vec_$name) * attribute(vec_$name))
+    }
+    function cosine() {
+      expression: if(squared_norm > 0, sum(query($query_name) * attribute(vec_$name)) / sqrt(squared_norm), 0)
+    }

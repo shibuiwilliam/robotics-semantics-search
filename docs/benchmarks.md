@@ -589,6 +589,72 @@ The design note states that G3 must be closed before G4. G3 is still open (its l
 7. **Feature parity** covers Tier 3 rows only (see above).
 8. **Scope.** `scene_discovery` and `sim_config_match` were not evaluated. No latency value comes from this run.
 
+## Phase 5 optional scale-out (measured 2026-12-01, orchestrator-checked against the raw JSON)
+
+Reference machine of CLAUDE.md 2.1 (macOS 27.2.1); Docker VM 10 CPUs; Vespa 8.796.11 (8 GiB limit), SeaweedFS 4.53 (2 GiB), ClickHouse 26.11.5.8 (4 GiB). **No latency below is gate-grade**: the 1-minute load was about 4 to 10 during the runs. No label file was read, no relevance metric computed and no model promoted or judged. Scripts and raw output are local only (`data/reports/p5/scripts/`, `data/reports/p5/raw/`; each ran as `sh data/reports/p5/scripts/run.sh <script>.py`, which wraps `caffeinate` and the heavy lock). A summary file `data/reports/p5/report.md` was not written (the evaluator's write was refused). The parity and mirror runs read feature logs under `data/logs/collect/`, which very likely include test-fold queries; no labels were involved.
+
+### Vespa against the local backend (bench-medium, 44,340 documents, 186 queries, 509 distinct leg requests)
+
+Feed: 44,340 documents, 0 rejected, 332 documents/s (133 s). `reset` of the same index took 151 s. Container memory after the feed 4.8 to 5.2 GiB; `/opt/vespa/var` grew by about 687 MB (local index: 193 MiB).
+
+| Leg | Requests | Same ids / same order | Scores | Warm p50 / p95 ms local | Warm p50 / p95 ms Vespa |
+| :--- | ---: | :--- | :--- | :--- | :--- |
+| ann_text | 95 | 95 / 95 | bit-equal | 2.6 / 3.5 | 62.3 / 172.0 |
+| ann_video_wrist | 38 | 38 / 38 | bit-equal | 0.9 / 1.1 | 59.0 / 62.9 |
+| ann_video_third | 38 | 38 / 38 | bit-equal | 0.9 / 1.0 | 59.0 / 62.7 |
+| ann_motion_canonical | 42 | 42 / 42 | bit-equal | 0.8 / 0.9 | 16.2 / 17.4 |
+| event_phrase | 102 | 102 / 102 | bit-equal | 1.7 / 4.0 | 24.7 / 85.8 |
+| param_only | 50 | 50 / 50 | bit-equal | 0.5 / 0.8 | 109.9 / 115.2 |
+| sax_ngram | 16 | 16 / 16 | differ by at most 2.4e-6 | 2.4 / 5.2 | 9.7 / 17.1 |
+| bm25f | 128 | 55 / 37 | differ by at most 0.274 | 3.1 / 4.6 | 26.9 / 76.9 |
+
+`ann_motion_robot` was not measured (no vector in this index). bm25f overlap at 10 / 50 / 200: mean 0.939 / 0.948 / 0.953, minimum 0.50 / 0.70 / 0.64 (116 non-empty requests). The difference is by design: Vespa equals a reference BM25 with exact field lengths (largest difference 7e-15, same order 128/128); the local backend equals one with one-byte quantised lengths (2.7e-6, 128/128). Fused RRF top 10: mean overlap 0.971, minimum 0.5, same set 155/186, same order 132/186; after NMS and MMR mean 0.957, minimum 0.3.
+
+| End to end, warm, 558 requests each, p50 / p95 ms | local | Vespa |
+| :--- | :--- | :--- |
+| total | 44.0 / 84.6 | 159.7 / 316.1 |
+| recall | 4.2 / 8.8 | 69.6 / 206.8 |
+| hydrate | 21.1 / 26.3 | 62.5 / 77.1 |
+| query vectors and manifest | 10.6 / 23.5 | 15.0 / 28.8 |
+
+### Native LightGBM in Vespa (scorer arithmetic only; vectors were computed on the local backend)
+
+| Model | Rows (distinct vectors) | Max difference from Python | Rows over 1e-6 | Control with unchanged thresholds |
+| :--- | :--- | ---: | ---: | :--- |
+| sensor_anomaly_debug 9db6068efd7c | 60,000 (43,195) | 0.0 | 0 | 1 row over, max 0.0136 |
+| training_data_mining f1568b7b5998 | 60,000 (38,890) | 0.0 | 0 | 4 rows over, max 0.0602 |
+| scene_discovery 6c31066ca5f6 | 60,000 (57,418) | 0.0 | 0 | not run |
+| sim_config_match b7cf00530123 | 60,000 (55,579) | 0.0 | 0 | not run |
+
+Median call time for up to 300 candidates: 56 to 61 ms. The models were removed from the server afterwards.
+
+### ClickHouse mirror
+
+Backfill of all local logs: 9,911,685 rows in 485.8 s (search features alone 6,545,124 rows in 308.7 s), 0 failed, 0 skipped; `count()` equalled the independently counted distinct local keys in all 16 non-empty tables (51/51 checks), and re-sending a subset left the deduplicated counts unchanged. Counts only; records were not compared one by one.
+
+Search latency through the API test client, 170 distinct requests, alternating blocks of 100, 600 requests per arm:
+
+| Run, mirror | p50 ms | p95 ms | p99 ms | max ms |
+| :--- | ---: | ---: | ---: | ---: |
+| A off | 61.5 | 146 | 206 | 305 |
+| A on | 62.4 | 153 | 391 | 1245 |
+| B off (traced) | 64.0 | 145 | 194 | 297 |
+| B on (traced) | 63.6 | 159 | 432 | 1074 |
+
+No median or p95 effect is established (block differences have both signs). The tail effect repeated: in run B, 7 requests exceeded 400 ms with the mirror on and none with it off (backlog B-55). A real server and low request rates were not measured.
+
+### S3 reads (bench-small copied to a bucket: 200 episodes, 520 MB, 13,499 objects, upload 56 s; 12 trials of 200 DTW candidates)
+
+| p50 / p95 ms | local | S3 (loopback) |
+| :--- | :--- | :--- |
+| DTW stage, cold application cache | 314 / 470 | 2,996 / 7,245 |
+| DTW stage, warm application cache | 21.9 / 23.4 | 22.6 / 26.1 |
+| DTW stage, cache off | 267 / 354 | 2,883 / 7,646 |
+| 200 sequential window reads | 499 / 550 | 6,420 / 6,494 |
+| one window read (2,400 reads) | 2.5 / 2.8 | 29.1 / 34.8 |
+
+DTW matches and window checksums were equal in 12/12 trials. Cold DTW over S3 is far outside the 250 ms DTW gate; S3 is not covered by any latency SLA. OS and server caches were not dropped.
+
 ## Change log
 
 | Date | Change | Task |
@@ -601,3 +667,4 @@ The design note states that G3 must be closed before G4. G3 is still open (its l
 | 2026-11-29 | Phase 3 section added: bench-medium build/annotate/index, Tier 1 and Tier 2 label sets, collection, training, harness runs, G3 verdict FAIL (run `p3-eval-27ad7be18ac4`), secondary targets, latency (NOT VALID, host load), mining sweep, leakage check, caveats; status line and placeholder-table pointers updated | P3-23 (values); doc task id TODO(not in tasks-phase-3.md) |
 | 2026-11-29 | Phase 3 current run recorded: iteration 3 (B-30, B-31, B-32), val run `p3-eval-val-5371c3db4a2a`, fifth test-split evaluation `p3-eval-cf330fdf543c` (quality digest b2656510...), ADR-0012 rev1 verdicts (shipped: anomaly, mining; fallback: scene, sim), absolute-target checklist with approvals (D-037); latency still not valid, G3 not closed; previous run kept as history | ADR-0012 / D-033..D-037; doc task id TODO(not in tasks-phase-3.md) |
 | 2026-11-29 | Phase 4 end-to-end run recorded: eval set 96a199396138c6d9 (bench-gate), simulator run g4-sim (bench-medium), retrain and feature parity for the two shipped profiles, look and negative-control verdicts; G4 FAIL (D-041, mining candidate CONDITIONAL); values from the report files, figures without a report field from log-phase-4.md | P4-11 |
+| 2026-12-01 | Phase 5 section added: Vespa against the local backend on bench-medium, native scoring parity, ClickHouse backfill and mirror latency, S3 read cost | P5-EV |

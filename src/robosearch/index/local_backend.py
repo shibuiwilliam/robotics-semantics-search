@@ -49,6 +49,7 @@ from tantivy import Searcher
 
 from robosearch.schemas import (
     BM25F_COMPONENTS,
+    LEXICAL_SCORER_TANTIVY,
     SAX_COMPONENT_KEY,
     VECTOR_KEY_TARGET_FIELD,
     FeedReport,
@@ -96,6 +97,7 @@ from ._local.layout import (
     acquire_lock,
     read_sidecar,
     read_sidecar_retired,
+    refuse_vespa_index,
     release_lock,
     remove_sidecar,
     reset_index_directory,
@@ -231,6 +233,11 @@ class LocalIndexBackend:
         self._n_alive = 0
         self._snap: _Snapshot
         self._load()
+
+    @property
+    def lexical_scorer_id(self) -> str:
+        """The lexical scorer a model's training data must come from (ADR-0014)."""
+        return LEXICAL_SCORER_TANTIVY
 
     # ------------------------------------------------------------------ opening
     def _load(self) -> None:
@@ -805,10 +812,11 @@ def _create(
 
 
 class LocalIndexBackendFactory:
-    """`IndexBackendFactory` of the local backend (see ``robosearch.index.base``).
+    """`ResettableIndexBackendFactory` of the local backend (see ``robosearch.index.base``).
 
     ``location`` must be a ``file://`` URI; the index lives in that directory. The optional
     :class:`LocalBackendConfig` carries the BM25F field boosts and the memory/speed knobs.
+    A directory holding a Vespa index is refused with ``ValueError``.
     """
 
     def __init__(self, config: LocalBackendConfig | None = None) -> None:
@@ -818,11 +826,13 @@ class LocalIndexBackendFactory:
         self, location: StorageURI, manifest: IndexManifest, *, create: bool = False
     ) -> LocalIndexBackend:
         path = local_path_from_uri(location)
+        refuse_vespa_index(path)
         if not (path / MANIFEST_FILE).exists() and not create:
             raise FileNotFoundError(f"no index at {location}")
         path.mkdir(parents=True, exist_ok=True)
         lock_fd = acquire_lock(path)
         try:
+            refuse_vespa_index(path)  # under the lock: nothing can appear after this
             manifest_file = path / MANIFEST_FILE
             if manifest_file.exists():
                 try:
@@ -840,6 +850,10 @@ class LocalIndexBackendFactory:
             release_lock(lock_fd)
             raise
 
+    def reset(self, location: StorageURI) -> None:
+        """Wipe the index at ``location`` (:func:`reset_local_index`)."""
+        reset_local_index(location)
+
 
 def make_local_backend(
     location: StorageURI, manifest: IndexManifest, *, create: bool = False
@@ -856,6 +870,7 @@ def reset_local_index(location: StorageURI) -> None:
     never deletes files under a live writer. Only what the backend owns is removed (manifest,
     database, tantivy directory, generation sidecar); unrelated files and the lock file stay. A
     missing directory is a no-op. The manifest goes first, so an interrupted reset leaves a
-    directory that is not an index (a later ``create=True`` open wipes the rest).
+    directory that is not an index (a later ``create=True`` open wipes the rest). A directory
+    holding a Vespa index raises ``ValueError`` and is left alone.
     """
     reset_index_directory(local_path_from_uri(location))

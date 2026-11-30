@@ -173,7 +173,10 @@ def _publish(archive: Path, target: Path) -> None:
 def _local(uri: str) -> Path:
     validate_storage_uri(uri)
     if not uri.startswith("file://"):
-        raise StorageError("exports support file:// lakes and export roots only (Phase 5)")
+        raise StorageError(
+            "dataset export supports file:// lakes and export roots only; exporting from or to "
+            "a remote lake is not supported (ADR-0015)"
+        )
     return local_path_from_uri(uri)
 
 

@@ -38,6 +38,15 @@ is simulated again, never mixed in.
 Rerunning a finished run does no work and changes no bytes. ``run_id="latest"`` resumes the
 newest run (``<runs_dir>/LATEST``). Resuming with a changed config raises
 :class:`~robosearch.storage.run_manifest.ConfigMismatchError`.
+
+Physics backends (ADR-0018). ``config.physics_backend`` selects the engine
+(:mod:`robosearch.sim._engine`); the reference is CPU MuJoCo and its stored bytes do not depend
+on the seam. For any other backend the parent runs a preflight BEFORE it writes anything: every
+distinct ``(robot_model, target_object)`` scene of the corpus is compiled and offered to
+``engine.unsupported``, and every episode id is checked for a commit marker of another backend.
+A refused scene raises :class:`~robosearch.schemas.errors.UnsupportedPhysicsError`, a foreign
+marker :class:`PhysicsBackendConflictError`; episodes are never skipped. Each process holds one
+engine per shard; MJX defaults to ``workers=0`` because every spawned worker would recompile.
 """
 
 from __future__ import annotations
@@ -55,17 +64,24 @@ from typing import Final, Literal
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from robosearch.schemas.episode import EpisodeRecord
+from robosearch.schemas.errors import UnsupportedPhysicsError
+from robosearch.schemas.physics import PhysicsBackend
 from robosearch.schemas.uri import StorageURI
 from robosearch.settings import Settings, get_settings
+from robosearch.sim import _engine
 from robosearch.sim._pass1.config import DEFAULT_DR_SPEC, Pass1Config, load_pass1_config
 from robosearch.sim._pass1.episode import (
     ControllerFactory,
     EpisodeJob,
     EpisodeResult,
+    PhysicsBackendConflictError,
     StepBuffers,
+    committed_backend,
+    compile_job_scene,
     load_committed,
     run_episode,
 )
+from robosearch.sim.base import PhysicsEngine
 from robosearch.sim.episode_ids import check_run_id, episode_id_for
 from robosearch.sim.sampler import sample
 from robosearch.storage.catalog import Catalog
@@ -88,6 +104,7 @@ __all__ = [
     "Pass1Error",
     "Pass1Progress",
     "Pass1Summary",
+    "PhysicsBackendConflictError",
     "ShardResult",
     "ShardSpec",
     "StepBuffers",
@@ -112,7 +129,8 @@ class ShardSpec:
     """Everything a (possibly spawned) worker needs: no parent state, all picklable.
 
     ``run_dir`` is the local run-manifest directory (an operational file, exempt from the
-    StorageURI rule); ``lake_root`` is a URI.
+    StorageURI rule); ``lake_root`` is a URI. ``jax_cache_dir`` is the local XLA compilation
+    cache of the MJX backend (``None`` for the reference).
     """
 
     run_id: str
@@ -121,6 +139,7 @@ class ShardSpec:
     shard_id: str
     config: Pass1Config
     jobs: tuple[EpisodeJob, ...]
+    jax_cache_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -177,7 +196,7 @@ def episode_jobs(config: Pass1Config) -> list[EpisodeJob]:
     return [
         EpisodeJob(
             index=s.index,
-            episode_id=episode_id_for(config.run_seed, s.index, config.episode_epoch_ms),
+            episode_id=episode_id_for(config.run_seed, s.index, config.effective_episode_epoch_ms),
             seed=s.episode_seed,
             params=dict(s.params),
         )
@@ -192,6 +211,9 @@ def plan_shards(config: Pass1Config, run_id: str, settings: Settings) -> list[Sh
     lake_root = LakePaths.from_settings(settings).root
     run_dir = str(settings.runs_dir / run_id)
     size = config.shard_size
+    jax_cache_dir = (
+        None if config.physics_backend is PhysicsBackend.mujoco else str(settings.jax_cache_dir)
+    )
     return [
         ShardSpec(
             run_id=run_id,
@@ -200,9 +222,56 @@ def plan_shards(config: Pass1Config, run_id: str, settings: Settings) -> list[Sh
             shard_id=f"shard-{start // size:06d}",
             config=config,
             jobs=tuple(jobs[start : start + size]),
+            jax_cache_dir=jax_cache_dir,
         )
         for start in range(0, len(jobs), size)
     ]
+
+
+# ---------------------------------------------------------------------- engine, preflight
+def _open_engine(config: Pass1Config, jax_cache_dir: Path | None) -> PhysicsEngine:
+    return _engine.create_engine(config.physics_backend, jax_cache_dir=jax_cache_dir)
+
+
+def _preflight(config: Pass1Config, engine: PhysicsEngine, paths: LakePaths) -> None:
+    """Refuse a corpus the engine cannot generate, before anything is written (ADR-0018).
+
+    Compiles one scene per distinct ``(robot_model, target_object)`` among all sampled jobs and
+    collects ``engine.unsupported``; then looks for episodes of the corpus already committed by
+    another backend. Nothing is simulated and nothing is written.
+
+    Raises:
+        UnsupportedPhysicsError: one ``"<robot>/<object>: <code>: <detail>"`` line per reason.
+        PhysicsBackendConflictError: the lake holds another backend's episode under one of the
+            corpus's ids.
+    """
+    jobs = episode_jobs(config)
+    kinds: dict[tuple[str, str], list[str]] = {}
+    for job in jobs:
+        scene_key = (str(job.params["robot_model"]), str(job.params.get("target_object")))
+        if scene_key in kinds:
+            continue
+        scene = compile_job_scene(job, config)
+        key = (scene_key[0], scene.controller_params.target_object)
+        kinds[scene_key] = [
+            f"{key[0]}/{key[1]}: {reason}" for reason in engine.unsupported(scene.model)
+        ]
+    reasons = [line for key in sorted(kinds) for line in kinds[key]]
+    if reasons:
+        refused = sum(1 for lines in kinds.values() if lines)
+        raise UnsupportedPhysicsError(
+            f"the {engine.backend.value} backend cannot simulate this corpus ({refused} of "
+            f"{len(kinds)} scene kinds refused); nothing was simulated or written",
+            reasons,
+        )
+    for job in jobs:
+        found = committed_backend(paths, job.episode_id)
+        if found is not None and found != engine.backend.value:
+            raise PhysicsBackendConflictError(
+                f"episode {job.episode_id} in this lake was committed by the {found!r} physics "
+                f"backend; the {engine.backend.value!r} backend never overwrites it; nothing "
+                "was simulated or written"
+            )
 
 
 # ----------------------------------------------------------------------------------- worker
@@ -222,9 +291,14 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
         paths = LakePaths(root=spec.lake_root)
         t0 = time.perf_counter()
         try:
+            engine = _open_engine(
+                spec.config,
+                None if spec.jax_cache_dir is None else Path(spec.jax_cache_dir),
+            )
+            provenance = engine.provenance()
             results: list[EpisodeResult] = []
             for job in spec.jobs:
-                done = load_committed(job, paths, run_id=spec.run_id)
+                done = load_committed(job, paths, run_id=spec.run_id, provenance=provenance)
                 if done is None:
                     done = run_episode(
                         job,
@@ -232,6 +306,7 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
                         paths,
                         run_id=spec.run_id,
                         controller_factory=controller_factory,
+                        engine=engine,
                     )
                 results.append(done)
                 manifest.heartbeat(spec.shard_id, worker=worker)
@@ -257,7 +332,9 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
 
 
 # ------------------------------------------------------------------------------ the parent
-def _open_manifest(config: Pass1Config, runs_dir: Path, run_id: str | None) -> RunManifest:
+def _open_manifest(config: Pass1Config, settings: Settings, run_id: str | None) -> RunManifest:
+    """Create or resume the run, bound to the data lake of ``settings`` (ADR-0015)."""
+    runs_dir = settings.runs_dir
     if run_id == "latest":
         run_id = resolve_run_id(runs_dir, "latest")
     elif run_id is not None:
@@ -267,8 +344,8 @@ def _open_manifest(config: Pass1Config, runs_dir: Path, run_id: str | None) -> R
         run_id = new_run_id()
     run_dir = runs_dir / run_id
     if run_dir.exists():
-        return open_run(run_dir, identity, max_attempts=config.max_attempts)
-    return create_run(runs_dir, "pass1", identity, run_id=run_id)
+        return open_run(run_dir, identity, max_attempts=config.max_attempts, settings=settings)
+    return create_run(runs_dir, "pass1", identity, run_id=run_id, settings=settings)
 
 
 @dataclass
@@ -319,7 +396,10 @@ class _Parent:
 
 
 def _resolve_workers(config: Pass1Config, settings: Settings) -> int:
-    return settings.workers if config.workers is None else config.workers
+    if config.workers is not None:
+        return config.workers
+    # MJX compiles per process: unset means inline, not one compilation per spawned worker
+    return settings.workers if config.physics_backend is PhysicsBackend.mujoco else 0
 
 
 def _drive(
@@ -401,11 +481,20 @@ def run_pass1(
 
     Raises:
         Pass1Error: a worker process died.
-        ConfigMismatchError: ``run_id`` exists with a different config.
+        ConfigMismatchError: ``run_id`` exists with a different config or for another data
+            lake.
+        UnsupportedPhysicsError: the configured backend cannot simulate a scene of the corpus
+            (raised before any file is written).
+        PhysicsBackendConflictError: a non-reference corpus would overwrite another backend's
+            episode (raised before any file is written).
+        ImportError: ``physics_backend: mjx`` without the ``mjx`` extra.
     """
     cfg_settings = get_settings() if settings is None else settings
     t0 = time.perf_counter()
-    manifest = _open_manifest(config, cfg_settings.runs_dir, run_id)
+    if config.physics_backend is not PhysicsBackend.mujoco:
+        engine = _open_engine(config, cfg_settings.jax_cache_dir)
+        _preflight(config, engine, LakePaths.from_settings(cfg_settings))
+    manifest = _open_manifest(config, cfg_settings, run_id)
     try:
         resolved_id = manifest.run_id
         shards = plan_shards(config, resolved_id, cfg_settings)

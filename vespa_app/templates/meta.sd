@@ -1,0 +1,19 @@
+# One document per index: the embedding-space manifest the index was created with and the owner
+# token of the local directory its data belongs to (ADR-0014).
+schema $schema {
+  document $schema {
+    field index_id type string {
+      indexing: attribute | summary
+      match: cased
+    }
+    field schema_name type string {
+      indexing: summary
+    }
+    field owner type string {
+      indexing: summary
+    }
+    field manifest type string {
+      indexing: summary
+    }
+  }
+}

@@ -284,14 +284,6 @@ def test_index_json_prints_the_report_dict(fake_index: IndexCalls) -> None:
     assert json.loads(result.stdout) == fake_index.report.to_dict()
 
 
-@pytest.mark.parametrize("extra", [["--backend", "vespa"], ["--export-vespa"]])
-def test_index_vespa_is_a_clear_phase5_error(fake_index: IndexCalls, extra: list[str]) -> None:
-    result = runner.invoke(app, ["index", "--run-id", RUN, *extra])
-    assert result.exit_code == 2
-    assert "Phase 5" in result.stderr
-    assert fake_index.run_ids == []
-
-
 def test_index_rejects_an_unsafe_index_name(fake_index: IndexCalls) -> None:
     result = runner.invoke(app, ["index", "--run-id", RUN, "--index-name", "../evil"])
     assert result.exit_code == 2  # usage error (RV-2 P2-16f1: invalid names are rejected up front)

@@ -1,0 +1,7 @@
+<!-- Local-first: the optional development server sends nothing off the machine (D-043). -->
+<clickhouse>
+    <send_crash_reports>
+        <enabled>false</enabled>
+        <send_logical_errors>false</send_logical_errors>
+    </send_crash_reports>
+</clickhouse>

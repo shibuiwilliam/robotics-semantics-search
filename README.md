@@ -4,19 +4,7 @@ RoboSearch generates synthetic robot-manipulation episodes with MuJoCo (500 Hz t
 
 ## Status
 
-Phase 0 (skeleton, contracts, local tooling) is **complete**. Gate G0 passed on 2026-11-28. The contracts (schemas, the provider, index and reranker Protocols, and settings) are frozen. The next step is Phase 1: synthetic data generation and the data lake. The live task board, gates and progress log are in [PLAN.md](PLAN.md).
-
-What exists today:
-
-- Frozen contracts and contract fixtures (see [tests/fixtures/README.md](tests/fixtures/README.md)).
-- Mock providers: deterministic, no model, no network.
-- An API guard that is budgeted and fail-closed. The price table `configs/api_prices.yaml` ships empty on purpose (see [Local-first by default](#local-first-by-default)).
-- Storage URI and lake path helpers, a resumable run manifest and a machine-wide heavy-job lock.
-- The `robosearch` CLI skeleton.
-- A roster of 13 subagent definitions in `.claude/agents/`.
-- Import-linter layer contracts.
-
-No simulator, pipeline, search or ranking stage is implemented yet.
+Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented, but **gate G3 is not closed** (no valid latency measurement) and **gate G4 failed**, so every ranking profile currently serves the RRF order. Phase 5 (optional scale-out) is described below. The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quickstart (works today)
 
@@ -32,7 +20,7 @@ uv run lint-imports              # layer contracts (CLAUDE.md section 3.1)
 uv run pytest tests
 ```
 
-The default test run is hermetic: no network, no API calls and no Docker. Tests marked `api`, `gpu`, `vespa` or `models` are excluded by default (see `pyproject.toml`).
+The default test run is hermetic: no network, no API calls and no Docker. Tests marked `api`, `gpu`, `vespa`, `s3`, `clickhouse`, `mjx` or `models` are excluded by default (see `pyproject.toml`).
 
 Do not use `uv sync --all-extras` on macOS; the `gpu` extra is Linux/CUDA only (CLAUDE.md section 6).
 
@@ -49,27 +37,30 @@ python3 scripts/plan_status.py                     # task board dashboard and re
 
 The heavy-job lock file is `~/.cache/robosearch/heavy.lock` by default (`$XDG_CACHE_HOME` is honored); override it with `ROBOSEARCH_HEAVY_LOCK`.
 
-## Planned pipeline stages (not implemented yet)
+## Pipeline stages
 
-The CLI stubs `pass1`, `pass2`, `annotate`, `index` and `train` exist. Each prints `... is not implemented yet (planned in PLAN.md ...)` to stderr and exits 0. `serve` is not yet a CLI command.
+Run `uv run robosearch <command> --help` for the options of each command.
 
-- `pass1`: scripted physics rollouts written to Zarr telemetry (planned P1-08)
-- `pass2`: selective RGB/Depth/Segmentation rendering to short-GOP MP4 (planned P1-10)
-- `annotate`: physics events, SAX tokens, template and VLM captions, embeddings (planned P2-09)
-- `index`: build the local hybrid index with a manifest (planned P2-09, P2-10)
-- `train`: per-profile LightGBM LambdaMART training (planned P3-07)
-- `serve`: FastAPI search API bound to 127.0.0.1 (planned P2-16)
+- `pass1`, `pass2`: physics rollouts to Zarr telemetry, then selective RGB, depth and segmentation rendering
+- `annotate`, `index`: physics events, SAX tokens and captions, then embeddings and the search index
+- `search`, `serve`: hybrid search from the terminal, and the API with the web UI on 127.0.0.1
+- `train`, `eval`: per-profile LightGBM LambdaMART training and ranking evaluation
+- `simulate`, `retrain`, `promote`: feedback sessions, candidate training and the promotion gate
 
 ## Local-first by default
 
 The default is local-first: no Docker, no network and no API key are needed for development or the planned local runs (CLAUDE.md sections 2.1 and 2.2). Calls to cloud LLM APIs are opt-in, allowlisted and budgeted (CLAUDE.md section 2.2). An API call needs all of the following:
 
 - opt-in: `--allow-api` or `ROBOSEARCH_ALLOW_API=1`;
-- an API-tier task in `configs/providers.yaml` (the shipped file maps every task to `mock`);
+- an API-tier task in `configs/providers.yaml` (the shipped file uses only the `local` and `mock` tiers);
 - current prices for the model filled in `configs/api_prices.yaml`. The file ships empty on purpose: nothing in the repository invents a vendor price, and a call without a price is refused;
 - an API key from the environment or the gitignored `.env`, and a budget: the task's `budget_usd` is capped by `ROBOSEARCH_API_BUDGET_USD` (default $5).
 
 Index embeddings (`text_embed`, `video_embed`, `ts_embed`) can never use the API tier.
+
+## Optional scale-out
+
+Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is not closed, gate G4 failed and every profile serves RRF. GPU acceptance of MJX is not done. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
 
 ## Documentation map
 
@@ -85,5 +76,8 @@ Index embeddings (`text_embed`, `video_embed`, `ts_embed`) can never use the API
 | [tests/fixtures/README.md](tests/fixtures/README.md) | Contract fixtures: what is real, what dangles, how they are generated and checked |
 | [.claude/agents/](.claude/agents/) | Roster of 13 subagent definitions for the development workflow |
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured capacity, throughput, latency and ranking numbers |
+| [docs/phase3-ltr.md](docs/phase3-ltr.md) | Phase 3: reranking and Learning to Rank results |
+| [docs/phase4-feedback.md](docs/phase4-feedback.md) | Phase 4: feedback loop and promotion gate results |
+| [docs/phase5-scaleout.md](docs/phase5-scaleout.md) | Phase 5: optional scale-out guide and limitations |
 
 License: see [LICENSE](LICENSE).

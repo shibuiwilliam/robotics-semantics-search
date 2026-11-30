@@ -113,8 +113,9 @@ def create_app(
     ``reranker`` is the L5 injection point of the DEFAULT wiring only (None = the promoted models,
     see ``config.ltr``; the caller owns an explicit one); combining it with an explicit
     orchestrator or factory is an error (wire it there instead).
-    ``media_roots`` are the lake roots the media routes may read (default: the settings' lake and
-    the shared lake). ``config`` overrides the request limits. ``on_ready`` is called once per
+    ``media_roots`` are the lake roots the media routes may read (default: the settings' active
+    lake and the shared lake; a remote active lake raises ``RemoteLakeError``, ADR-0015).
+    ``config`` overrides the request limits. ``on_ready`` is called once per
     startup with the services about to serve (not when the app starts degraded), e.g. to report what
     was actually loaded; its failure is logged and ignored. ``feedback_sink`` replaces the sink of
     every wiring mode (tests; the caller owns and closes it); the default wiring then opens none.

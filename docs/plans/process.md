@@ -11,7 +11,7 @@ Review rows (`RV-n`) and gate rows (`G-n`) are tasks too. A review that finds de
 - ★ in a task title marks the critical path.
 
 ## 0.3 Orchestrator loop
-1. Start of session: `python3 scripts/plan_status.py` → ready queue (all deps `DONE`). Read the last 10 lines of the newest progress log (`log-phase-N.md`).
+1. Start of session: read [handoff.md](handoff.md), then `python3 scripts/plan_status.py` → ready queue (all deps `DONE`). Read the last 10 lines of the newest progress log (`log-phase-N.md`). At the end of a session, rewrite `handoff.md` to match the boards.
 2. Choose a wave: ready tasks whose **owned paths are disjoint**, within caps (≤4 writers, ≤3 helpers, one heavy job at a time — CLAUDE.md §10.6). Set them `DOING`; log `date | IDs | dispatched | agent`.
 3. Fan out in **one message**; writers in worktrees when ≥2 are concurrent (§10.5).
 4. On return: check `git status`/diff, have `test-runner (H)` re-run the acceptance commands, read the raw output. Only then set `DONE` and log the evidence (command + result + date).

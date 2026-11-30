@@ -1,7 +1,8 @@
 """Parquet + DuckDB catalog of Tier-1 ``Episode`` and Tier-2 ``Segment`` rows (CLAUDE.md 4.1).
 
-L2: imports ``schemas``, ``storage.lake_paths``, ``storage.uri`` and third-party ``duckdb`` /
-``filelock``. Pyarrow is deliberately not used: DuckDB reads and writes Parquet natively.
+L2: imports ``schemas``, ``settings``, ``storage.lake_paths``, ``storage.uri`` and third-party
+``duckdb`` / ``filelock``. Pyarrow is deliberately not used: DuckDB reads and writes Parquet
+natively.
 
 Files (URIs from :class:`~robosearch.storage.lake_paths.LakePaths`)::
 
@@ -37,15 +38,29 @@ Semantics:
 * Cost: a write rewrites its Parquet file, so batch appends (hundreds of rows per call), do not
   call once per row in a hot loop. Pass 1 workers return rows to ONE orchestrator process.
 
-Only ``file://`` lakes are implemented; other schemes raise ``StorageError`` (Phase 5).
+``s3://`` lakes (ADR-0015). DuckDB only ever sees local files, with extension auto-install and
+auto-load disabled: every operation downloads the Parquet object to a temporary file ("no such
+object" means an empty table; any other failure aborts, so a table is never rebuilt from a
+failed read), a write merges locally and uploads the result as ONE object (all or nothing). The
+upload is conditional on the version that was downloaded (``If-Match``, or ``If-None-Match`` for
+a new table): when another writer got there first, from whatever data directory or machine, the
+merge is redone on the new table (up to ``MAX_WRITE_ATTEMPTS``, then ``CatalogError``), so no
+row is lost. A server that ignores conditional writes is refused. The local writer lock (a file
+in ``Settings.locks_dir`` named from the sha256 of the object URI) only spares writers of one
+data directory those retries. ``delete_episode`` is two conditional writes: a concurrent writer
+may add segments of that episode between them. Remote operations cost a full download (and
+upload) of the file. Other schemes raise ``StorageError``.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import secrets
+import tempfile
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
@@ -58,12 +73,14 @@ from pydantic import BaseModel
 from robosearch.schemas.episode import ULID_PATTERN, EpisodeRecord
 from robosearch.schemas.search import FILTERABLE_FIELDS, FilterKind, RangeFilter
 from robosearch.schemas.segment import SegmentDocument, SegmentParams
-from robosearch.schemas.uri import is_local, local_path_from_uri, validate_storage_uri
+from robosearch.schemas.uri import validate_storage_uri
+from robosearch.settings import get_settings
 from robosearch.storage.lake_paths import LakePaths
-from robosearch.storage.uri import StorageError
+from robosearch.storage.uri import local_store_path, put_if, read_versioned
 
 __all__ = [
     "EPISODE_COLUMNS",
+    "MAX_WRITE_ATTEMPTS",
     "SEGMENT_COLUMNS",
     "Catalog",
     "CatalogError",
@@ -71,6 +88,10 @@ __all__ = [
 
 DEFAULT_THREADS: Final[int] = 2
 DEFAULT_LOCK_TIMEOUT_SEC: Final[float] = 120.0
+MAX_WRITE_ATTEMPTS: Final[int] = 20
+"""Conditional uploads of a remote table before a write gives up (another writer each time)."""
+_BACKOFF_SEC: Final[float] = 0.02
+_MAX_BACKOFF_SEC: Final[float] = 1.0
 
 _ULID: Final[re.Pattern[str]] = re.compile(ULID_PATTERN)
 _SQL_TYPE_OF_KIND: Final[dict[FilterKind, str]] = {
@@ -234,40 +255,59 @@ class _Table:
 
     # -- paths
     @property
-    def path(self) -> Path:
-        if not is_local(self.uri):
-            raise StorageError(
-                f"remote catalogs ({self.uri.split('://', 1)[0]}://) are not implemented "
-                "before Phase 5"
-            )
-        return local_path_from_uri(self.uri)
-
-    @property
     def _name(self) -> str:
-        return self.path.name
+        return self.uri.rsplit("/", 1)[-1]
+
+    @contextlib.contextmanager
+    def _current(self) -> Generator[tuple[Path | None, str | None]]:
+        """``(file, version)``: a local file holding the table as it is now (``None`` when it does
+        not exist yet) and, for a remote table, the version of exactly those bytes.
+
+        Remote: a private download, removed on exit. A missing *bucket* is an error, never an
+        empty table.
+        """
+        local = local_store_path(self.uri)
+        if local is not None:
+            yield (local if local.exists() else None), None
+            return
+        found = read_versioned(self.uri)
+        if found is None:
+            yield None, None
+            return
+        with tempfile.TemporaryDirectory(prefix="robosearch-catalog-") as scratch:
+            copy = Path(scratch) / self._name
+            copy.write_bytes(found[0])
+            yield copy, found[1]
 
     # -- duckdb plumbing
     @contextlib.contextmanager
     def _connect(self) -> Generator[duckdb.DuckDBPyConnection]:
-        con = duckdb.connect(":memory:")
+        con = duckdb.connect(
+            ":memory:",
+            config={  # offline: built-in Parquet support only (invariant 13)
+                "autoinstall_known_extensions": False,
+                "autoload_known_extensions": False,
+            },
+        )
         try:
             con.execute(f"SET threads TO {int(self._threads)}")
             yield con
         finally:
             con.close()
 
-    def _scrub(self, exc: duckdb.Error) -> str:
-        return str(exc).replace(str(self.path.parent), "<catalog>").splitlines()[0]
+    @staticmethod
+    def _scrub(exc: duckdb.Error, path: Path) -> str:
+        return str(exc).replace(str(path.parent), "<catalog>").splitlines()[0]
 
-    def _check_schema(self, con: duckdb.DuckDBPyConnection) -> None:
+    def _check_schema(self, con: duckdb.DuckDBPyConnection, path: Path) -> None:
         """The existing file must have exactly our columns (else it is not our catalog)."""
         try:
             described = con.execute(
                 "SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet(?))",
-                [str(self.path)],
+                [str(path)],
             ).fetchall()
         except duckdb.Error as exc:
-            raise CatalogError(f"cannot read {self._name}: {self._scrub(exc)}") from exc
+            raise CatalogError(f"cannot read {self._name}: {self._scrub(exc, path)}") from exc
         found = [str(r[0]) for r in described]
         if set(found) != set(self.columns):
             missing = sorted(set(self.columns) - set(found))
@@ -287,54 +327,71 @@ class _Table:
     ) -> list[tuple[Any, ...]]:
         if limit is not None and (isinstance(limit, bool) or limit < 1):
             raise ValueError(f"limit must be a positive int, got {limit!r}")
-        path = self.path
-        if not path.exists():
-            return []
         cols = ", ".join(_quote(c) for c in columns)
         sql = f"SELECT {cols} FROM read_parquet(?){where} ORDER BY {_quote(self.id_column)}" + (
             f" LIMIT {int(limit)}" if limit is not None else ""
         )
-        with self._connect() as con:
-            self._check_schema(con)
-            try:
-                return [tuple(r) for r in con.execute(sql, [str(path), *params]).fetchall()]
-            except duckdb.Error as exc:
-                raise CatalogError(f"cannot read {self._name}: {self._scrub(exc)}") from exc
+        with self._current() as (path, _):
+            if path is None:
+                return []
+            with self._connect() as con:
+                self._check_schema(con, path)
+                try:
+                    return [tuple(r) for r in con.execute(sql, [str(path), *params]).fetchall()]
+                except duckdb.Error as exc:
+                    raise CatalogError(
+                        f"cannot read {self._name}: {self._scrub(exc, path)}"
+                    ) from exc
 
     def count(self, where: str, params: Sequence[Any]) -> int:
-        path = self.path
-        if not path.exists():
-            return 0
-        with self._connect() as con:
-            self._check_schema(con)
-            try:
-                row = con.execute(
-                    f"SELECT count(*) FROM read_parquet(?){where}", [str(path), *params]
-                ).fetchone()
-            except duckdb.Error as exc:
-                raise CatalogError(f"cannot read {self._name}: {self._scrub(exc)}") from exc
+        with self._current() as (path, _):
+            if path is None:
+                return 0
+            with self._connect() as con:
+                self._check_schema(con, path)
+                try:
+                    row = con.execute(
+                        f"SELECT count(*) FROM read_parquet(?){where}", [str(path), *params]
+                    ).fetchone()
+                except duckdb.Error as exc:
+                    raise CatalogError(
+                        f"cannot read {self._name}: {self._scrub(exc, path)}"
+                    ) from exc
         return int(row[0]) if row else 0
 
     # -- writes
     @contextlib.contextmanager
     def locked(self) -> Generator[None]:
-        path = self.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(str(path.parent / f".{path.name}.lock"), timeout=self._lock_timeout_sec)
-        with lock:
+        path = local_store_path(self.uri)
+        if path is None:
+            digest = hashlib.sha256(self.uri.encode()).hexdigest()
+            lock_path = get_settings().locks_dir / f"catalog-{digest}.lock"
+        else:
+            lock_path = path.parent / f".{path.name}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(lock_path), timeout=self._lock_timeout_sec):
             yield
 
     def _publish(
-        self, con: duckdb.DuckDBPyConnection, select_sql: str, params: Sequence[Any]
-    ) -> None:
-        """Write ``select_sql`` (already sorted) to a temp Parquet file and atomically replace."""
-        path = self.path
+        self,
+        con: duckdb.DuckDBPyConnection,
+        select_sql: str,
+        params: Sequence[Any],
+        version: str | None,
+    ) -> bool:
+        """Write ``select_sql`` (already sorted) to a temp Parquet file and publish it: renamed
+        over the local file, or uploaded as one object if the remote table is still at
+        ``version`` (``False``: it is not, nothing was written). DuckDB never writes to the
+        destination."""
+        path = local_store_path(self.uri)
+        if path is None:
+            with tempfile.TemporaryDirectory(prefix="robosearch-catalog-") as scratch:
+                staged = Path(scratch) / self._name
+                self._copy_to(con, select_sql, params, staged)
+                return put_if(self.uri, staged.read_bytes(), version)
         tmp = path.parent / f".{secrets.token_hex(4)}.tmp"
         try:
-            con.execute(
-                f"COPY ({select_sql}) TO {_literal(str(tmp))} (FORMAT PARQUET, COMPRESSION ZSTD)",
-                list(params),
-            )
+            self._copy_to(con, select_sql, params, tmp)
             fd = os.open(tmp, os.O_RDONLY)
             try:
                 os.fsync(fd)
@@ -344,6 +401,29 @@ class _Table:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        return True
+
+    @staticmethod
+    def _pause(attempt: int) -> None:
+        """Back off before retry ``attempt`` (> 0); the pid term keeps processes out of step."""
+        if attempt:
+            delay = min(_BACKOFF_SEC * 2.0 ** (attempt - 1), _MAX_BACKOFF_SEC)
+            time.sleep(delay + (os.getpid() % 50) / 1000.0)
+
+    def _contended(self) -> CatalogError:
+        return CatalogError(
+            f"cannot update {self._name}: another writer changed it during each of "
+            f"{MAX_WRITE_ATTEMPTS} attempts; this write was not stored"
+        )
+
+    @staticmethod
+    def _copy_to(
+        con: duckdb.DuckDBPyConnection, select_sql: str, params: Sequence[Any], target: Path
+    ) -> None:
+        con.execute(
+            f"COPY ({select_sql}) TO {_literal(str(target))} (FORMAT PARQUET, COMPRESSION ZSTD)",
+            list(params),
+        )
 
     def upsert(self, rows: Mapping[str, tuple[Any, ...]]) -> int:
         """Merge ``rows`` (id -> column tuple) into the file; caller holds no lock."""
@@ -353,51 +433,65 @@ class _Table:
         id_col = _quote(self.id_column)
         defs = ", ".join(f"{_quote(c)} {t}" for c, t in self.types.items())
         marks = ", ".join("?" for _ in self.columns)
-        with self.locked(), self._connect() as con:
-            try:
-                con.execute(f"CREATE TEMP TABLE incoming ({defs})")
-                con.executemany(f"INSERT INTO incoming VALUES ({marks})", list(rows.values()))
-                if self.path.exists():
-                    self._check_schema(con)
-                    select = (
-                        f"SELECT * FROM (SELECT {cols} FROM read_parquet(?) WHERE {id_col} "
-                        f"NOT IN (SELECT {id_col} FROM incoming) "
-                        f"UNION ALL SELECT {cols} FROM incoming) ORDER BY {id_col}"
-                    )
-                    params: list[Any] = [str(self.path)]
-                else:
-                    select = f"SELECT {cols} FROM incoming ORDER BY {id_col}"
-                    params = []
-                self._publish(con, select, params)
-            except duckdb.Error as exc:
-                raise CatalogError(f"cannot update {self._name}: {self._scrub(exc)}") from exc
-        return len(rows)
+        with self.locked():
+            for attempt in range(MAX_WRITE_ATTEMPTS):
+                self._pause(attempt)
+                with self._current() as (current, version), self._connect() as con:
+                    try:
+                        con.execute(f"CREATE TEMP TABLE incoming ({defs})")
+                        con.executemany(
+                            f"INSERT INTO incoming VALUES ({marks})", list(rows.values())
+                        )
+                        if current is not None:
+                            self._check_schema(con, current)
+                            select = (
+                                f"SELECT * FROM (SELECT {cols} FROM read_parquet(?) "
+                                f"WHERE {id_col} NOT IN (SELECT {id_col} FROM incoming) "
+                                f"UNION ALL SELECT {cols} FROM incoming) ORDER BY {id_col}"
+                            )
+                            params: list[Any] = [str(current)]
+                        else:
+                            select = f"SELECT {cols} FROM incoming ORDER BY {id_col}"
+                            params = []
+                        if self._publish(con, select, params, version):
+                            return len(rows)
+                    except duckdb.Error as exc:
+                        where = current or Path(self._name)
+                        raise CatalogError(
+                            f"cannot update {self._name}: {self._scrub(exc, where)}"
+                        ) from exc
+            raise self._contended()
 
     def delete_where(self, column: str, value: str) -> int:
         """Remove the rows with ``column = value``; returns how many. Caller holds the lock."""
-        if not self.path.exists():
-            return 0
         cols = ", ".join(_quote(c) for c in self.columns)
         col = _quote(column)
-        with self._connect() as con:
-            self._check_schema(con)
-            try:
-                row = con.execute(
-                    f"SELECT count(*) FROM read_parquet(?) WHERE {col} = ?",
-                    [str(self.path), value],
-                ).fetchone()
-                removed = int(row[0]) if row else 0
-                if removed == 0:
+        for attempt in range(MAX_WRITE_ATTEMPTS):
+            self._pause(attempt)
+            with self._current() as (current, version):
+                if current is None:
                     return 0
-                self._publish(
-                    con,
-                    f"SELECT {cols} FROM read_parquet(?) WHERE {col} <> ? "
-                    f"ORDER BY {_quote(self.id_column)}",
-                    [str(self.path), value],
-                )
-            except duckdb.Error as exc:
-                raise CatalogError(f"cannot update {self._name}: {self._scrub(exc)}") from exc
-        return removed
+                with self._connect() as con:
+                    self._check_schema(con, current)
+                    try:
+                        row = con.execute(
+                            f"SELECT count(*) FROM read_parquet(?) WHERE {col} = ?",
+                            [str(current), value],
+                        ).fetchone()
+                        removed = int(row[0]) if row else 0
+                        if removed == 0 or self._publish(
+                            con,
+                            f"SELECT {cols} FROM read_parquet(?) WHERE {col} <> ? "
+                            f"ORDER BY {_quote(self.id_column)}",
+                            [str(current), value],
+                            version,
+                        ):
+                            return removed
+                    except duckdb.Error as exc:
+                        raise CatalogError(
+                            f"cannot update {self._name}: {self._scrub(exc, current)}"
+                        ) from exc
+        raise self._contended()
 
 
 # ----------------------------------------------------------------------------------- catalog

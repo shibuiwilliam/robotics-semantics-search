@@ -420,9 +420,9 @@ def test_foreign_schema_parquet_is_refused(
         catalog.append_episodes(fixture_episodes[:1])
 
 
-def test_remote_catalog_uri_is_a_storage_error() -> None:
-    remote = LakePaths(root="s3://bucket/lake")
-    with pytest.raises(StorageError, match="Phase 5"):
+def test_unsupported_catalog_scheme_is_a_storage_error() -> None:
+    remote = LakePaths(root="gs://bucket/lake")
+    with pytest.raises(StorageError, match="not supported"):
         Catalog(remote).count_episodes()
 
 

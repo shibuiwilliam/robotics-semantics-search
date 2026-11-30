@@ -3,7 +3,8 @@
 L2: imports ``schemas``, ``settings`` and ``storage.uri`` only. Pure path arithmetic; nothing
 here touches the filesystem.
 
-Layout under the lake root (``<data_dir>/lake`` by default)::
+Layout under the lake root (``<data_dir>/lake`` by default, ``ROBOSEARCH_LAKE_URI`` may move it,
+including to ``s3://bucket/prefix``; ADR-0015)::
 
     episodes/<episode_id>/telemetry.zarr          Tier-3 raw stream
     episodes/<episode_id>/ground_truth.json       deterministic event/annotation record
@@ -13,6 +14,8 @@ Layout under the lake root (``<data_dir>/lake`` by default)::
     episodes/<episode_id>/<camera>_seg.zarr       segmentation ids (kind "seg")
     catalog/episodes.parquet                      Tier-1 episode catalog
     catalog/segments.parquet                      Tier-2 segment catalog
+    lake-id                                       identity of a remote lake (run_manifest);
+                                                  local lakes have none
 
 Fixture mapping: ``tests/fixtures`` mirrors this tree with ``episodes/<ULID>/telemetry.zarr``
 and ``ground_truth.json`` identical to the lake, but its catalog is human-readable JSON
@@ -29,7 +32,7 @@ from typing import Final, Literal, get_args
 from pydantic import BaseModel, ConfigDict
 
 from robosearch.schemas import ULID_PATTERN
-from robosearch.schemas.uri import StorageURI, uri_from_local_path
+from robosearch.schemas.uri import StorageURI
 from robosearch.settings import Settings
 from robosearch.storage.uri import join
 
@@ -55,8 +58,9 @@ class LakePaths(BaseModel):
 
     @classmethod
     def from_settings(cls, settings: Settings) -> LakePaths:
-        """Anchor at the local default root ``settings.lake_dir`` (as a ``file://`` URI)."""
-        return cls(root=uri_from_local_path(settings.lake_dir))
+        """Anchor at the active lake, ``settings.lake_root_uri`` (``ROBOSEARCH_LAKE_URI``, else
+        ``file://<data_dir>/lake``). ``settings.lake_dir`` is only the local default."""
+        return cls(root=settings.lake_root_uri)
 
     # ------------------------------------------------------------------ roots
     def episodes_root(self) -> StorageURI:
@@ -64,6 +68,10 @@ class LakePaths(BaseModel):
 
     def catalog_root(self) -> StorageURI:
         return join(self.root, "catalog")
+
+    def lake_id(self) -> StorageURI:
+        """``lake-id``: the random identity object of a remote lake (``storage.run_manifest``)."""
+        return join(self.root, "lake-id")
 
     # --------------------------------------------------------------- episodes
     def episode_dir(self, episode_id: str) -> StorageURI:

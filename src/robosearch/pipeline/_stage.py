@@ -20,6 +20,7 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from robosearch.settings import Settings
 from robosearch.storage.run_manifest import (
     LATEST_NAME,
     RunManifest,
@@ -86,20 +87,25 @@ def open_stage_manifest(
     identity: Mapping[str, JsonValue],
     *,
     max_attempts: int,
+    settings: Settings | None = None,
 ) -> RunManifest:
-    """Open (identity must match) or create the stage run ``run_id``; ``LATEST`` is preserved.
+    """Open (identity and data lake must match) or create the stage run ``run_id``; ``LATEST``
+    is preserved.
+
+    ``settings`` are the stage's: their data lake is what the run is bound to (ADR-0015;
+    default ``get_settings()``).
 
     Raises :class:`~robosearch.storage.run_manifest.ConfigMismatchError` when the run exists with
-    another identity.
+    another identity or belongs to another data lake.
     """
     run_dir = runs_dir / run_id
     if run_dir.is_dir():
-        return open_run(run_dir, identity, max_attempts=max_attempts)
+        return open_run(run_dir, identity, max_attempts=max_attempts, settings=settings)
     latest = runs_dir / LATEST_NAME
     try:
         previous = latest.read_text(encoding="utf-8").strip() or None
     except OSError:
         previous = None
-    manifest = create_run(runs_dir, stage, identity, run_id=run_id)
+    manifest = create_run(runs_dir, stage, identity, run_id=run_id, settings=settings)
     _restore_latest(runs_dir, previous, run_id)
     return manifest

@@ -26,6 +26,13 @@ partition makes construction FAIL (``FeedbackLogError``). The impression index h
 
 The duplicate / conflict check holds per sink instance. Two processes on one root may both accept
 an ``event_id``; the readers keep the first by ``received_at`` (ADR-0013 D-4).
+
+Mirror hook (ADR-0016): ``on_partition`` is called with every ``impressions`` / ``assignments`` /
+``events`` partition after it became visible and durable, outside the sink's locks (events: on the
+``record_events`` thread, before it returns; the others: on the writer thread before ``flush`` can
+return, or on the closing thread for what ``close`` writes itself). It must return immediately
+(``LogShipper.submit``); its result is discarded and anything it raises is swallowed and counted
+(``stats()["listener_errors"]``, present only with a listener). Without it nothing changes.
 """
 
 from __future__ import annotations
@@ -71,7 +78,9 @@ from robosearch.ltr._feedback.storage import (
 )
 from robosearch.ltr._feedback.writer import AsyncImpressionWriter, PendingImpression
 from robosearch.ltr._logging import layout
+from robosearch.ltr._logging.notify import PartitionNotifier
 from robosearch.ltr._logging.rows import dt_of_us, to_us
+from robosearch.ltr.base import PartitionListener
 from robosearch.schemas import (
     MAX_EVENTS_PER_QUERY,
     AssignmentRecord,
@@ -81,6 +90,7 @@ from robosearch.schemas import (
     FeedbackSubmission,
     FeedbackWriteError,
     ImpressionRecord,
+    LogKind,
 )
 
 __all__ = [
@@ -159,6 +169,7 @@ class FeedbackLogSink:
         close_timeout_sec: float = 30.0,
         compression: Compression = "zstd",
         stale_temp_after_sec: float = 3600.0,
+        on_partition: PartitionListener | None = None,
     ) -> None:
         for name, value in (
             ("max_impression_index", max_impression_index),
@@ -177,6 +188,7 @@ class FeedbackLogSink:
         self._max_index = max_impression_index
         self._close_timeout = close_timeout_sec
         self._warn = RateLimitedWarner(_LOG)
+        self._notifier = PartitionNotifier(on_partition, self._warn)
         # lock order: _close_lock > _events_lock > _lock > the writer's condition
         self._close_lock = threading.Lock()
         self._events_lock = threading.Lock()  # one event batch at a time: check, write, remember
@@ -212,6 +224,7 @@ class FeedbackLogSink:
             queue_max_items=queue_max_items,
             max_rows_per_partition=max_rows_per_partition,
             flush_interval_sec=flush_interval_sec,
+            notifier=self._notifier,
         )
 
     @property
@@ -356,6 +369,7 @@ class FeedbackLogSink:
         records of one UTC date (nothing is written).
         """
         batch, day = _checked_batch(events)
+        published: Path | None = None
         with self._events_lock:
             if self._closed:
                 raise FeedbackWriteError("the feedback sink is closed")
@@ -369,7 +383,9 @@ class FeedbackLogSink:
             if accepted:
                 assert day is not None
                 try:
-                    self._partitions.write(EVENTS, day, [event_row(e, b) for e, b in accepted])
+                    published = self._partitions.write(
+                        EVENTS, day, [event_row(e, b) for e, b in accepted]
+                    )
                 except Exception as exc:
                     detail = describe_error(exc)
                     with self._lock:
@@ -384,6 +400,8 @@ class FeedbackLogSink:
                     self._per_query[event.query_id] = self._per_query.get(event.query_id, 0) + 1
                 for status in statuses:
                     self._counts[f"events_{status.value}"] += 1
+        if published is not None:
+            self._notifier.call(LogKind.events, published)
         return tuple(
             FeedbackOutcome(event_id=event.event_id, status=status)
             for (event, _), status in zip(batch, statuses, strict=True)
@@ -423,6 +441,8 @@ class FeedbackLogSink:
             out["known_event_ids"] = len(self._known)
         out.update(self._writer.counters())
         out["partitions_written"] = self._partitions.partitions_written
+        if self._notifier.enabled:
+            out["listener_errors"] = self._notifier.errors
         return out
 
     def flush(self, timeout_sec: float = 30.0) -> bool:
@@ -435,7 +455,10 @@ class FeedbackLogSink:
 
     def close(self) -> None:
         """Refuse new records, write the queued impressions, stop the writer. Idempotent."""
-        with self._close_lock:
-            with self._events_lock, self._lock:  # waits for an event batch in progress
-                self._closed = True
-            self._writer.close(self._close_timeout)
+        try:
+            with self._close_lock:
+                with self._events_lock, self._lock:  # waits for an event batch in progress
+                    self._closed = True
+                self._writer.close(self._close_timeout, deliver=False)
+        finally:
+            self._notifier.deliver()  # what close wrote itself: reported outside its lock

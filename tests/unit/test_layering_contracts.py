@@ -27,6 +27,11 @@ C3 = "C3 L1 (schemas, settings)"
 C4 = "C4 search never imports ltr or api"
 C5 = "C5 mujoco/glfw only in sim"
 C6 = "C6 model SDKs only in providers"
+C7 = "C7 Vespa client only in index"
+C8 = "C8 S3 clients only in storage"
+C9 = "C9 ClickHouse client only in ltr"
+C10 = "C10 Dagster only in orchestration"
+C11 = "C11 JAX only in sim"
 
 MISSING_MSG = (
     f"import-linter console script not found at {LINT_IMPORTS}: the G0 layering proof cannot run. "
@@ -124,6 +129,26 @@ VIOLATIONS: list[tuple[str, str, str, str]] = [
     ("api->ollama", "api", "import ollama", C6),
     ("schemas->ray", "schemas", "import ray", C3),
     ("api->cli", "api", "import robosearch.cli", C1),
+    ("api->orchestration", "api", "import robosearch.orchestration", C1),
+    ("search->vespa", "search", "import vespa", C7),
+    ("index._local->vespa", "index/_local", "import vespa", C7),
+    ("ltr->vespa", "ltr", "from vespa.application import Vespa", C7),
+    ("schemas->vespa", "schemas", "import vespa", C3),
+    ("pipeline->httpr", "pipeline", "import httpr", C6),
+    ("index->httpr", "index", "import httpr", C6),
+    ("sim->s3fs", "sim", "import s3fs", C8),
+    ("index->botocore", "index", "import botocore", C8),
+    ("api->clickhouse", "api", "import clickhouse_connect", C9),
+    ("index->clickhouse", "index", "import clickhouse_connect", C9),
+    ("cli->dagster", "search", "import dagster", C10),
+    ("api->jax", "api", "import jax", C11),
+    ("pipeline->jax", "pipeline", "def f() -> None:\n    import jax.numpy", C11),
+    ("orchestration->httpx", "orchestration", "import httpx", C6),
+    ("orchestration->httpr", "orchestration", "import httpr", C6),
+    ("orchestration->vespa", "orchestration", "import vespa", C7),
+    ("orchestration->s3fs", "orchestration", "import s3fs", C8),
+    ("orchestration->clickhouse", "orchestration", "import clickhouse_connect", C9),
+    ("orchestration->jax", "orchestration", "import jax", C11),
 ]
 
 
@@ -137,6 +162,8 @@ def test_violation_is_caught(scratch: Path, package: str, body: str, contract: s
             fh.write("\n" + body + "\n")
     else:
         _write_probe(scratch, package, body)
+    if "robosearch.orchestration" in body:
+        _write_probe(scratch, "orchestration", "X = 1")
     if "robosearch.cli" in body:
         _write_top_level(scratch, "cli", "import robosearch.api")
     proc = _check(scratch)
@@ -163,6 +190,12 @@ ALLOWED: list[tuple[str, str, str]] = [
     ("providers->httpx", "providers", "import httpx"),
     ("providers->ollama", "providers", "import ollama"),
     ("providers->schemas", "providers", "import robosearch.schemas"),
+    ("index->vespa", "index", "import vespa"),
+    ("storage->s3fs", "storage", "import s3fs"),
+    ("ltr->clickhouse", "ltr", "import clickhouse_connect"),
+    ("orchestration->dagster", "orchestration", "import dagster"),
+    ("orchestration->storage", "orchestration", "import robosearch.storage"),
+    ("sim->jax", "sim", "import jax"),
 ]
 
 
@@ -254,3 +287,48 @@ def test_sdk_imports_live_only_in_providers_and_paid_ones_use_the_guard() -> Non
             unguarded.append(str(rel))
     assert not outside, f"model SDK imported outside robosearch/providers/: {outside}"
     assert not unguarded, f"paid-API SDK imported without {GUARD_MODULE}: {unguarded}"
+
+
+# --------------------------------------------------------------------------
+# Orchestration drives the stages only through the CLI as subprocesses (ADR-0017). import-linter
+# cannot name a module that does not exist yet, so the rule is a source scan.
+# --------------------------------------------------------------------------
+
+ORCHESTRATION_MAY_IMPORT = frozenset({"orchestration", "schemas", "settings", "storage"})
+
+
+def _internal_imports(source: str) -> set[str]:
+    """Second-level ``robosearch`` names imported anywhere (relative imports stay inside)."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = (
+                [f"robosearch.{a.name}" for a in node.names]
+                if node.module == "robosearch"
+                else [node.module]
+            )
+        else:
+            continue
+        for name in names:
+            parts = name.split(".")
+            if parts[0] == "robosearch" and len(parts) > 1:
+                found.add(parts[1])
+    return found
+
+
+def test_internal_import_scan_helper() -> None:
+    source = "import robosearch.sim.x\nfrom robosearch import cli\nfrom robosearch.api import a\n"
+    assert _internal_imports(source) == {"sim", "cli", "api"}
+
+
+def test_orchestration_drives_only_the_cli() -> None:
+    """Vacuous until ``orchestration/`` exists (P5-E1); binding from then on."""
+    package = SRC_ROOT / "orchestration"
+    bad = {
+        str(path.relative_to(SRC_ROOT)): sorted(extra)
+        for path in sorted(package.rglob("*.py"))
+        if (extra := _internal_imports(path.read_text(encoding="utf-8")) - ORCHESTRATION_MAY_IMPORT)
+    }
+    assert not bad, f"orchestration must start stages as CLI subprocesses: {bad}"

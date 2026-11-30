@@ -54,6 +54,7 @@ __all__ = [
     "IndexHealth",
     "LastGateHealth",
     "LegInfo",
+    "LogMirrorHealth",
     "LoggerHealth",
     "ModelSkipCode",
     "PrewarmHealth",
@@ -567,6 +568,21 @@ class ProfileServingHealth(BaseModel):
     warnings: tuple[str, ...] = ()
 
 
+class LogMirrorHealth(BaseModel):
+    """The optional log mirror (ADR-0016). ``configured``: ``log_sink`` asks for one; ``active``:
+    partitions are being handed to it; ``note`` (no secret, no path) says why a configured mirror
+    is off. ``stats`` are the shipper's counters since startup, in partitions (``rows_shipped``:
+    rows): a ``dropped`` or ``failed`` partition is on disk and ``robosearch logs sync`` delivers
+    it. ``stats`` is ``None`` without an active mirror (or when the counters cannot be read)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    configured: bool = False
+    active: bool = False
+    note: str | None = None
+    stats: dict[str, int] | None = None
+
+
 class ServingHealth(BaseModel):
     """``promotion`` is ``None`` when the app resolved no pointer (LTR disabled, or the caller
     injected the reranker)."""
@@ -577,6 +593,7 @@ class ServingHealth(BaseModel):
     dtw: DtwHealth
     logger: LoggerHealth
     feedback: FeedbackHealth
+    log_mirror: LogMirrorHealth = LogMirrorHealth()
     promotion: tuple[ProfileServingHealth, ...] | None = None
 
 

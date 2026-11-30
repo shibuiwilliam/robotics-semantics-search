@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written only when a deployment is allowed to remove a schema (ADR-0014). -->
+<validation-overrides>
+  <allow until="$until">schema-removal</allow>
+</validation-overrides>

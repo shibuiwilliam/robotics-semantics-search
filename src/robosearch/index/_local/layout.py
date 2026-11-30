@@ -11,6 +11,9 @@
                              Written after every tantivy commit; a generation mismatch at open
                              triggers a rebuild (a bare ``"<generation>"`` is read as "unknown").
     ``writer.lock``          ``flock``-ed for the lifetime of an open backend (single writer).
+
+A directory holding ``vespa_index.json`` belongs to the Vespa backend (ADR-0014): it is neither
+opened nor reset here.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ import os
 import shutil
 from pathlib import Path
 from typing import Final
+
+from robosearch.index.base import VESPA_POINTER_FILE
 
 from .errors import IndexLockedError
 
@@ -49,6 +54,15 @@ def release_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def refuse_vespa_index(directory: Path) -> None:
+    """``ValueError`` for a directory holding an index of the Vespa backend."""
+    if (directory / VESPA_POINTER_FILE).exists():
+        raise ValueError(
+            f"index directory {directory.name!r} holds a Vespa index ({VESPA_POINTER_FILE}); "
+            "use another index name for the local backend"
+        )
 
 
 def fsync_dir(directory: Path) -> None:
@@ -129,12 +143,14 @@ def reset_index_directory(directory: Path) -> None:
     """Wipe the index in ``directory`` under the writer lock (a live holder is refused).
 
     A directory that does not exist is left alone (nothing to wipe, nothing created).
-    Raises :class:`IndexLockedError` when a backend (any process) has the index open.
+    Raises :class:`IndexLockedError` when a backend (any process) has the index open and
+    ``ValueError``, removing nothing, for a directory holding a Vespa index.
     """
     if not directory.is_dir():
         return
     fd = acquire_lock(directory)
     try:
+        refuse_vespa_index(directory)
         wipe_index_files(directory)
     finally:
         release_lock(fd)

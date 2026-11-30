@@ -19,6 +19,7 @@ from robosearch.schemas import (
     ParsedSearchPlan,
     SegmentDocument,
     StructuredOutputError,
+    UnsupportedPhysicsError,
 )
 
 from ._builders import all_model_instances
@@ -75,6 +76,7 @@ class TestModelSweep:
     [
         StructuredOutputError("x", attempts=2, last_raw_output="raw", validation_errors=("e",)),
         ManifestMismatchError(["a", "b"]),
+        UnsupportedPhysicsError("refused", ("collision: cylinder-mesh",)),
     ],
 )
 def test_exception_classes_pickle(error: Exception) -> None:

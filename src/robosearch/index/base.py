@@ -1,7 +1,7 @@
 """`IndexBackend` Protocol (CLAUDE.md sections 3.2, 4.5, 4.6; ADR-0010).
 
-Layer 2 module: imports only ``robosearch.schemas`` (and the standard library). It never imports
-``providers`` (L2 sibling) nor anything above L2 (invariant 8). The value types
+Layer 2 module: imports only ``robosearch.schemas`` (besides the standard library and numpy). It
+never imports ``providers`` (L2 sibling) nor anything above L2 (invariant 8). The value types
 (``RecallChannel``, ``RecallRequest``, ``ScoredId``, ``TsMatch``, ``CandidatePayload``,
 ``FeedReport``) live in L1 ``robosearch.schemas`` and are re-exported here.
 
@@ -13,15 +13,21 @@ Protocol and must pass the same backend contract tests
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import Protocol, runtime_checkable
+from typing import Final, Protocol, runtime_checkable
+
+import numpy as np
+from numpy.typing import NDArray
 
 from robosearch.schemas import (
     BM25F_COMPONENTS,
     COMPONENT_KEYS,
+    LEXICAL_SCORER_TANTIVY,
+    LEXICAL_SCORER_VESPA,
     SAX_COMPONENT_KEY,
     CandidatePayload,
     FeedReport,
     IndexManifest,
+    IndexUnavailableError,
     ManifestMismatchError,
     QueryVectorKey,
     RecallChannel,
@@ -35,19 +41,31 @@ from robosearch.schemas import (
 __all__ = [
     "BM25F_COMPONENTS",
     "COMPONENT_KEYS",
+    "LEXICAL_SCORER_TANTIVY",
+    "LEXICAL_SCORER_VESPA",
     "SAX_COMPONENT_KEY",
+    "VESPA_POINTER_FILE",
     "CandidatePayload",
     "FeedReport",
     "IndexBackend",
     "IndexBackendFactory",
+    "IndexUnavailableError",
     "ManifestMismatchError",
+    "NativeModelScorer",
     "QueryVectorKey",
     "RecallChannel",
     "RecallRequest",
+    "ResettableIndexBackendFactory",
     "ScoredId",
+    "ScorerIdentity",
     "TsMatch",
+    "backend_scorer_id",
     "check_manifest_compatible",
 ]
+
+VESPA_POINTER_FILE: Final[str] = "vespa_index.json"
+"""File that marks an index directory as a Vespa index (ADR-0014). The local backend refuses to
+open or reset a directory holding it; the Vespa backend refuses a local index directory."""
 
 
 @runtime_checkable
@@ -179,6 +197,70 @@ class IndexBackendFactory(Protocol):
         is created and stamped with ``manifest``, while an existing compatible index is opened
         and NEVER wiped (ADR-0010 addendum A12); with ``create=False`` a missing index is an
         error (``FileNotFoundError``).
+        """
+        ...
+
+
+@runtime_checkable
+class ResettableIndexBackendFactory(IndexBackendFactory, Protocol):
+    """A factory that can also wipe its own index, for a rebuild from the lake (invariant 1)."""
+
+    def reset(self, location: StorageURI) -> None:
+        """Remove the index at ``location`` (its documents, manifest and backend-owned files).
+
+        Takes the same writer lock as opening and fails, removing nothing, while the index is
+        open. A missing index is a no-op. Never touches another index or a directory holding an
+        index of another backend (``ValueError``). The manifest file goes first, so an
+        interrupted reset leaves a location that is not an index and that ``create=True``
+        completes.
+        """
+        ...
+
+
+@runtime_checkable
+class ScorerIdentity(Protocol):
+    """A backend that names its lexical scorer (ADR-0014, ``schemas.model_may_score``)."""
+
+    @property
+    def lexical_scorer_id(self) -> str:
+        """``LEXICAL_SCORER_TANTIVY`` or ``LEXICAL_SCORER_VESPA``; constant per backend."""
+        ...
+
+
+def backend_scorer_id(backend: object) -> str | None:
+    """The declared lexical scorer of ``backend``; ``None`` when it declares none.
+
+    ``None`` never allows a model to score (``schemas.model_may_score``).
+    """
+    return backend.lexical_scorer_id if isinstance(backend, ScorerIdentity) else None
+
+
+@runtime_checkable
+class NativeModelScorer(Protocol):
+    """A backend that evaluates a deployed copy of a LightGBM model itself (ADR-0014).
+
+    It computes no feature: the caller supplies the values produced by ``ltr/features.py``
+    (invariant 6). The Python ranker stays the reference; this path is parity-tested against it
+    and is not part of serving.
+    """
+
+    def score_features(
+        self,
+        model_key: str,
+        segment_ids: Sequence[str],
+        features: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """Raw model scores of the given candidates, aligned with ``segment_ids``.
+
+        ``model_key`` is ``schemas.native_model_key`` of a deployed model. ``features`` has
+        shape ``(len(segment_ids), len(feature_names()))``: row ``i`` belongs to
+        ``segment_ids[i]``, columns follow ``schemas.feature_names()``.
+
+        Raises ``ValueError`` (nothing is scored) for an empty or duplicated id list, an id that
+        is not in this index, a wrong shape, a non-finite value or a model that is not deployed.
+        Raises :class:`IndexUnavailableError` when the service answers partially, or when the
+        feature values it reports having used differ from the values sent (a feature that did
+        not arrive must never be read as 0.0).
         """
         ...
 

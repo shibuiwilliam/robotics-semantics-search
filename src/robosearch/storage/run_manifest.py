@@ -47,7 +47,17 @@ Persistence hygiene (invariant 14): ``fail`` error text is scrubbed (absolute pa
 ``mark_done`` rejects absolute filesystem paths and non-finite numbers in ``outputs`` (callers
 store ids and URIs) before anything is appended.
 
-Scope: local filesystem only.
+Data lake binding (ADR-0015): a run created while ``lake_uri`` points elsewhere than the default
+local lake records a sha256 identifying that lake in ``manifest.json`` (never a URI or path), and
+a run can only be re-opened *with a configuration* under the same lake, so a ledger written
+against one lake never marks shards done for another. A ``file://`` lake is identified by its
+URI. An ``s3://`` lake is identified by its URI **and** the random ``lake-id`` object stored in
+it (created with the first run, never overwritten): another server, or an emptied lake, behind
+the same URI is another lake, while the same data served from a new endpoint stays the same one.
+This is not a configuration change (``allow_config_change`` does not override it). With the
+default lake the manifest bytes and ``config_sha256`` are unchanged.
+
+Scope: the ledger itself lives on the local filesystem only.
 """
 
 from __future__ import annotations
@@ -60,6 +70,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import socket
 import tempfile
@@ -76,7 +87,10 @@ from filelock import FileLock
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from robosearch.schemas import SCHEMA_VERSION
-from robosearch.settings import get_settings
+from robosearch.schemas.uri import is_local, local_path_from_uri
+from robosearch.settings import Settings, get_settings
+from robosearch.storage.lake_paths import LakePaths
+from robosearch.storage.uri import put_if, read_versioned
 
 __all__ = [
     "DEFAULT_MAX_ATTEMPTS",
@@ -92,6 +106,7 @@ __all__ = [
     "create_run",
     "default_runs_dir",
     "default_worker_id",
+    "lake_identity",
     "new_run_id",
     "open_run",
     "read_run_summary",
@@ -137,6 +152,55 @@ def _canonical_json(value: object) -> str:
     return json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )
+
+
+_LAKE_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
+_UNIDENTIFIED_LAKE: Final[str] = "unidentified-lake"
+"""Identity of a remote lake that has no ``lake-id`` yet: equal to no recorded value."""
+
+
+def lake_identity(settings: Settings | None = None, *, create: bool = False) -> str | None:
+    """What a run records about the active lake; ``None`` for the default local lake.
+
+    ``settings`` (default ``get_settings()``) name the lake; a ``file://`` spelling of
+    ``<data_dir>/lake`` is the default one. Another ``file://`` lake: sha256 of its URI. An
+    ``s3://`` lake: sha256 of its URI and its ``lake-id`` object, which is read through the
+    process's storage configuration. ``create=True`` (a new run) gives a lake without one its id;
+    otherwise nothing is written and a lake without an id matches no run.
+
+    Raises:
+        RunManifestError: the ``lake-id`` object holds something else than an id.
+        StorageError: the remote lake cannot be reached.
+    """
+    active = get_settings() if settings is None else settings
+    uri = active.lake_uri
+    if uri is None:
+        return None
+    if is_local(uri):
+        if local_path_from_uri(uri).resolve() == active.lake_dir.resolve():
+            return None
+        return hashlib.sha256(uri.encode("utf-8")).hexdigest()
+    lake_id = _remote_lake_id(LakePaths(root=uri).lake_id(), create=create)
+    if lake_id is None:
+        return _UNIDENTIFIED_LAKE
+    return hashlib.sha256(f"{uri}\n{lake_id}".encode()).hexdigest()
+
+
+def _remote_lake_id(marker_uri: str, *, create: bool) -> str | None:
+    found = read_versioned(marker_uri)
+    if found is None:
+        if not create:
+            return None
+        # create-if-absent: whoever comes first decides, everyone then reads that id
+        put_if(marker_uri, f"{secrets.token_hex(16)}\n".encode("ascii"), None)
+        found = read_versioned(marker_uri)
+    text = "" if found is None else found[0].decode("ascii", "replace").strip()
+    if not _LAKE_ID.fullmatch(text):
+        raise RunManifestError(
+            "the lake-id object of the data lake does not hold a lake id; it was damaged or "
+            "replaced"
+        )
+    return text
 
 
 def new_run_id(now: datetime | None = None, rng: np.random.Generator | None = None) -> str:
@@ -191,6 +255,7 @@ class RunMeta(BaseModel):
     created: datetime
     config_sha256: str
     schema_version: int
+    lake_sha256: str | None = None  # None (and absent from the file): the default local lake
 
 
 def create_run(
@@ -199,10 +264,13 @@ def create_run(
     config: Mapping[str, JsonValue],
     *,
     run_id: str | None = None,
+    settings: Settings | None = None,
 ) -> RunManifest:
     """Create ``<runs_dir>/<run_id>/`` with its manifest and point ``LATEST`` at it.
 
-    If anything fails after the directory was created, it is removed again (no stray run).
+    The run is bound to the data lake of ``settings`` (default ``get_settings()``; see
+    :func:`lake_identity`). If anything fails after the directory was created, it is removed
+    again (no stray run).
     """
     if not stage:
         raise ValueError("stage must be non-empty")
@@ -213,12 +281,14 @@ def create_run(
         created=datetime.now(UTC),
         config_sha256=config_sha256(config),
         schema_version=SCHEMA_VERSION,
+        lake_sha256=lake_identity(settings, create=True),
     )
     runs_dir.mkdir(parents=True, exist_ok=True)
     run_dir = runs_dir / rid
     run_dir.mkdir()  # FileExistsError if the id is taken: never clobber a run
     try:
-        _atomic_write_text(run_dir / MANIFEST_NAME, meta.model_dump_json(indent=2) + "\n")
+        text = meta.model_dump_json(indent=2, exclude_none=True) + "\n"
+        _atomic_write_text(run_dir / MANIFEST_NAME, text)
         _atomic_write_text(runs_dir / LATEST_NAME, rid + "\n")
         return RunManifest(run_dir)
     except BaseException:
@@ -260,16 +330,19 @@ def open_run(
     allow_config_change: bool = False,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     clock: Callable[[], float] = time.time,
+    settings: Settings | None = None,
 ) -> RunManifest:
     """Re-open an existing run and validate it.
 
-    With ``config`` given, its hash must equal the run's current ``config_sha256`` or
-    :class:`ConfigMismatchError` is raised, unless ``allow_config_change`` is true; then a
-    ``config_change`` event is recorded and the new hash becomes current.
+    With ``config`` given, the data lake of ``settings`` (default ``get_settings()``) must be the
+    one the run was created for, and the hash of ``config`` must equal the run's current
+    ``config_sha256``, or :class:`ConfigMismatchError` is raised. ``allow_config_change``
+    overrides the second check only: a ``config_change`` event is recorded and the new hash
+    becomes current. Without ``config`` (workers) neither is checked.
     """
     manifest = RunManifest(run_dir, max_attempts=max_attempts, clock=clock)
     if config is not None:
-        manifest.verify_config(config, allow_config_change=allow_config_change)
+        manifest.verify_config(config, allow_config_change=allow_config_change, settings=settings)
     return manifest
 
 
@@ -670,8 +743,18 @@ class RunManifest:
 
     # ---- config
     def verify_config(
-        self, config: Mapping[str, JsonValue], *, allow_config_change: bool = False
+        self,
+        config: Mapping[str, JsonValue],
+        *,
+        allow_config_change: bool = False,
+        settings: Settings | None = None,
     ) -> None:
+        if lake_identity(settings) != self._meta.lake_sha256:
+            raise ConfigMismatchError(
+                f"run {self.run_id} belongs to another data lake: the lake configured now "
+                "(ROBOSEARCH_LAKE_URI, or the server behind it) is not the one it was created "
+                "with; use another run id or data directory"
+            )
         new_sha = config_sha256(config)
         with self._locked():
             old_sha = self._fold.current_sha

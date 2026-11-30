@@ -38,3 +38,8 @@ Copied from the ADR registry line in PLAN.md. Update the status column when a fi
 | 0011 | [Tier 2 judge (local Qwen2.5-7B-Instruct-4bit, prompt v2s, partitioned cache)](0011-tier2-judge.md) | P3-05, P3-06 | accepted |
 | 0012 | [G3 revision rev1 (ship only profiles that earn a model; Tier 2 as a harm guard)](0012-g3-revision-rev1.md) | G3 / P3-14 (Q-7) | accepted (user decision 2026-11-29; revises ADR-0009 D6 and D4; addendum 2026-11-29: three more approved deviations, PLAN D-037) |
 | 0013 | [Feedback contract, candidate promotion gate, automatic demotion and A/B serving](0013-feedback-loop-and-promotion.md) | P4-01 | accepted (2026-11-29, user decisions PLAN D-038; amends ADR-0012 D-1 and D-8; addendum 2026-11-29 on the D-12 Host check, pending the user) |
+| 0014 | [Vespa backend (exact contract, client-side lexical statistics, native model parity)](0014-vespa-backend.md) | P5-01 | accepted |
+| 0015 | [Data lake on S3-compatible storage through StorageURI](0015-s3-lake.md) | P5-01 | accepted |
+| 0016 | [ClickHouse as an optional mirror of the local serving logs](0016-log-mirror-clickhouse.md) | P5-01 | accepted |
+| 0017 | [Dagster as an optional scheduler of the CLI stages](0017-dagster-orchestration.md) | P5-01 | accepted |
+| 0018 | [MJX Pass 1 backend (Franka box scenes only, refusal otherwise)](0018-mjx-pass1-backend.md) | P5-01 | accepted |

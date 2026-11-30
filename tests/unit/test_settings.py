@@ -30,9 +30,11 @@ from robosearch.settings import (
     TASK_NAMES,
     ApiNotAllowedError,
     DeviceChoice,
+    LogSinkKind,
     ProvidersConfig,
     ProvidersConfigError,
     ProviderTaskConfig,
+    ServiceConfigError,
     Settings,
     Tier,
     clear_settings_cache,
@@ -1379,3 +1381,199 @@ def test_effective_budget_is_min_of_task_and_global() -> None:
     assert api.effective_budget(0.0) == 0.0
     mock = ProviderTaskConfig(tier=Tier.MOCK, provider="mock")
     assert mock.effective_budget(5.0) == 0.0
+
+
+# ------------------------------------------------------------------ optional services (Phase 5)
+_SERVICE_SECRETS = (
+    "ROBOSEARCH_S3_ACCESS_KEY_ID",
+    "ROBOSEARCH_S3_SECRET_ACCESS_KEY",
+    "ROBOSEARCH_CLICKHOUSE_PASSWORD",
+)
+
+
+def test_service_defaults_are_local_and_off(tmp_path: Path) -> None:
+    s = Settings(data_dir=tmp_path)
+    assert s.lake_uri is None
+    assert s.lake_root_uri == (s.data_dir / "lake").as_uri()
+    assert s.allow_remote_services is False
+    assert s.s3_endpoint_url is None
+    assert s.s3_region == "us-east-1"
+    assert s.vespa_url == "http://127.0.0.1:8080"
+    assert s.vespa_config_url == "http://127.0.0.1:19071"
+    assert s.clickhouse_url == "http://127.0.0.1:8123"
+    assert s.clickhouse_database == "robosearch"
+    assert s.clickhouse_user is None
+    assert s.log_sink is LogSinkKind.NONE
+    assert s.s3_access_key_id is None
+    assert s.clickhouse_password is None
+    assert s.dagster_home == s.data_dir / "dagster"
+    assert s.jax_cache_dir == s.data_dir / ".cache" / "jax"
+
+
+def test_service_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    values = {
+        "LAKE_URI": "s3://bucket/lake",
+        "S3_ENDPOINT_URL": "http://localhost:8333/",
+        "S3_REGION": "eu-west-1",
+        "VESPA_URL": "http://[::1]:9000",
+        "VESPA_CONFIG_URL": "http://127.0.0.2:19071",
+        "CLICKHOUSE_URL": "https://localhost",
+        "CLICKHOUSE_DATABASE": "other_db",
+        "CLICKHOUSE_USER": "alice",
+        "LOG_SINK": "clickhouse",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(f"ROBOSEARCH_{name}", value)
+    s = Settings()
+    assert s.lake_uri == s.lake_root_uri == "s3://bucket/lake"
+    assert s.s3_endpoint_url == "http://localhost:8333"  # trailing slash removed
+    assert s.s3_region == "eu-west-1"
+    assert s.vespa_url == "http://[::1]:9000"
+    assert s.vespa_config_url == "http://127.0.0.2:19071"
+    assert s.clickhouse_url == "https://localhost"
+    assert s.clickhouse_database == "other_db"
+    assert s.log_sink is LogSinkKind.CLICKHOUSE
+    assert s.clickhouse_client_options() == {
+        "host": "localhost",
+        "port": 8443,
+        "secure": True,
+        "database": "other_db",
+        "username": "alice",
+        "password": "",
+    }
+
+
+@pytest.mark.parametrize(
+    "field", ["s3_endpoint_url", "vespa_url", "vespa_config_url", "clickhouse_url"]
+)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://10.0.0.5:8080",
+        "http://example.com",
+        "http://localhost.example.com",
+        "http://0.0.0.0:8080",
+    ],
+)
+def test_non_loopback_service_needs_explicit_opt_in(field: str, url: str) -> None:
+    with pytest.raises(ValidationError, match="ROBOSEARCH_ALLOW_REMOTE_SERVICES"):
+        Settings(**{field: url})
+    assert getattr(Settings(allow_remote_services=True, **{field: url}), field) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://127.0.0.1",
+        "127.0.0.1:8080",
+        "http://",
+        "http://user:hunter2pw@127.0.0.1:8123",
+        "http://hunter2pw@127.0.0.1",
+        "http://127.0.0.1:8123/db",
+        "http://127.0.0.1:8123?password=hunter2pw",
+        "http://127.0.0.1:8123#hunter2pw",
+        "http://127.0.0.1:notaport",
+        "http://127.0.0.1 :80",
+    ],
+)
+def test_bad_service_url_is_refused_without_echoing_it(url: str) -> None:
+    for allow_remote in (False, True):
+        with pytest.raises(ValidationError) as excinfo:
+            Settings(clickhouse_url=url, allow_remote_services=allow_remote)
+        assert "hunter2pw" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "s3://AKIAEXAMPLE:hunter2pw@bucket/prefix",
+        "s3://hunter2pw@bucket/prefix",
+        "s3://bucket/prefix?X-Amz-Signature=hunter2pw",
+        "s3://bucket/prefix#hunter2pw",
+        "https://user:hunter2pw@host/lake",
+        "s3://bucket/hunter2pw with space",
+    ],
+)
+def test_bad_lake_uri_is_refused_without_echoing_it(
+    uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(lake_uri=uri, s3_endpoint_url="http://127.0.0.1:8333")
+    assert "hunter2pw" not in str(excinfo.value)
+    assert "lake_uri" in str(excinfo.value)
+    monkeypatch.setenv("ROBOSEARCH_LAKE_URI", uri)
+    with pytest.raises(ValidationError) as from_env:
+        Settings()
+    assert "hunter2pw" not in str(from_env.value)
+
+
+@pytest.mark.parametrize("uri", ["gs://bucket/lake", "bucket/lake", "s3://", "file://relative/x"])
+def test_lake_uri_must_be_file_or_s3(uri: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(lake_uri=uri, s3_endpoint_url="http://127.0.0.1:8333")
+
+
+def test_s3_lake_never_defaults_to_a_cloud_endpoint() -> None:
+    with pytest.raises(ValidationError, match="ROBOSEARCH_S3_ENDPOINT_URL"):
+        Settings(lake_uri="s3://bucket/lake")
+    with pytest.raises(ServiceConfigError):
+        Settings().s3_storage_options()
+    file_lake = Settings(lake_uri="file:///somewhere/lake")
+    assert file_lake.lake_root_uri == "file:///somewhere/lake"
+
+
+def test_s3_options_are_anonymous_unless_both_keys_are_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "aws-must-not-be-used")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-must-not-be-used")
+    anon = Settings(s3_endpoint_url="http://127.0.0.1:8333").s3_storage_options()
+    assert anon == {
+        "anon": True,
+        "client_kwargs": {"endpoint_url": "http://127.0.0.1:8333", "region_name": "us-east-1"},
+        "use_listings_cache": False,
+    }
+    for name in _SERVICE_SECRETS[:2]:
+        monkeypatch.setenv(name, "")
+    assert Settings().s3_access_key_id is None  # empty = unset
+    monkeypatch.setenv(_SERVICE_SECRETS[0], "ak-value")
+    with pytest.raises(ValidationError, match="both S3 credential"):
+        Settings()
+    monkeypatch.setenv(_SERVICE_SECRETS[1], "sk-value")
+    keyed = Settings(s3_endpoint_url="http://127.0.0.1:8333").s3_storage_options()
+    assert (keyed["anon"], keyed["key"], keyed["secret"]) == (False, "ak-value", "sk-value")
+
+
+def test_clickhouse_options_need_a_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ServiceConfigError, match="ROBOSEARCH_CLICKHOUSE_USER"):
+        Settings().clickhouse_client_options()
+    monkeypatch.setenv("ROBOSEARCH_CLICKHOUSE_USER", "bob")
+    monkeypatch.setenv("ROBOSEARCH_CLICKHOUSE_PASSWORD", "pw-value")
+    options = Settings().clickhouse_client_options()
+    assert (options["username"], options["password"], options["port"]) == ("bob", "pw-value", 8123)
+
+
+def test_service_secrets_never_leak_or_get_exported(monkeypatch: pytest.MonkeyPatch) -> None:
+    secrets = {name: f"very-secret-{i}" for i, name in enumerate(_SERVICE_SECRETS)}
+    init: dict[str, Any] = {**secrets, "clickhouse_user": "bob"}
+    s = override_settings(**init)
+    dumps = (repr(s), str(s), s.model_dump_json(), json.dumps(s.model_dump(mode="json")))
+    for value in secrets.values():
+        assert all(value not in text for text in dumps)
+        assert value not in os.environ.values()
+    for name in _SERVICE_SECRETS:
+        assert name not in os.environ
+    assert os.environ["ROBOSEARCH_CLICKHOUSE_USER"] == "bob"  # non-secret: exported
+    # a validation error raised while secrets are present does not print them
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(vespa_url="http://example.com")
+    assert all(value not in str(excinfo.value) for value in secrets.values())
+
+
+def test_log_sink_values() -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"log_sink": "kafka"})
+    with pytest.raises(ValidationError):
+        Settings(clickhouse_database="a-b")

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One response may hold every matching document: the backend never pages or truncates.
+     A numeric "in" filter is one query item per value; the server accepts maxQueryItems only from
+     a query profile (its default of 10000 would refuse long lists). -->
+<query-profile id="default">
+  <field name="maxHits">$max_hits</field>
+  <field name="maxOffset">$max_hits</field>
+  <field name="maxQueryItems">$max_query_items</field>
+</query-profile>

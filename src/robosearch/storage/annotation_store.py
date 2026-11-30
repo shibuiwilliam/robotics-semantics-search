@@ -281,7 +281,9 @@ class AnnotationStore:
     def peek(self, episode_id: str) -> AnnotationHeader | None:
         """Header of the stored record; ``None`` when absent, unparsable or of another layout.
 
-        Used for the resume decision, where a damaged file simply counts as "not annotated".
+        Used for the resume decision, where a damaged file simply counts as "not annotated". A
+        file that cannot be *read* raises (on a remote lake also when its presence cannot be
+        established: ``storage.uri.exists``).
         """
         uri = self.uri(episode_id)
         if not exists(uri):

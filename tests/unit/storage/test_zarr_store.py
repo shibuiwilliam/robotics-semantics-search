@@ -677,11 +677,11 @@ def test_uri_with_spaces_and_unicode(tmp_path: Path) -> None:
     assert zs.read_window(uri, 0.0, 0.1).n_steps == 50
 
 
-def test_remote_uri_is_a_clear_storage_error() -> None:
-    with pytest.raises(StorageError, match="Phase 5"):
-        zs.write_episode("s3://bucket/ep/telemetry.zarr", make_arrays(50), episode_id=EPISODE_ID)
-    with pytest.raises(StorageError, match="Phase 5"):
-        zs.open_telemetry("s3://bucket/ep/telemetry.zarr")
+def test_unsupported_scheme_is_a_clear_storage_error() -> None:
+    with pytest.raises(StorageError, match="not supported"):
+        zs.write_episode("gs://bucket/ep/telemetry.zarr", make_arrays(50), episode_id=EPISODE_ID)
+    with pytest.raises(StorageError, match="not supported"):
+        zs.open_telemetry("gs://bucket/ep/telemetry.zarr")
 
 
 def test_extra_attrs_are_stored_but_cannot_override_layout(tmp_path: Path) -> None:
@@ -820,8 +820,9 @@ def test_sweep_temp_entries_removes_stale_entries_and_keeps_data(
 
 def test_sweep_temp_entries_missing_directory_and_remote(tmp_path: Path) -> None:
     assert zs.sweep_temp_entries(uri_from_local_path(tmp_path / "nope")) == 0
+    assert zs.sweep_temp_entries("s3://bucket/episodes/x") == 0  # no temp entries remotely
     with pytest.raises(StorageError):
-        zs.sweep_temp_entries("s3://bucket/episodes/x")
+        zs.sweep_temp_entries("gs://bucket/episodes/x")
 
 
 def test_is_temp_name_matches_only_the_atomic_pattern() -> None:

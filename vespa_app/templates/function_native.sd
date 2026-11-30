@@ -1,0 +1,3 @@
+    function ltr_$name() {
+      expression: sum(query(x_$name) * attribute(self_key))
+    }

@@ -1,0 +1,24 @@
+# Orchestrated smoke pipeline (ADR-0017): pass1 -> pass2 -> annotate -> index, each stage a
+# `python -m robosearch.cli` subprocess. About a minute on the reference machine with mock
+# providers; Pass 2 renders, so it needs the logged-in GUI session on macOS.
+#
+#   uv run python -m robosearch.orchestration run  --config configs/orchestration/smoke.yaml
+#   uv run python -m robosearch.orchestration tick --config configs/orchestration/smoke.yaml
+#
+# The run holds the machine-wide heavy-job lock itself: do NOT wrap it in scripts/heavy_lock.py
+# (it would wait for its own wrapper until the timeout).
+# Re-running with the same run_id resumes: every stage skips what is already done.
+run_id: orchestration-smoke
+pass1:
+  config: configs/sim/pass1/smoke.yaml  # relative to the working directory or repository root
+  episodes: 4
+  seed: 1
+pass2:
+  max_render: 1
+index:
+  index_name: orchestration-smoke
+# The schedule is created STOPPED; start it yourself (it needs the Dagster daemon).
+schedule:
+  cron: "0 3 * * *"
+  timezone: "UTC"
+heavy_lock_timeout_sec: 3600

@@ -28,7 +28,12 @@ drive the Phase 3 stages (PLAN.md P3-15) and take ``--json`` too; ``simulate run
 init|run|rollback|share|replay|status`` and ``eval gate-set register`` (ADR-0013; PLAN.md P4-06)
 drive ``robosearch.ltr.retrain`` / ``robosearch.ltr.promotion`` (the only way to change what is
 served; no HTTP route can) and never ask a question; ``status``, ``doctor`` and ``version`` are
-functional. The
+functional. Phase 5: ``logs sync`` sends the local serving logs to the optional ClickHouse mirror
+(ADR-0016); ``corpus documents`` prints the indexed documents of a run, read-only, for the
+reproduction check of ADR-0017; ``pass1 --backend mjx`` and ``index --backend vespa`` are opt-in
+(their packages are imported only when chosen); ``serve`` refuses a remote data lake (ADR-0015).
+The orchestrator of ADR-0017 is NOT a command here: it is ``python -m robosearch.orchestration``,
+which runs these commands as subprocesses. The
 Phase 1 commands (and ``index`` / ``search``, which load models) are heavy: for more than
 ``_HEAVY_EPISODES`` episodes they print a hint to run under ``scripts/heavy_lock.py`` (CLAUDE.md
 10.6) and warn when another process holds the machine-wide lock; they never take the lock
@@ -79,6 +84,7 @@ from pydantic import ValidationError
 
 from robosearch import __version__
 from robosearch.schemas.ltr import RankingProfile
+from robosearch.schemas.physics import PhysicsBackend
 from robosearch.settings import (
     PROVIDER_TASKS,
     ProvidersConfigError,
@@ -143,6 +149,15 @@ simulate_app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(simulate_app, name="simulate")
+logs_app = typer.Typer(
+    name="logs",
+    help="The optional ClickHouse mirror of the serving logs; the local logs are the source of "
+    "truth (ADR-0016).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+app.add_typer(logs_app, name="logs")
 
 
 class EvalSplit(StrEnum):
@@ -290,6 +305,7 @@ _SCRUBBERS: Final[tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], s
 )
 _MAX_ERROR_CHARS: Final[int] = 400
 _RUN_STEM_CHARS: Final[int] = 40  # default run id = <stem>-s<seed>-n<episodes> must fit 64 chars
+_RUN_ID_CHARS: Final[int] = 64
 
 
 def _redact(text: str) -> str:
@@ -462,12 +478,16 @@ def _point_latest(runs_dir: Path, run_id: str) -> None:
         logging.getLogger(__name__).debug("could not update LATEST: %s", exc)
 
 
-def _default_pass1_run_id(config_path: Path, episodes: int, seed: int) -> str:
-    """Deterministic id, so re-running the same command resumes the same run."""
+def _default_pass1_run_id(config_path: Path, episodes: int, seed: int, suffix: str = "") -> str:
+    """Deterministic id, so re-running the same command resumes the same run. ``suffix`` names
+    the options that changed what is generated relative to the config file."""
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", config_path.stem)
     stem = re.sub(r"\.{2,}", ".", stem)[:_RUN_STEM_CHARS]  # check_run_id forbids ".."
+    tail = f"-s{seed}-n{episodes}{suffix}"
+    if suffix:
+        stem = stem[: max(1, _RUN_ID_CHARS - len(tail))]
     stem = stem.strip("-._") or "run"  # must start alphanumeric (check_run_id)
-    return f"{stem}-s{seed}-n{episodes}"
+    return f"{stem}{tail}"
 
 
 def _check_explicit_run_id(run_id: str | None) -> None:
@@ -501,6 +521,11 @@ def _pass1_progress_printer() -> Callable[[Pass1Progress], None]:
             )
 
     return report
+
+
+def _missing_module(exc: ImportError, *roots: str) -> bool:
+    """Whether ``exc`` is about one of the top-level packages ``roots``."""
+    return (exc.name or "").split(".")[0] in roots
 
 
 # --------------------------------------------------------------------------- pass1
@@ -537,6 +562,25 @@ def pass1(
             "the config name, seed and episode count, so repeating a command resumes it.",
         ),
     ] = None,
+    backend: Annotated[
+        PhysicsBackend | None,
+        typer.Option(
+            "--backend",
+            case_sensitive=False,
+            help="Physics backend (default: the config's). mjx needs the mjx extra, supports "
+            "Franka box scenes only and is a slow correctness backend (ADR-0018).",
+        ),
+    ] = None,
+    max_steps: Annotated[
+        int | None,
+        typer.Option(
+            "--max-steps",
+            min=1,
+            max=1_000_000_000,
+            help="Cap on physics steps per episode, for tests (default: the config's; none runs "
+            "the whole controller program).",
+        ),
+    ] = None,
 ) -> None:
     """Pass 1: physics-only simulation and event detection (no rendering). Resumable."""
     from robosearch.sim._pass1.config import load_pass1_config
@@ -552,9 +596,20 @@ def pass1(
         updates["n_episodes"] = episodes
     if seed is not None:
         updates["run_seed"] = seed
+    suffix = ""
+    if backend is not None:
+        updates["physics_backend"] = backend
+        if backend is not loaded.physics_backend:
+            suffix += f"-{backend.value}"
+    if max_steps is not None:
+        updates["max_steps"] = max_steps
+        if max_steps != loaded.max_steps:
+            suffix += f"-t{max_steps}"
     cfg = loaded.model_copy(update=updates) if updates else loaded
-    rid = run_id or _default_pass1_run_id(config_path, cfg.n_episodes, cfg.run_seed)
-    _heavy_job_notice("pass1", cfg.n_episodes, settings)
+    rid = run_id or _default_pass1_run_id(config_path, cfg.n_episodes, cfg.run_seed, suffix)
+    on_mjx = cfg.physics_backend is PhysicsBackend.mjx
+    # every MJX run compiles for a minute and steps slowly: heavy whatever its size
+    _heavy_job_notice("pass1", None if on_mjx else cfg.n_episodes, settings)
     try:
         summary = run_pass1(
             cfg,
@@ -566,6 +621,13 @@ def pass1(
         raise _fail(
             f"run {rid} already exists with a different configuration ({exc}); "
             "use another --run-id to start a new run"
+        ) from exc
+    except ImportError as exc:
+        if not (on_mjx and _missing_module(exc, "jax", "jaxlib", "mujoco")):
+            raise
+        raise _fail(
+            f"the mjx physics backend needs the mjx extra ({exc}): run "
+            "`uv sync --extra ml-local --extra mjx`"
         ) from exc
     _point_latest(settings.runs_dir, summary.run_id)
     typer.echo(f"pass1 run_id={summary.run_id}")
@@ -837,6 +899,95 @@ def _missing_index_message(settings: Settings, index_name: str) -> str:
     )
 
 
+# --------------------------------------------------------------------------- corpus documents
+_FETCH_BATCH: Final[int] = 500
+_LAKE_PLACEHOLDER: Final[str] = "<lake>"
+
+
+def _index_dump(settings: Settings, run_id: str, index_name: str) -> dict[str, Any]:
+    """Every document the local index holds for the annotated segments of ``run_id``, with the
+    lake root replaced by ``<lake>`` (layout: ``robosearch.orchestration.compare.DUMP_LAYOUT``)."""
+    from robosearch.index.local_backend import LocalIndexBackendFactory
+    from robosearch.schemas import IndexManifest, uri_from_local_path
+    from robosearch.storage.annotation_store import AnnotationStore
+    from robosearch.storage.catalog import Catalog
+    from robosearch.storage.lake_paths import LakePaths
+
+    path = settings.index_dir / index_name
+    manifest_file = path / _INDEX_MANIFEST_FILE
+    if not manifest_file.is_file():
+        raise _fail(_missing_index_message(settings, index_name))
+    manifest = IndexManifest.model_validate_json(manifest_file.read_text(encoding="utf-8"))
+    lake = LakePaths.from_settings(settings)
+    store = AnnotationStore(lake)
+    ids: list[str] = []
+    for episode in Catalog(lake).query_episodes(run_id=run_id):
+        record = store.read(episode.episode_id)
+        if record is not None:
+            ids += [segment.segment_id for segment in record.segments]
+    if not ids:
+        raise _fail(f"no annotated segments of run {run_id!r} in the data lake")
+    ids.sort()
+    backend = LocalIndexBackendFactory()(uri_from_local_path(path), manifest, create=False)
+    try:
+        found = [
+            document
+            for start in range(0, len(ids), _FETCH_BATCH)
+            for document in backend.fetch(ids[start : start + _FETCH_BATCH])
+        ]
+        count = backend.count()
+    finally:
+        backend.close()
+    prefix = lake.root.rstrip("/") + "/"
+    documents: dict[str, Any] = {}
+    for document in found:
+        fields = document.model_dump(mode="json", exclude={"vectors"})
+        uris: dict[str, str | None] = fields["uris"]
+        for key, uri in uris.items():
+            if uri is None:
+                continue
+            if not uri.startswith(prefix):
+                raise _fail(
+                    f"segment {document.segment_id}: {key} points outside the data lake; "
+                    "the dump would hold a location"
+                )
+            uris[key] = f"{_LAKE_PLACEHOLDER}/{uri[len(prefix) :]}"
+        documents[document.segment_id] = {
+            "fields": fields,
+            "vectors": document.vectors.model_dump(mode="json"),
+        }
+    return {
+        "layout": 1,
+        "run_id": run_id,
+        "index_name": index_name,
+        "annotated_segments": len(ids),
+        "count": count,
+        "manifest": manifest.model_dump(mode="json", exclude={"created_at", "segment_count"}),
+        "documents": documents,
+    }
+
+
+@corpus_app.command("documents")
+@_guarded
+def corpus_documents(
+    run_id: Annotated[str, typer.Argument(help="Run whose indexed segments are printed.")],
+    index_name: Annotated[
+        str | None,
+        typer.Option("--index-name", help="Local index directory name (default: the run id)."),
+    ] = None,
+) -> None:
+    """Print the local index's documents of a run as JSON (vectors included, lake root removed)."""
+    from robosearch.pipeline._stage import resolve_source_run
+
+    _check_explicit_run_id(run_id)
+    settings = get_settings()
+    resolved = resolve_source_run(settings.runs_dir, run_id)
+    name = _checked_name(index_name, "index name") if index_name is not None else resolved
+    dump = _index_dump(settings, resolved, name)
+    # data, not diagnostics: printed as it is (the only locations were replaced above)
+    typer.echo(json.dumps(dump, sort_keys=True, allow_nan=False))
+
+
 # --------------------------------------------------------------------------- annotate
 @app.command()
 @_guarded
@@ -900,6 +1051,25 @@ def annotate(
 
 
 # --------------------------------------------------------------------------- index
+_DEPLOY_SCRIPT: Final[str] = "scripts/vespa_deploy.py"
+_DEPLOY_HINT: Final[str] = (
+    "the Vespa server must be running and the layout of this index deployed: uv run --no-sync "
+    f"python {_DEPLOY_SCRIPT} deploy --layout "
+    "<text,wrist,third,canonical,robot dims of providers.yaml; 0 = absent>"
+)
+_VESPA_EXTRA: Final[str] = "--extra vespa"
+_CAUSE_CHARS: Final[int] = 150
+
+
+def _vespa_unavailable_message(exc: BaseException) -> str:
+    """The backend's message when it already says what to do (the deploy command, or the missing
+    extra), else that plus a hint (the cause is clipped so the hint survives the line limit)."""
+    text = str(exc)
+    if _DEPLOY_SCRIPT in text or _VESPA_EXTRA in text:
+        return text
+    return f"{_clip(_scrub(text), _CAUSE_CHARS)}; {_DEPLOY_HINT}"
+
+
 @app.command()
 @_guarded
 def index(
@@ -908,7 +1078,11 @@ def index(
         Backend, typer.Option("--backend", help="Index backend.", case_sensitive=False)
     ] = Backend.LOCAL,
     export_vespa: Annotated[
-        bool, typer.Option("--export-vespa", help="Also export a Vespa feed (Phase 5).")
+        bool,
+        typer.Option(
+            "--export-vespa",
+            help="Not implemented (no feed-file export); feed a server with --backend vespa.",
+        ),
     ] = False,
     index_name: Annotated[
         str | None,
@@ -926,7 +1100,12 @@ def index(
         bool, typer.Option("--json", help="Print the stage report as JSON on stdout.")
     ] = False,
 ) -> None:
-    """Embed the annotated segments of a run and build the local search index. Resumable."""
+    """Embed the annotated segments of a run and build the search index. Resumable.
+
+    `--backend vespa` needs the vespa extra, a running server and an explicitly deployed layout
+    (scripts/vespa_deploy.py); use a different --index-name per backend. `search` and `serve` read
+    local indexes only.
+    """
     from robosearch.pipeline._stage import resolve_source_run
     from robosearch.pipeline.indexer import (
         IndexBuildError,
@@ -934,11 +1113,11 @@ def index(
         IndexLedgerError,
         index_run,
     )
-    from robosearch.schemas import ManifestMismatchError
+    from robosearch.schemas import IndexUnavailableError, ManifestMismatchError
 
-    if backend is not Backend.LOCAL or export_vespa:
+    if export_vespa:
         raise _usage_exit(
-            "the vespa backend and --export-vespa arrive in Phase 5; use --backend local"
+            "--export-vespa is not implemented; use --backend vespa to feed a Vespa index"
         )
     _check_explicit_run_id(run_id)
     settings = get_settings()
@@ -946,13 +1125,21 @@ def index(
     name = _checked_name(index_name, "index name") if index_name is not None else resolved
     _heavy_job_notice("index", None, settings)
     try:
+        factory = None
+        if backend is Backend.VESPA:  # imported only when chosen (optional extra)
+            from robosearch.index.vespa_backend import VespaIndexBackendFactory
+
+            factory = VespaIndexBackendFactory()
         report = index_run(
             resolved,
             index_name=name,
             settings=settings,
             rebuild=rebuild,
+            backend_factory=factory,
             progress=_episode_progress("index"),
         )
+    except IndexUnavailableError as exc:
+        raise _fail(_vespa_unavailable_message(exc)) from exc
     except (ManifestMismatchError, IndexBuildMismatchError, IndexLedgerError) as exc:
         raise _fail(f"{type(exc).__name__}: {exc}; use --rebuild to start this index over") from exc
     except IndexBuildError as exc:
@@ -960,7 +1147,8 @@ def index(
     if as_json:
         _echo_json(report.to_dict())
     else:
-        typer.echo(f"index name={report.index_name} run_id={report.run_id}")
+        chosen = "" if backend is Backend.LOCAL else f" backend={backend.value}"
+        typer.echo(f"index name={report.index_name} run_id={report.run_id}{chosen}")
         typer.echo(
             f"episodes: {report.episodes_total} total, {report.episodes_annotated} annotated; "
             f"indexed {report.indexed}, already done {report.skipped_done}, "
@@ -1313,8 +1501,12 @@ def serve(
         FeedbackServingConfig,
         LtrServingConfig,
     )
-    from robosearch.api.state import Services
+    from robosearch.api.state import RemoteLakeError, Services, require_local_lake
 
+    try:
+        require_local_lake(get_settings())
+    except RemoteLakeError as exc:
+        raise _usage_exit(str(exc)) from exc
     loopback = _is_loopback(host)
     if not loopback:
         if not allow_remote:
@@ -1440,6 +1632,15 @@ def _feedback_line(feedback: dict[str, Any]) -> str:
     return f"feedback: {state}" if not note else f"feedback: {state} ({note})"
 
 
+def _mirror_line(mirror: dict[str, Any]) -> str:
+    """One line for ``/v1/health``'s ``serving.log_mirror`` block of a configured mirror."""
+    if not mirror.get("active"):
+        return f"log mirror: off ({mirror.get('note') or 'unknown reason'})"
+    counters: dict[str, int] = mirror.get("stats") or {}
+    detail = " ".join(f"{k}={v}" for k, v in counters.items())
+    return f"log mirror: on{f' ({detail})' if detail else ''}"
+
+
 def _serve_check(app_: Any, index_name: str, *, as_json: bool) -> None:
     """Run the app's lifespan once through an in-process client and report ``/v1/health``."""
     from fastapi.testclient import TestClient
@@ -1473,6 +1674,9 @@ def _serve_check(app_: Any, index_name: str, *, as_json: bool) -> None:
         feedback_info: dict[str, Any] | None = serving.get("feedback")
         if feedback_info is not None:
             typer.echo(_feedback_line(feedback_info))
+        mirror_info: dict[str, Any] = serving.get("log_mirror") or {}
+        if mirror_info.get("configured"):
+            typer.echo(_scrub_text(_mirror_line(mirror_info)))
         warnings: list[str] = body.get("warnings") or []
         for warning in warnings:
             typer.echo(f"warning: {warning}")
@@ -1485,6 +1689,61 @@ def _serve_check(app_: Any, index_name: str, *, as_json: bool) -> None:
     if not ok:
         raise _fail(
             f"the API would start degraded: {body.get('error_code')}: {body.get('error_detail')}"
+        )
+
+
+# --------------------------------------------------------------------------- logs
+@logs_app.command("sync")
+@_guarded
+def logs_sync(
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the backfill report as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Send every local search and feedback log partition to ClickHouse. Safe to repeat.
+
+    Creates the tables, then backfills; the local logs are only read. Needs the clickhouse extra,
+    ROBOSEARCH_CLICKHOUSE_USER (and _PASSWORD) and a running server. Exit 1 when a partition could
+    not be delivered.
+    """
+    from robosearch.ltr.clickhouse_sink import ClickHouseLogSink
+    from robosearch.ltr.feature_logger import load_logger_config
+    from robosearch.ltr.log_sink import backfill
+    from robosearch.settings import ServiceConfigError
+
+    settings = get_settings()
+    search_root = settings.data_dir / load_logger_config().log_root
+    try:
+        sink = ClickHouseLogSink.from_settings(settings)  # does not connect
+    except ServiceConfigError as exc:
+        raise _fail(str(exc)) from exc
+    try:
+        sink.ensure_schema()
+        report = backfill(sink, search_root=search_root, feedback_root=settings.feedback_logs_dir)
+    finally:
+        sink.close()
+    if as_json:
+        _echo_json(
+            {
+                "partitions": report.partitions,
+                "rows": report.rows,
+                "failed": list(report.failed),
+                "skipped": list(report.skipped),
+            }
+        )
+    else:
+        typer.echo(
+            f"logs sync: partitions: {report.partitions}; rows: {report.rows}; "
+            f"failed: {len(report.failed)}; skipped: {len(report.skipped)}"
+        )
+        for name in report.failed:
+            typer.echo(f"failed: {_scrub_text(name)}")
+        for name in report.skipped:
+            typer.echo(f"skipped: {_scrub_text(name)}  (written under another FEATURE_SPEC)")
+    if report.failed:
+        raise _fail(
+            f"logs sync incomplete: {len(report.failed)} partition(s) not delivered; the local "
+            "logs are complete, run `robosearch logs sync` again"
         )
 
 

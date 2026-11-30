@@ -30,6 +30,10 @@ Stored encodings (documented here because the storage layer is encoding-agnostic
   other object type (MuJoCo returns an ``(id, objtype)`` pair per pixel; only ids of geoms are
   meaningful across the store).
 
+Lakes (ADR-0015): ``file://`` and ``s3://``. On an object store every artifact is written locally
+first and uploaded complete (``storage``), the frame timestamps still come last, and the
+``pass2-<run_id>`` ledger belongs to the lake it was created for.
+
 Process model (ADR-0007, :func:`run_pass2`): selection -> shards of at most ``shard_episodes``
 episodes -> one spawned ``multiprocessing.Process`` per shard (``_pass2.shards``) with a
 deadline; leftovers are killed and joined and their not-yet-started episodes re-queued. The catalog
@@ -68,7 +72,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 
 from robosearch.schemas.episode import EpisodeRecord, FailureMode
 from robosearch.schemas.raw import TIMESTEP_SEC_DEFAULT
-from robosearch.schemas.uri import local_path_from_uri
 from robosearch.settings import Settings, get_settings
 from robosearch.sim import import_mujoco
 from robosearch.sim._pass2.frames import plan_frames
@@ -89,8 +92,7 @@ from robosearch.sim.pass2_select import (
 from robosearch.storage import run_manifest as rm
 from robosearch.storage.catalog import Catalog
 from robosearch.storage.lake_paths import CAMERA_PATTERN, LakePaths
-from robosearch.storage.uri import read_bytes
-from robosearch.storage.uri import size as uri_size
+from robosearch.storage.uri import read_bytes, tree_size
 from robosearch.storage.video_io import DepthWriter, SegWriter, VideoWriter, depth_m_to_mm
 from robosearch.storage.zarr_store import (
     open_telemetry,
@@ -201,14 +203,6 @@ class EpisodeRenderResult:
     render_sec: float
 
 
-def _tree_bytes(uri: str) -> int:
-    """Bytes of a file, or of every file below a directory (``file://`` stores)."""
-    path = local_path_from_uri(uri)
-    if path.is_file():
-        return uri_size(uri)
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
-
-
 def _read_state(uri: str) -> tuple[F64, dict[str, F32], F32 | None, F32 | None, float]:
     """Read the replay arrays (whole arrays; 500 Hz x ~30 dims is a few MB per 10 s)."""
     with open_telemetry(uri) as reader:
@@ -230,7 +224,8 @@ def _scratch_cwd() -> Generator[None]:
 
     MuJoCo appends GL warnings (``ARB_clip_control unavailable ...``) to ``MUJOCO_LOG.TXT`` in
     the *current directory*; it cannot be redirected, so renders must not run from the repo root.
-    Every path this module uses is an absolute ``file://`` URI, so the cwd is irrelevant to it.
+    Every location this module uses is a storage URI or an absolute path, so the cwd is irrelevant
+    to it.
     """
     previous = Path.cwd()
     os.chdir(tempfile.gettempdir())
@@ -366,9 +361,9 @@ def render_episode(
     for cam in cams:  # after every file is published; checks the sync SLA again at write time
         write_frame_timestamps(telemetry_uri, cam, plan.timestamps_sec, fps=fps)
 
-    mp4 = sum(_tree_bytes(lake_paths.video(episode_id, c, "rgb")) for c in cams)
-    depth_bytes = sum(_tree_bytes(lake_paths.video(episode_id, c, "depth")) for c in cams)
-    seg_bytes = sum(_tree_bytes(lake_paths.video(episode_id, c, "seg")) for c in cams)
+    mp4 = sum(tree_size(lake_paths.video(episode_id, c, "rgb")) for c in cams)
+    depth_bytes = sum(tree_size(lake_paths.video(episode_id, c, "depth")) for c in cams)
+    seg_bytes = sum(tree_size(lake_paths.video(episode_id, c, "seg")) for c in cams)
     return EpisodeRenderResult(
         episode_id=episode_id,
         n_frames=plan.n_frames,
@@ -592,9 +587,11 @@ def _open_manifest(settings: Settings, run_id: str, config: Pass2RenderConfig) -
         "cameras": list(config.cameras),
     }
     run_dir = settings.runs_dir / f"pass2-{run_id}"
-    if (run_dir / rm.MANIFEST_NAME).is_file():
-        return rm.open_run(run_dir, identity, allow_config_change=True)
-    return rm.create_run(settings.runs_dir, "pass2", identity, run_id=f"pass2-{run_id}")
+    if (run_dir / rm.MANIFEST_NAME).is_file():  # render settings may change, the lake may not
+        return rm.open_run(run_dir, identity, allow_config_change=True, settings=settings)
+    return rm.create_run(
+        settings.runs_dir, "pass2", identity, run_id=f"pass2-{run_id}", settings=settings
+    )
 
 
 def _workers_for(config: Pass2RenderConfig, settings: Settings) -> int:

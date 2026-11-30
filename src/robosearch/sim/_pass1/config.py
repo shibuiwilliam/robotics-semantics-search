@@ -1,12 +1,19 @@
 """``Pass1Config``: the YAML-loadable, frozen description of one Pass 1 corpus (CLAUDE.md 4.2).
 
-L2 (``sim``): pydantic, yaml, numpy-free. Nothing here imports ``mujoco``.
+L2 (``sim``): pydantic, yaml, numpy-free. Nothing here imports ``mujoco`` (and ``jax`` is only
+reached through :func:`robosearch.sim.pass1_mjx.engine_identity` for an MJX run).
 
 Identity vs. execution knobs. ``identity()`` is the JSON mapping hashed into the run manifest
 (``config_sha256``): everything that changes *what* is generated -- DR spec content, robot and
 task lists, seed, shard layout, timestep, cameras, id epoch. ``workers``,
 ``catalog_batch_size`` and the claim TTL only change *how* it is generated, so a run can be
 resumed with a different worker count.
+
+Physics backend (ADR-0018). ``physics_backend`` and ``max_steps`` change what is generated, but
+they enter ``identity()`` only when they differ from the defaults, so runs created before they
+existed keep their identity and resume. A non-reference identity also names the engine versions,
+device and precision, and its episode ids are offset
+(:attr:`Pass1Config.effective_episode_epoch_ms`) so that it never derives a reference id.
 
 The effective sampler spec is the DR YAML with ``robot_model`` / ``task_type`` replaced by an
 equal-probability categorical over ``robot_models`` / ``task_types`` when those are given (a
@@ -23,6 +30,7 @@ from typing import Any, Final
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, field_validator
 
+from robosearch.schemas.physics import MJX_EPISODE_EPOCH_OFFSET_MS, PhysicsBackend
 from robosearch.sim._mjcf.identity import compute_asset_manifest_sha256
 from robosearch.sim._mjcf.params import CameraConfig
 from robosearch.sim.controllers.config import CONTROLLER_CONFIG_DIR
@@ -121,6 +129,10 @@ class Pass1Config(BaseModel):
     episode_epoch_ms: int = Field(default=DEFAULT_EPISODE_EPOCH_MS, ge=0, lt=2**47)
     claim_ttl_sec: FiniteFloat = Field(default=600.0, gt=0.0)
     max_attempts: int = Field(default=3, ge=1, le=100)
+    physics_backend: PhysicsBackend = PhysicsBackend.mujoco
+    max_steps: int | None = Field(default=None, ge=1)
+    """Cap on physics steps per episode (tests); a truncated episode keeps the labels the outcome
+    monitor gives it. ``None`` runs the controller's whole program."""
 
     @field_validator("robot_models", "task_types")
     @classmethod
@@ -130,6 +142,13 @@ class Pass1Config(BaseModel):
         return v
 
     # ------------------------------------------------------------------------ resolution
+    @property
+    def effective_episode_epoch_ms(self) -> int:
+        """The ULID timestamp base of this config's episode ids (offset for the MJX backend)."""
+        if self.physics_backend is PhysicsBackend.mjx:
+            return self.episode_epoch_ms + MJX_EPISODE_EPOCH_OFFSET_MS
+        return self.episode_epoch_ms
+
     def dr_spec_path(self) -> Path:
         """Absolute path of the DR spec (repo-root relative paths are anchored there)."""
         return self.dr_spec if self.dr_spec.is_absolute() else repo_root() / self.dr_spec
@@ -165,7 +184,9 @@ class Pass1Config(BaseModel):
 
         Besides the configured knobs it carries the sha256 of every file that shapes an episode
         but lives outside this config: the DR spec, the controller configs, and per selected
-        robot its descriptor, scene / robot XML and asset manifest (RV-1 B-3).
+        robot its descriptor, scene / robot XML and asset manifest (RV-1 B-3). The physics
+        backend (with its engine versions, device and precision) and the step cap appear only
+        when they differ from the defaults; naming them for an MJX run imports ``jax``.
         """
         digest = hashlib.sha256(self.dr_spec_path().read_bytes()).hexdigest()
         robots: dict[str, JsonValue] = {r: _robot_digests(r) for r in self.selected_robot_models()}
@@ -187,6 +208,14 @@ class Pass1Config(BaseModel):
                 "robots": robots,
             },
         }
+        if self.physics_backend is not PhysicsBackend.mujoco:
+            # imported here so that a reference run never loads the MJX stack
+            from robosearch.sim import pass1_mjx
+
+            raw["physics_backend"] = self.physics_backend.value
+            raw["physics_engine"] = dict(pass1_mjx.engine_identity())
+        if self.max_steps is not None:
+            raw["max_steps"] = self.max_steps
         return raw
 
 

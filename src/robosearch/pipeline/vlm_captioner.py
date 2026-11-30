@@ -59,7 +59,7 @@ from robosearch.providers.base import Captioner, CaptionRequest, PhysicsFacts
 from robosearch.schemas.events import TimedPhysicsEvent
 from robosearch.schemas.segment import CaptionSource, SegmentDocument, SegmentType
 from robosearch.storage.lake_paths import LakePaths
-from robosearch.storage.uri import resolve
+from robosearch.storage.uri import exists
 from robosearch.storage.video_io import read_video_window
 from robosearch.storage.zarr_store import open_telemetry
 
@@ -150,8 +150,7 @@ class LakeKeyframeMedia:
 
     def open_stream(self, episode_id: str, camera: str) -> KeyframeStream | None:
         video_uri = str(self._lake.video(episode_id, camera))
-        fs, path = resolve(video_uri)
-        if not fs.exists(path):
+        if not exists(video_uri):  # raises when a remote lake cannot answer (ADR-0015)
             return None
         with open_telemetry(str(self._lake.telemetry_zarr(episode_id))) as reader:
             if camera not in reader.camera_names():

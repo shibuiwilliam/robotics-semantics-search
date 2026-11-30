@@ -1,0 +1,11 @@
+    field lex_$name type string {
+      indexing: index
+      stemming: none
+      normalizing: none
+    }
+    field tf_$name type tensor<double>(t{}) {
+      indexing: attribute
+    }
+    field len_$name type double {
+      indexing: attribute
+    }

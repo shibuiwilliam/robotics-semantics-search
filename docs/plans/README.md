@@ -5,6 +5,7 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | File | Contents | Who writes |
 | :--- | :--- | :--- |
 | [PLAN.md](../../PLAN.md) | Hub: dashboard, roadmap and critical path, ADR registry | orchestrator |
+| [handoff.md](handoff.md) | Resume here: current state, blocked rows, waiting decisions, resume commands, local-only state; rewritten at the end of each session | orchestrator |
 | [process.md](process.md) | Status vocabulary, task row format, orchestrator loop, Definition of Done | orchestrator |
 | [assumptions.md](assumptions.md) | Assumptions in force | orchestrator |
 | [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-5.md](tasks-phase-5.md) | Task board per phase: rows and gate checklist | orchestrator |
@@ -15,7 +16,8 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only | orchestrator |
 | [log-phase-2.md](log-phase-2.md) | Progress log of Phase 2, append-only | orchestrator |
 | [log-phase-3.md](log-phase-3.md) | Progress log of Phase 3, append-only | orchestrator |
-| [log-phase-4.md](log-phase-4.md) | Progress log of Phase 4, append-only; later phases get `log-phase-N.md` | orchestrator |
+| [log-phase-4.md](log-phase-4.md) | Progress log of Phase 4, append-only | orchestrator |
+| [log-phase-5.md](log-phase-5.md) | Progress log of Phase 5, append-only; later phases get `log-phase-N.md` | orchestrator |
 
 ## Rules
 

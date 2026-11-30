@@ -7,6 +7,9 @@ BEFORE impression partitions, and an item whose assignment could not be written 
 an impression either: a visible impression never silently lacks its assignment.
 
 Events do not pass through here: they are written synchronously before they are acknowledged.
+
+Published partitions are reported to the ``PartitionNotifier`` (ADR-0016) by the writer thread
+before ``flush`` can see them as done, or by ``close`` for what it writes itself.
 """
 
 from __future__ import annotations
@@ -29,7 +32,9 @@ from robosearch.ltr._feedback.storage import (
     Row,
     describe_error,
 )
+from robosearch.ltr._logging.notify import PartitionNotifier, register_mirrored
 from robosearch.ltr._logging.rows import dt_of_us
+from robosearch.schemas import LogKind
 
 __all__ = ["AsyncImpressionWriter", "PendingImpression"]
 
@@ -59,12 +64,14 @@ class AsyncImpressionWriter:
         queue_max_items: int,
         max_rows_per_partition: int,
         flush_interval_sec: float,
+        notifier: PartitionNotifier | None = None,
     ) -> None:
         self._partitions = partitions
         self._capacity = queue_max_items
         self._max_rows = max_rows_per_partition
         self._interval = flush_interval_sec
         self._warn = RateLimitedWarner(_LOG)
+        self._notifier = notifier if notifier is not None else PartitionNotifier(None, self._warn)
         self._cond = threading.Condition()
         self._pending: deque[_Queued] = deque()
         self._inflight: list[_Queued] = []
@@ -79,6 +86,8 @@ class AsyncImpressionWriter:
         self._thread = threading.Thread(target=self._run, name="feedback-writer", daemon=True)
         self._thread.start()
         _LIVE.add(self)
+        if self._notifier.enabled:
+            register_mirrored(self)
 
     @property
     def thread(self) -> threading.Thread:
@@ -121,8 +130,18 @@ class AsyncImpressionWriter:
             failed = self._first_failed is not None and self._first_failed <= target
             return self._done >= target and not failed
 
-    def close(self, timeout_sec: float) -> None:
-        """Write what is queued and stop the thread (bounded by ``timeout_sec``); idempotent."""
+    def close(self, timeout_sec: float, *, deliver: bool = True) -> None:
+        """Write what is queued and stop the thread (bounded by ``timeout_sec``); idempotent.
+
+        ``deliver=False``: the caller holds a lock and calls ``notifier.deliver()`` itself.
+        """
+        try:
+            self._close(timeout_sec)
+        finally:
+            if deliver:
+                self._notifier.deliver()
+
+    def _close(self, timeout_sec: float) -> None:
         with self._cond:
             self._closing = True
             self._cond.notify_all()
@@ -183,10 +202,12 @@ class AsyncImpressionWriter:
                 failed.add(seq)
         for day, group in by_day.items():
             try:
-                self._partitions.write(kind, day, [row for _, row in group])
+                path = self._partitions.write(kind, day, [row for _, row in group])
             except Exception as exc:
                 failed.update(seq for seq, _ in group)
                 self._warn(f"{kind} partition write failed: {describe_error(exc)}")
+            else:
+                self._notifier.add(LogKind(kind), path)
         return failed
 
     def _write_inflight(self) -> None:
@@ -198,6 +219,8 @@ class AsyncImpressionWriter:
         shown = [(q.seq, q.item.impression) for q in batch if q.seq not in failed]
         failed_shown = self._write_kind(IMPRESSIONS, shown)
         failed |= failed_shown
+        if threading.current_thread() is self._thread:  # holds no lock here
+            self._notifier.deliver()
         with self._cond:
             self._assignments_written += assignments_ok
             self._impressions_written += len(shown) - len(failed_shown)

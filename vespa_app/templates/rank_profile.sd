@@ -1,0 +1,10 @@
+  rank-profile $name {
+    inputs {
+$inputs
+    }
+$functions
+    first-phase {
+      expression: $expression
+    }
+$match_features
+  }

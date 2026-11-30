@@ -1,0 +1,7 @@
+    field vec_$name type tensor<float>(x[$dims]) {
+      indexing: attribute
+    }
+    field has_$name type bool {
+      indexing: attribute
+      attribute: fast-search
+    }

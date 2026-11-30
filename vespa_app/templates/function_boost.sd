@@ -1,0 +1,3 @@
+    function hit$slot() {
+      expression: min(1, sum(join(attribute(boost_num), query(lo$slot), f(a,b)(a >= b)) * join(attribute(boost_num), query(hi$slot), f(a,b)(a <= b))) + sum(attribute(boost_cat) * query(cat$slot)))
+    }

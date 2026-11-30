@@ -1,0 +1,5 @@
+  document-summary $summary {
+    summary c_segment_id {}
+    summary vec_$name {}
+  }
+

@@ -2,13 +2,22 @@
 
 L2 (``sim``). MuJoCo is obtained only through :func:`robosearch.sim.import_mujoco`.
 
+The state is advanced by a :class:`~robosearch.sim.base.PhysicsEngine` (ADR-0018):
+``config.physics_backend`` selects the reference (CPU MuJoCo, ``sim._engine.reference``) or MJX
+(``sim.pass1_mjx``). Everything else -- controller, outcome monitor, buffers, canonical recorder,
+divergence checks, stability score, storage -- is this one shared code path reading the engine's
+host view. A non-reference episode carries its
+:class:`~robosearch.schemas.physics.PhysicsProvenance` in ``controller_params``,
+``ground_truth.json`` and the Zarr root attributes, and no episode is ever overwritten by
+another backend (:class:`PhysicsBackendConflictError`).
+
 :func:`run_episode` is a pure function of ``(job, config)``: the scene is built from the sampled
 parameters (``build_scene`` -> ``load_model``), the controller is reset from
 ``np.random.default_rng(job.seed)``, and the production loop below is the single permitted
 Python loop over 500 Hz steps (CLAUDE.md 9.1)::
 
-    row 0 : home keyframe -> mj_forward -> StepBuffers.store (copies) -> canonical.record
-    row k : controller.control -> mj_step -> StepBuffers.store (copies) -> canonical.record
+    row 0 : engine.reset(home keyframe) -> StepBuffers.store (copies) -> canonical.record
+    row k : controller.control -> engine.step -> StepBuffers.store (copies) -> canonical.record
             -> divergence checks
 
 Row 0 is the INITIAL state (``time[0] == 0.0``, ``qvel == 0``), recorded before any controller
@@ -33,12 +42,20 @@ step, any of these holds, and the PARTIAL episode (``T`` = steps taken + 1) is s
   that (the reset state is finite), so the loop also checks those warning counters and that
   ``data.time`` still increases. A reset row at ``i > 0`` is *not* stored (it would break the
   strictly increasing ``time``); at ``i == 0`` the row is valid (``time == dt``) and is kept.
-  (``i`` indexes the physics steps; row ``i + 1`` of the buffers.)
+  (``i`` indexes the physics steps; row ``i + 1`` of the buffers.) An engine without a reset
+  (MJX) raises the same counters by a host rule, so the episode ends the same way and the same
+  rows are kept.
 
 ``ground_truth.json`` is written LAST (after ``model.xml`` and ``telemetry.zarr``) and embeds the
 episode record (minus ``mjcf_uri``, rebuilt from the lake paths so the file is relocatable): its
 presence is the per-episode commit marker, which is what lets a resumed run recover finished
 episodes without re-simulating (:func:`load_committed`).
+
+Only a missing object (``FileNotFoundError``) or unusable content (torn JSON, another run) means
+"not committed". Every other storage error propagates and fails the shard: reading it as "not
+committed" would delete a finished episode's commit markers and simulate it again. Presence is
+therefore established by reading (``read_bytes`` / ``size``), never by ``exists``, which answers
+``False`` for some errors (a local ``PermissionError`` among them).
 """
 
 from __future__ import annotations
@@ -54,8 +71,14 @@ from numpy.typing import NDArray
 from pydantic import JsonValue, ValidationError
 
 from robosearch.schemas.episode import EpisodeRecord, FailureMode, platform_token
+from robosearch.schemas.physics import (
+    PHYSICS_BACKEND_KEY,
+    PhysicsBackend,
+    PhysicsProvenance,
+    physics_provenance_of,
+)
 from robosearch.schemas.uri import is_local, local_path_from_uri
-from robosearch.sim import import_mujoco
+from robosearch.sim import _engine, import_mujoco
 from robosearch.sim._mjcf.params import RUNTIME_PARAM_KEYS
 from robosearch.sim._pass1.config import (
     PASS1_LAYOUT_VERSION,
@@ -63,6 +86,7 @@ from robosearch.sim._pass1.config import (
     controller_configs_sha256,
 )
 from robosearch.sim._pass1.stability import StabilityBreakdown, stability_breakdown, total_energy_j
+from robosearch.sim.base import EpisodeEngine, PhysicsEngine
 from robosearch.sim.canonical import CanonicalRecorder
 from robosearch.sim.controllers import (
     Controller,
@@ -75,7 +99,7 @@ from robosearch.sim.mjcf_builder import BuiltScene, SceneParams, build_scene, lo
 from robosearch.sim.robot_descriptor import RobotDescriptor, load_robot_descriptor
 from robosearch.sim.sampler import ParamValue
 from robosearch.storage.lake_paths import LakePaths
-from robosearch.storage.uri import exists, read_bytes, write_bytes
+from robosearch.storage.uri import ZARR_MARKER, join, read_bytes, size, write_bytes
 from robosearch.storage.zarr_store import EpisodeArrays, sweep_temp_entries, write_episode
 
 __all__ = [
@@ -83,8 +107,13 @@ __all__ = [
     "ControllerFactory",
     "EpisodeJob",
     "EpisodeResult",
+    "JobScene",
+    "PhysicsBackendConflictError",
     "StepBuffers",
+    "committed_backend",
+    "compile_job_scene",
     "load_committed",
+    "refuse_other_backend",
     "run_episode",
 ]
 
@@ -200,7 +229,7 @@ def _divergence_reason(data: Any, engine_reset: bool) -> str:
 
 def _step_loop(
     model: Any,
-    data: Any,
+    episode: EpisodeEngine,
     desc: RobotDescriptor,
     controller: Controller,
     rng: np.random.Generator,
@@ -211,12 +240,9 @@ def _step_loop(
 ) -> _LoopResult:
     """The production loop: the sole permitted Python loop over 500 Hz samples."""
     key = int(mj.mj_name2id(model, mj.mjtObj.mjOBJ_KEY, desc.home_keyframe))
-    if key >= 0:
-        mj.mj_resetDataKeyframe(model, data, key)
-    else:
-        mj.mj_resetData(model, data)
-    mj.mj_forward(model, data)
-    buffers.store(0, data)  # row 0: the initial state (time 0.0), before any control / mj_step
+    episode.reset(key if key >= 0 else None)
+    data = episode.view  # the same object for the whole episode
+    buffers.store(0, data)  # row 0: the initial state (time 0.0), before any control / step
     recorder.record(data)
     controller.reset(model, data, rng)
 
@@ -225,7 +251,7 @@ def _step_loop(
     steps = 0
     for i in range(n_steps):
         controller.control(model, data)
-        mj.mj_step(model, data)
+        episode.step()
         reset = _engine_reset(data, warning_ids, previous_time)
         if reset and i > 0:
             return _LoopResult(steps, True, "engine_reset")
@@ -315,10 +341,15 @@ def _ground_truth(
     stability: StabilityBreakdown,
     n_steps: int,  # physics steps taken (rows = n_steps + 1)
     controller_params: dict[str, JsonValue],
+    provenance: PhysicsProvenance | None,
 ) -> dict[str, JsonValue]:
     episode = record.model_dump(mode="json")
     episode.pop("mjcf_uri")  # rebuilt from the lake layout: keeps the file relocatable
+    physics: dict[str, JsonValue] = (
+        {} if provenance is None else {PHYSICS_BACKEND_KEY: provenance.to_json()}
+    )
     return {
+        **physics,
         "schema": GROUND_TRUTH_SCHEMA,
         "pass1_layout_version": PASS1_LAYOUT_VERSION,
         "episode_id": job.episode_id,
@@ -349,28 +380,29 @@ def _ground_truth(
     }
 
 
-def run_episode(
-    job: EpisodeJob,
-    config: Pass1Config,
-    paths: LakePaths,
-    *,
-    run_id: str,
-    controller_factory: ControllerFactory | None = None,
-) -> EpisodeResult:
-    """Simulate ``job`` and store ``model.xml``, ``telemetry.zarr`` and ``ground_truth.json``.
+# ------------------------------------------------------------------------- the job's scene
+@dataclass(frozen=True)
+class JobScene:
+    """The compiled scene of one job, exactly as the episode simulates it."""
 
-    Always simulates (and atomically replaces earlier files of the same episode); resumable
-    callers use :func:`load_committed` first. Deterministic: the same ``(job, config)`` gives the
-    same stored arrays on the same platform.
+    controller_params: ControllerParams
+    scene_params: SceneParams
+    kp_scale: float
+    kd_scale: float
+    built: BuiltScene
+    desc: RobotDescriptor
+    model: Any  # compiled mujoco.MjModel with the runtime servo scales applied
+
+
+def compile_job_scene(job: EpisodeJob, config: Pass1Config) -> JobScene:
+    """Build and compile ``job``'s scene (also what the engine preflight asks about).
 
     Raises:
         ValueError: invalid sampled parameters, or the built scene's timestep differs from
             ``config.timestep_sec``.
-        KeyError: no controller registered for the sampled ``(robot_model, task_type)``.
     """
     params = job.params
     robot_model = str(params["robot_model"])
-    task_type = str(params["task_type"])
     controller_params, scene_params = _split_params(params)
     kp_scale = _scale(params, "controller_kp_scale")
     kd_scale = _scale(params, "controller_kd_scale")
@@ -383,13 +415,122 @@ def run_episode(
         )
     desc = load_robot_descriptor(robot_model)
     _apply_servo_scales(model, desc, kp_scale, kd_scale)
-    data = mj.MjData(model)
+    return JobScene(controller_params, scene_params, kp_scale, kd_scale, built, desc, model)
+
+
+# ----------------------------------------------------------------------- one backend per file
+class PhysicsBackendConflictError(RuntimeError):
+    """An episode committed by another physics backend would be overwritten (ADR-0018)."""
+
+
+def _read_if_present(uri: str) -> bytes | None:
+    """The content of ``uri``, ``None`` only when it does not exist; other errors propagate."""
+    try:
+        return read_bytes(uri)
+    except FileNotFoundError:
+        return None
+
+
+def committed_backend(paths: LakePaths, episode_id: str) -> str | None:
+    """The backend recorded by the commit marker of ``episode_id``, ``None`` without a marker.
+
+    A marker without a provenance entry is a reference episode (``"mujoco"``); a present but
+    malformed or contradictory entry gives ``"unknown"`` (never read as the reference). A file
+    that is not a ground-truth document (torn, foreign) is not a commit marker.
+
+    Raises:
+        OSError, StorageError: the marker could not be read for a reason other than its absence.
+    """
+    raw = _read_if_present(paths.ground_truth(episode_id))
+    if raw is None:
+        return None
+    try:
+        truth: object = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(truth, dict):
+        return None
+    document = cast("dict[str, object]", truth)
+    if not str(document.get("schema", "")).startswith("robosearch-ground-truth"):
+        return None
+    holders: list[dict[str, object]] = [document]
+    episode = document.get("episode")
+    if isinstance(episode, dict):
+        params = cast("dict[str, object]", episode).get("controller_params")
+        if isinstance(params, dict):
+            holders.append(cast("dict[str, object]", params))
+    found: set[str] = set()
+    for holder in holders:
+        if PHYSICS_BACKEND_KEY in holder:
+            try:
+                entry = PhysicsProvenance.model_validate(holder[PHYSICS_BACKEND_KEY])
+            except ValidationError:
+                return "unknown"
+            found.add(entry.backend.value)
+    if not found:
+        return PhysicsBackend.mujoco.value
+    return found.pop() if len(found) == 1 else "unknown"
+
+
+def refuse_other_backend(paths: LakePaths, episode_id: str, backend: PhysicsBackend) -> None:
+    """Raise :class:`PhysicsBackendConflictError` if another backend committed ``episode_id``."""
+    found = committed_backend(paths, episode_id)
+    if found is not None and found != backend.value:
+        raise PhysicsBackendConflictError(
+            f"episode {episode_id} in this lake was committed by the {found!r} physics backend; "
+            f"the {backend.value!r} backend never overwrites it (use another data directory, "
+            "run_seed or episode_epoch_ms)"
+        )
+
+
+# ------------------------------------------------------------------------------ the episode
+def run_episode(
+    job: EpisodeJob,
+    config: Pass1Config,
+    paths: LakePaths,
+    *,
+    run_id: str,
+    controller_factory: ControllerFactory | None = None,
+    engine: PhysicsEngine | None = None,
+) -> EpisodeResult:
+    """Simulate ``job`` and store ``model.xml``, ``telemetry.zarr`` and ``ground_truth.json``.
+
+    Always simulates (and atomically replaces earlier files of the same episode written by the
+    same physics backend); resumable callers use :func:`load_committed` first. Deterministic:
+    the same ``(job, config)`` gives the same stored arrays on the same platform and backend.
+    ``engine`` defaults to the engine of ``config.physics_backend``.
+
+    Raises:
+        ValueError: invalid sampled parameters, the built scene's timestep differs from
+            ``config.timestep_sec``, or ``engine`` is not of the configured backend.
+        KeyError: no controller registered for the sampled ``(robot_model, task_type)``.
+        PhysicsBackendConflictError: another backend committed this episode (nothing is written).
+        UnsupportedPhysicsError: the engine cannot simulate the scene (nothing is written).
+    """
+    if engine is None:
+        engine = _engine.create_engine(config.physics_backend)
+    if engine.backend is not config.physics_backend:
+        raise ValueError(
+            f"engine backend {engine.backend.value!r} does not match "
+            f"config.physics_backend {config.physics_backend.value!r}"
+        )
+    refuse_other_backend(paths, job.episode_id, engine.backend)
+    provenance = engine.provenance()
+
+    params = job.params
+    robot_model = str(params["robot_model"])
+    task_type = str(params["task_type"])
+    scene = compile_job_scene(job, config)
+    controller_params, scene_params = scene.controller_params, scene.scene_params
+    built, desc, model = scene.built, scene.desc, scene.model
 
     factory: ControllerFactory = (
         make_controller if controller_factory is None else controller_factory
     )
     controller = factory(robot_model, task_type, params)
     n_steps = max(1, round(controller.duration_sec / float(model.opt.timestep)))
+    if config.max_steps is not None:
+        n_steps = min(n_steps, config.max_steps)
     n_rows = n_steps + 1  # row 0 = initial state
     buffers = StepBuffers(
         n_rows=n_rows,
@@ -405,9 +546,20 @@ def run_episode(
     recorder_desc = desc.model_copy(update={"objects": {active: desc.objects[active]}})
     recorder = CanonicalRecorder(model, recorder_desc, n_rows)
     rng = np.random.default_rng(job.seed)
-    loop = _step_loop(
-        model, data, desc, controller, rng, n_steps, buffers, recorder, config.max_penetration_m
-    )
+    with engine.open_episode(model) as episode_engine:
+        loop = _step_loop(
+            model,
+            episode_engine,
+            desc,
+            controller,
+            rng,
+            n_steps,
+            buffers,
+            recorder,
+            config.max_penetration_m,
+        )
+        # the controller judges the episode from the engine's view: inside the context
+        outcome: Outcome | None = None if loop.diverged else controller.outcome()
 
     rows = loop.steps + 1
     canon = recorder.finalize()
@@ -426,7 +578,6 @@ def run_episode(
         mocap_quat=None if buffers.mocap_quat is None else buffers.mocap_quat[:rows],
     )
 
-    outcome: Outcome | None = None if loop.diverged else controller.outcome()
     task_success = outcome is not None and outcome.task_success
     failure_mode = FailureMode.divergence if outcome is None else outcome.failure_mode
     breakdown = stability_breakdown(
@@ -439,9 +590,11 @@ def run_episode(
         diverged=loop.diverged or failure_mode is FailureMode.divergence,
     )
     ctrl_params: dict[str, JsonValue] = dict(controller.controller_params())
-    ctrl_params["controller_kp_scale"] = kp_scale
-    ctrl_params["controller_kd_scale"] = kd_scale
+    ctrl_params["controller_kp_scale"] = scene.kp_scale
+    ctrl_params["controller_kd_scale"] = scene.kd_scale
     ctrl_params["controller_configs_sha256"] = controller_configs_sha256()  # RV-1 B-3
+    if provenance is not None:
+        ctrl_params[PHYSICS_BACKEND_KEY] = provenance.to_json()
 
     episode_id = job.episode_id
     record = EpisodeRecord(
@@ -476,12 +629,15 @@ def run_episode(
     sweep_temp_entries(paths.episode_dir(episode_id))  # leftovers of a killed worker
     write_bytes(paths.mjcf(episode_id), built.xml_text.encode("utf-8"))
     telemetry_uri = paths.telemetry_zarr(episode_id)
+    attrs: dict[str, JsonValue] = {"run_id": run_id, "mjcf_sha256": built.mjcf_sha256}
+    if provenance is not None:
+        attrs[PHYSICS_BACKEND_KEY] = provenance.to_json()
     write_episode(
         telemetry_uri,
         arrays,
         episode_id=episode_id,
         timestep_sec=float(model.opt.timestep),
-        extra_attrs={"run_id": run_id, "mjcf_sha256": built.mjcf_sha256},
+        extra_attrs=attrs,
     )
     truth = _ground_truth(
         job=job,
@@ -493,31 +649,45 @@ def run_episode(
         stability=breakdown,
         n_steps=loop.steps,
         controller_params=ctrl_params,
+        provenance=provenance,
     )
     write_bytes(paths.ground_truth(episode_id), _canonical_json(truth))  # the commit marker
     return EpisodeResult(record=record, telemetry_bytes=_dir_bytes(telemetry_uri), recovered=False)
 
 
 # ----------------------------------------------------------------------------------- recovery
-def load_committed(job: EpisodeJob, paths: LakePaths, *, run_id: str) -> EpisodeResult | None:
+def load_committed(
+    job: EpisodeJob,
+    paths: LakePaths,
+    *,
+    run_id: str,
+    provenance: PhysicsProvenance | None = None,
+) -> EpisodeResult | None:
     """The finished episode of ``job`` from disk, or ``None`` when it must be (re)simulated.
 
     An episode is *committed* when ``ground_truth.json`` parses, its embedded record validates
     and matches ``(episode_id, run_id, random_seed, sampled parameters)``, it carries the current
     ``pass1_layout_version``, and ``model.xml`` and
-    ``telemetry.zarr`` exist. Anything else (missing or torn files, a stale file from another
-    run or parameter set) returns ``None`` and the caller simulates again, atomically replacing
-    the leftovers.
+    ``telemetry.zarr`` exist, and its physics provenance equals ``provenance`` (the calling
+    engine's: ``None`` for the reference). Anything else (missing or torn files, a stale file from
+    another run or parameter set, another engine) returns ``None`` and the caller simulates again,
+    atomically replacing the leftovers -- except that :func:`run_episode` refuses to replace an
+    episode of another physics backend. ``telemetry.zarr`` exists when its root ``zarr.json``
+    does.
+
+    Raises:
+        OSError, StorageError: an object could not be read for a reason other than its absence
+            (permissions, server failure, time-out); nothing is modified and the shard fails.
     """
     episode_id = job.episode_id
     try:
-        if not (
-            exists(paths.ground_truth(episode_id))
-            and exists(paths.mjcf(episode_id))
-            and exists(paths.telemetry_zarr(episode_id))
-        ):
-            return None
-        truth: object = json.loads(read_bytes(paths.ground_truth(episode_id)))
+        raw = read_bytes(paths.ground_truth(episode_id))
+        size(paths.mjcf(episode_id))
+        size(join(paths.telemetry_zarr(episode_id), ZARR_MARKER))
+    except FileNotFoundError:
+        return None
+    try:
+        truth: object = json.loads(raw)
         if not isinstance(truth, dict) or truth.get("schema") != GROUND_TRUTH_SCHEMA:  # pyright: ignore[reportUnknownMemberType]
             return None
         if truth.get("pass1_layout_version") != PASS1_LAYOUT_VERSION:  # pyright: ignore[reportUnknownMemberType]
@@ -526,7 +696,11 @@ def load_committed(job: EpisodeJob, paths: LakePaths, *, run_id: str) -> Episode
         if not isinstance(episode, dict):
             return None
         record = EpisodeRecord.model_validate({**episode, "mjcf_uri": paths.mjcf(episode_id)})  # pyright: ignore[reportUnknownArgumentType]
-    except (ValueError, ValidationError, OSError):
+        recorded = physics_provenance_of(record.controller_params)
+    except ValueError:  # torn or foreign content (pydantic's ValidationError is a ValueError)
+        return None
+    expected = None if provenance is None else provenance.to_json()
+    if recorded != provenance or truth.get(PHYSICS_BACKEND_KEY) != expected:  # pyright: ignore[reportUnknownMemberType]
         return None
     if (
         record.episode_id != episode_id

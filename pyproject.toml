@@ -47,6 +47,13 @@ ml-local = [
 api = ["openai", "google-genai"]
 vespa = ["pyvespa"]
 ray = ["ray"]
+# Optional scale-out (Phase 5). None of these is needed by the default local setup.
+s3 = ["s3fs"]
+clickhouse = ["clickhouse-connect"]
+orchestration = ["dagster", "dagster-webserver"]
+# CPU JAX, for the correctness tests of the MJX Pass 1 backend on any platform. GPU runs use
+# the `gpu` extra below.
+mjx = ["jax", "mujoco-mjx"]
 # Linux/CUDA only. Never install on macOS (CLAUDE.md section 6).
 gpu = [
     "jax[cuda]; sys_platform == 'linux'",
@@ -118,7 +125,7 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 120
-addopts = "-ra --strict-markers --strict-config -m 'not gpu and not vespa and not api and not models'"
+addopts = "-ra --strict-markers --strict-config -m 'not gpu and not vespa and not s3 and not clickhouse and not mjx and not api and not models'"
 markers = [
     "unit: fast, hermetic unit tests (default)",
     "sim: headless MuJoCo simulation tests",
@@ -126,14 +133,19 @@ markers = [
     "models: needs cached HF/MLX weights; skipped when absent",
     "gpu: Linux/CUDA only",
     "vespa: needs a running Vespa (Docker)",
+    "s3: needs a running S3-compatible server (Docker)",
+    "clickhouse: needs a running ClickHouse (Docker)",
+    "mjx: needs the mjx extra (CPU JAX), minutes per test, excluded by default; skipped when the extra is absent",
     "api: hits a paid API; never run by default",
     "ranking_eval: ranking, skew and latency evaluation (real-data parts also carry `models`)",
     "ui: browser smoke tests (Playwright); skipped when the browser binaries are not installed",
 ]
 
 # ------------------------------------------------------- import-linter
-# Finalized by P0-10. Layer order, high -> low (CLAUDE.md 3.1, D-014, D-016):
-#   cli > api > ltr > search > pipeline > sim > {storage | providers | index} > settings > schemas
+# Finalized by P0-10, extended by P5-01. Layer order, high -> low (CLAUDE.md 3.1, D-014, D-016):
+#   orchestration > cli > api > ltr > search > pipeline > sim > {storage | providers | index}
+#   > settings > schemas
+# `orchestration` (optional layer, ADR-0017) schedules the CLI as subprocesses; nothing imports it.
 # `|` marks independent siblings. `(cli)` is an optional layer (robosearch.cli exists since
 # P0-13; it is also listed in the C4/C5/C6 modules). `exhaustive = true` makes any NEW first-party top-level package that is not
 # listed in C1 a violation (intended: a new package must be placed in the DAG deliberately).
@@ -149,6 +161,7 @@ type = "layers"
 containers = ["robosearch"]
 exhaustive = true
 layers = [
+    "(orchestration)",
     "(cli)",
     "api",
     "ltr",
@@ -188,6 +201,11 @@ forbidden_modules = [
     "glfw",
     "imageio",
     "fsspec",
+    "s3fs",
+    "botocore",
+    "vespa",
+    "clickhouse_connect",
+    "dagster",
 ]
 allow_indirect_imports = true
 
@@ -219,6 +237,7 @@ allow_indirect_imports = true
 name = "C6 model SDKs only in providers (invariant 10, 11)"
 type = "forbidden"
 source_modules = [
+    "robosearch.orchestration",
     "robosearch.cli",
     "robosearch.api",
     "robosearch.ltr",
@@ -245,5 +264,109 @@ forbidden_modules = [
     "urllib3",
     "ollama",
     "huggingface_hub",
+    "httpr", # HTTP client that ships with pyvespa
 ]
+allow_indirect_imports = true
+
+# Phase 5 (P5-01): each optional service client is imported only by the layer that adapts it, so
+# the default install never loads it and no other module can open a connection with it. These
+# contracts add restrictions; C6 (the paid-API guard) is not relaxed anywhere.
+[[tool.importlinter.contracts]]
+name = "C7 Vespa client only in index (ADR-0014)"
+type = "forbidden"
+source_modules = [
+    "robosearch.orchestration",
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.sim",
+    "robosearch.storage",
+    "robosearch.providers",
+    "robosearch.index.base",
+    "robosearch.index.local_backend",
+    "robosearch.index._local",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["vespa"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C8 S3 clients only in storage (ADR-0015)"
+type = "forbidden"
+source_modules = [
+    "robosearch.orchestration",
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.sim",
+    "robosearch.providers",
+    "robosearch.index",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["s3fs", "aiobotocore", "botocore", "boto3"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C9 ClickHouse client only in ltr (ADR-0016)"
+type = "forbidden"
+source_modules = [
+    "robosearch.orchestration",
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.sim",
+    "robosearch.storage",
+    "robosearch.providers",
+    "robosearch.index",
+    "robosearch.ltr.base",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["clickhouse_connect"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C10 Dagster only in orchestration (ADR-0017)"
+type = "forbidden"
+source_modules = [
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.sim",
+    "robosearch.storage",
+    "robosearch.providers",
+    "robosearch.index",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["dagster", "dagster_shared", "dagster_webserver"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C11 JAX only in sim (ADR-0018)"
+type = "forbidden"
+source_modules = [
+    "robosearch.orchestration",
+    "robosearch.cli",
+    "robosearch.api",
+    "robosearch.ltr",
+    "robosearch.search",
+    "robosearch.pipeline",
+    "robosearch.storage",
+    "robosearch.providers",
+    "robosearch.index",
+    "robosearch.sim.base",
+    "robosearch.settings",
+    "robosearch.schemas",
+]
+forbidden_modules = ["jax", "jaxlib"]
 allow_indirect_imports = true

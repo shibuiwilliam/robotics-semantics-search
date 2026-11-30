@@ -414,29 +414,14 @@ def test_uris_follow_symlinks_without_containment(tmp_path: Path) -> None:
     assert (outside / "new.bin").read_bytes() == b"w"
 
 
-class _FakeHandle:
-    def __init__(self) -> None:
-        self.events: list[str] = []
-
-    def write(self, data: bytes) -> int:
-        self.events.append(f"write:{len(data)}")
-        return len(data)
-
-    def discard(self) -> None:
-        self.events.append("discard")
-
-    def close(self) -> None:
-        self.events.append("close")
-
-
 class _FakeFs:
-    def __init__(self) -> None:
-        self.handle = _FakeHandle()
-        self.opened: list[tuple[str, str]] = []
+    """Records uploads: a remote write must be one ``put_file`` of a finished local file."""
 
-    def open(self, path: str, mode: str = "rb") -> _FakeHandle:
-        self.opened.append((path, mode))
-        return self.handle
+    def __init__(self) -> None:
+        self.uploads: list[tuple[bytes, str]] = []
+
+    def put_file(self, lpath: str, rpath: str) -> None:
+        self.uploads.append((Path(lpath).read_bytes(), rpath))
 
 
 def _install_fake_fs(monkeypatch: pytest.MonkeyPatch) -> _FakeFs:
@@ -449,25 +434,17 @@ def _install_fake_fs(monkeypatch: pytest.MonkeyPatch) -> _FakeFs:
     return fake
 
 
-def test_remote_open_write_discards_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remote_open_write_uploads_nothing_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install_fake_fs(monkeypatch)
     with pytest.raises(RuntimeError, match="boom"), su.open_write("s3://bkt/a%20b/k") as fh:
         fh.write(b"abc")
         raise RuntimeError("boom")
-    assert fake.opened == [("bkt/a b/k", "wb")]
-    assert fake.handle.events == ["write:3", "discard", "close"]
+    assert fake.uploads == []
 
 
-def test_remote_open_write_commits_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remote_open_write_uploads_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install_fake_fs(monkeypatch)
-    with su.open_write("gs://bkt/k") as fh:
+    with su.open_write("s3://bkt/a%20b/k") as fh:
         fh.write(b"abc")
-    assert fake.handle.events == ["write:3", "close"]
-
-
-def test_remote_open_write_error_without_discard_support(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = _install_fake_fs(monkeypatch)
-    fake.handle.discard = None  # pyright: ignore[reportAttributeAccessIssue]
-    with pytest.raises(RuntimeError, match="boom"), su.open_write("s3://bkt/k"):
-        raise RuntimeError("boom")
-    assert fake.handle.events == ["close"]
+        assert fake.uploads == []
+    assert fake.uploads == [(b"abc", "bkt/a b/k")]

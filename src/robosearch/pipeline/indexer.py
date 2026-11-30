@@ -25,7 +25,9 @@ Ledger and resume
     ``index_build.json`` beside ``index_manifest.json`` (the manifest schema has no field for
     it) so the query side can compare it. Opening an
     index with a different identity raises :class:`IndexBuildMismatchError` ("rebuild"); embedding
-    spaces and build options are never mixed. The ledger shard of an episode is
+    spaces and build options are never mixed. The ledger is also bound to the data lake of the
+    stage's settings (ADR-0015): another lake raises the same error, naming the lake. The ledger
+    shard of an episode is
     ``<episode_id>@<annotation digest>``, so an episode is skipped exactly when that annotation
     content was fed, and a re-annotated episode is replaced (``delete_episode`` + ``feed``). Per
     episode the ledger advances after the batch holding it was fed (``feed`` is durable and visible
@@ -97,6 +99,8 @@ from robosearch.storage.run_manifest import (
     ConfigMismatchError,
     RunManifest,
     default_worker_id,
+    lake_identity,
+    read_run_summary,
 )
 
 __all__ = [
@@ -313,7 +317,9 @@ def index_run(
         settings: data directories and device (default ``get_settings()``).
         config: stage options (default ``configs/pipeline/indexer.yaml``).
         backend_factory: opens/creates the index (default: ``LocalIndexBackendFactory()``;
-            injectable for tests and the Vespa backend). A local factory needs a ``file://`` URI.
+            injectable for tests and the Vespa backend, ``VespaIndexBackendFactory()``). Both need
+            a ``file://`` URI. A rebuild wipes through the factory's ``reset`` when it has one.
+            Use different index names per backend: the ledger is keyed by the name.
         providers: ``task -> provider`` for ``text_embed``, ``ts_embed`` and (when video embedding
             is enabled) ``video_embed``. Injected providers are the caller's to close; when a task
             is missing it is built from the providers config (and closed here).
@@ -322,7 +328,7 @@ def index_run(
             (prefixes, pooling, max length) whose digest is part of the index identity.
         embedders_config: how segments are embedded (default ``configs/pipeline/embedders.yaml``;
             ``video.enabled: false`` skips the image embedder entirely).
-        rebuild: delete the index directory and its ledger first and build from scratch (use after
+        rebuild: reset the index and delete its ledger first and build from scratch (use after
             changing a model, a revision or an embedding option).
         episode_ids: restrict the episodes considered (resume / tests).
         progress: ``progress(episode_id, status)`` after each episode, ``status`` one of
@@ -333,11 +339,14 @@ def index_run(
         rejected by the backend).
 
     Raises:
-        ValueError: invalid ``run_id`` / ``index_name`` or no episodes of the run in the catalog.
+        ValueError: invalid ``run_id`` / ``index_name``, no episodes of the run in the catalog, or
+            the index directory belongs to another backend (nothing is removed).
+        IndexUnavailableError: a server-backed index (Vespa) cannot be reached or reset.
         IndexBuildError: the run has no annotation records (run annotate first) or they come from
             several annotation configurations.
         ManifestMismatchError: the existing index has other embedding spaces (invariant 12).
-        IndexBuildMismatchError: the existing ledger was built with another configuration.
+        IndexBuildMismatchError: the existing ledger was built with another configuration or
+            for another data lake.
         IndexLedgerError: the ledger claims more documents than the index holds.
         IndexInUseError: ``rebuild=True`` but a live writer holds the index (nothing is wiped).
     """
@@ -472,16 +481,18 @@ def _run(
         config=cfg,
         embedding_options_sha256=options_sha256,
     )
+    factory = LocalIndexBackendFactory() if backend_factory is None else backend_factory
+    orphan_ledger = False
     if report.rebuilt:
         try:
-            wipe_index(index_path, ledger_dir)
+            wipe_index(index_path, ledger_dir, factory)  # refuses another backend's index
         except IndexLockedError as exc:
             raise IndexInUseError(
                 f"index {report.index_name!r} is open in another writer (a running build or "
                 "server); nothing was wiped: stop it and retry the rebuild"
             ) from exc
     elif not (index_path / _MANIFEST_FILE).exists():
-        drop_orphan_ledger(ledger_dir)  # a ledger is meaningless without its index
+        orphan_ledger = True  # dropped below, once the factory has accepted the location
     else:
         recorded = read_embedding_options_digest(index_path)
         if recorded is not None and recorded != options_sha256:
@@ -490,14 +501,26 @@ def _run(
                 "(query/document prefixes, pooling or max length changed); pass rebuild=True to "
                 "re-embed and rebuild it from the data lake"
             )
-    factory = LocalIndexBackendFactory() if backend_factory is None else backend_factory
     backend = factory(uri_from_local_path(index_path), manifest, create=True)  # may raise
     try:
+        if orphan_ledger:
+            drop_orphan_ledger(ledger_dir)  # a ledger is meaningless without its index
         try:
             ledger = open_stage_manifest(
-                settings.runs_dir, "index", ledger_id, identity, max_attempts=cfg.max_attempts
+                settings.runs_dir,
+                "index",
+                ledger_id,
+                identity,
+                max_attempts=cfg.max_attempts,
+                settings=settings,
             )
         except ConfigMismatchError as exc:
+            if read_run_summary(ledger_dir).meta.lake_sha256 != lake_identity(settings):
+                raise IndexBuildMismatchError(
+                    f"index {report.index_name!r} was built from another data lake "
+                    "(ROBOSEARCH_LAKE_URI differs from the one it was built with); use another "
+                    "index name, or pass rebuild=True to rebuild it from the current lake"
+                ) from exc
             raise IndexBuildMismatchError(
                 f"index {report.index_name!r} was built with another configuration (embedding "
                 "options, annotation configuration or fed segment types changed); pass "

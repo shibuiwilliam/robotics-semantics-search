@@ -70,6 +70,43 @@ class FeedbackWriteError(RuntimeError):
     """
 
 
+class IndexUnavailableError(RuntimeError):
+    """A server-backed index could not answer completely (ADR-0014).
+
+    Raised when the service is unreachable, rejects a request for a reason that is not the
+    caller's input, or returns a partial or degraded result (timeout, incomplete coverage): a
+    backend never returns a partial result. The message holds no endpoint credential.
+    """
+
+
+class LogSinkError(RuntimeError):
+    """A log mirror could not complete an operation (ADR-0016).
+
+    The local log is unaffected; the same rows can be sent again. The message holds no
+    credential and no record content.
+    """
+
+
+class UnsupportedPhysicsError(ValueError):
+    """A physics engine cannot simulate a scene faithfully, so nothing is simulated (ADR-0018).
+
+    ``unsupported`` holds one ``"<code>: <detail>"`` line per reason.
+    """
+
+    def __init__(self, message: str, unsupported: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.message: str = message
+        self.unsupported: tuple[str, ...] = tuple(unsupported)
+
+    def __str__(self) -> str:
+        if not self.unsupported:
+            return self.message
+        return f"{self.message}: " + "; ".join(self.unsupported)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (self.message, self.unsupported))
+
+
 class ManifestMismatchError(ValueError):
     """Raised when two index manifests describe incompatible embedding spaces or schemas."""
 

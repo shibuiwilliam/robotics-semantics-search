@@ -81,6 +81,7 @@ from robosearch.api.serving import (
     ShipStatus,
     describe_reranker,
     dtw_cache_entries,
+    mirror_health,
     promotion_health,
     reranker_stats,
 )
@@ -578,7 +579,8 @@ def _feedback_health(state: AppState, services: Services, *, remote: bool) -> Fe
 
 
 def _serving_health(state: AppState, services: Services, *, remote: bool) -> ServingHealth:
-    """Reranker mode per profile, DTW cache, feature-log counters and feedback (no paths)."""
+    """Reranker mode per profile, DTW cache, feature-log counters, feedback and the log mirror
+    (no paths, no secrets)."""
     reranker = services.orchestrator.reranker
     description = describe_reranker(reranker)
     info = services.serving
@@ -638,6 +640,7 @@ def _serving_health(state: AppState, services: Services, *, remote: bool) -> Ser
             )
         ),
         feedback=_feedback_health(state, services, remote=remote),
+        log_mirror=mirror_health(info.mirror),
         promotion=promotion_health(info),
     )
 
