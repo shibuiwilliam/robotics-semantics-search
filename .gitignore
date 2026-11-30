@@ -287,3 +287,15 @@ blob-report/
 # Claude Code local state (the shared agent definitions in .claude/agents/ are committed)
 .claude/scheduled_tasks.lock
 .claude/*.local.*
+
+# Scratch data directories beside data/ (e.g. ./data-orch in docs/phase5-scaleout.md)
+/data-*/
+
+# Optional services (Phase 5). Local compose overrides may carry credentials. Dagster run by
+# hand creates a home in the working directory (the project itself uses <data dir>/dagster).
+docker-compose.override.yml
+compose.override.yaml
+.tmp_dagster_home_*/
+/.dagster/
+/dagster_home/
+/mlflow.db
