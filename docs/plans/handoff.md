@@ -1,6 +1,6 @@
 # Handoff: resume here
 
-Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-01**, end of the working session. The orchestrator rewrites this file at the end of each session; task status lives in the task boards, history in the logs.
+Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-01**, updated during the second session of that day. The orchestrator rewrites this file at the end of each session; task status lives in the task boards, history in the logs.
 
 ## 1. Where the project stands
 
@@ -8,30 +8,29 @@ Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-01**, end of th
 | :--- | :--- | :--- |
 | 0 to 2 | G0, G1, G2 | passed (2026-11-28) |
 | 3 | G3 | **not closed**: quality side passes under `adr-0012-rev1`, latency never measured validly |
-| 4 | G4 | **FAIL** (D-041): the served models were demoted automatically |
-| 5 | G5 | implemented, reviewed, tested, evaluated, documented; **not closed**: `P5-B2` needs a Linux + CUDA host |
+| 4 | G4 | **FAIL** (D-041): the served models were demoted automatically; a second iteration is open (D-048) |
+| 5 | G5 | closed 2026-12-01 without `P5-B2`, which the user dropped (D-047) |
 
 - **Serving:** all four ranking profiles serve RRF.
-- **Task board (2026-12-01):** 149 tasks, 143 DONE, 6 BLOCKED, none DOING or TODO. There is no ready task: the next step needs a user decision.
-- **Git:** work is on branch `phase-2-annotation-search` (the name predates Phases 3 to 5). Phase 5 is in the commits after `ed4ddb9`. `main` is at `a18720e` (Phases 0 and 1); the branch is not merged and has no pull request. CI runs only when started by hand (`workflow_dispatch`).
+- **Task board:** run `python3 scripts/plan_status.py`. The work in hand is `P4-13` to `P4-17` in [tasks-phase-4.md](tasks-phase-4.md). `P4-12` is done: read [phase4-iteration-2.md](../phase4-iteration-2.md) first. `P4-13` waits for the user's decisions Q-10 to Q-12 in [risks.md](risks.md).
+- **Git:** `main` and `phase-2-annotation-search` are at `1f29c65` (merged by fast-forward on 2026-12-01, pushed). New work is on branch `phase-4-iteration-2` (committed and pushed on the user's request, not merged). CI runs only when started by hand (`workflow_dispatch`).
 
 ## 2. Blocked rows
 
 | Rows | Why | What unblocks them |
 | :--- | :--- | :--- |
-| `P3-14` | not every profile beats RRF on both label tiers; scene and sim serve RRF (ADR-0012) | follows from Q-8 |
-| `G3`, `P4-00` | no latency measurement with host load at or below 2.0 | one run on a quiet host (section 5) |
-| `G4` | G4 FAIL on fresh data (D-041) | the user's decision Q-8 |
-| `P5-B2`, `G5` | no Linux + NVIDIA CUDA host; no `gpu` test has ever run | the user's decision Q-9 |
+| `P3-14` | not every profile beats RRF on both label tiers; scene and sim serve RRF (ADR-0012) | a later user decision |
+| `P4-13` | the user's decisions Q-10 to Q-12 | answers in a session |
+| `G3`, `P4-00` | no latency measurement with host load at or below 2.0; **the user said to wait** | the user asks for the run (section 5) |
 
-## 3. Decisions waiting for the user
+`G4` is TODO: it depends on `P4-17` and on `G3` (D-039).
 
-1. **Q-9:** provide a CUDA host, or drop `P5-B2`.
-2. **Q-8:** how to proceed after G4 FAIL (stop and record, or a new iteration, which needs a new fresh set).
-3. **G3 latency:** when the machine can be left quiet.
-4. Optional: pull request or merge to `main`; removal of local artifacts (section 6).
+## 3. Rules of the second iteration (D-048)
 
-Only the user may change a gate. Restoring a demoted model is also the user's action (`robosearch promote rollback --profile <p> --restore-demoted`). See [risks.md](risks.md).
+- Gate rules, label rules, leakage masks, `ship.yaml` and SLA numbers change only by the user's decision.
+- Develop on bench-medium train and val only (its test split is burned). Stored reports of the closed gate sets may be read for diagnosis, disclosed; no new scoring or look on them.
+- The verdict comes from a new registered fresh set. Ask the user before long jobs (CLAUDE.md section 11).
+- Restoring a demoted model is the user's action (`robosearch promote rollback --profile <p> --restore-demoted`).
 
 ## 4. Resume procedure
 
@@ -84,9 +83,9 @@ Only the user may change a gate. Restoring a demoted model is also the user's ac
 | `-m mjx` | 42 passed, 1 strict xfail (contact quantities, D-045) |
 | `bench-tiny` fingerprint | `4627f797870d8fa31eab8915788babda3ac769e77234aec180aef6b845d94eaa` |
 
-Code and configuration did not change after this run; later edits were documents and `.gitignore`.
+This run covers `1f29c65`; its later edits were documents and `.gitignore` only.
 
-## 5. Closing G3 (when the user picks a time)
+## 5. Closing G3 (only when the user asks)
 
 The script waits up to 6 h for load at or below 1.5, then measures from a frozen code snapshot, so later code changes do not affect what is measured. It is local to this machine (gitignored, with this checkout's absolute path in it).
 
@@ -102,7 +101,7 @@ Details and the approved deviations: [phase3-ltr.md](../phase3-ltr.md).
 
 None of this is in git. Do not delete anything under `data/` or any volume without the user's approval.
 
-- `data/` (about 18 GB): corpora, indexes, models, search logs and reports, including the G3 run, the latency script with its snapshot, and the Phase 5 raw measurements in `data/reports/p5/` (`work/`, 1.4 GB, is scratch). `data/reports/p5/report.md` was never written; the numbers are in [benchmarks.md](../benchmarks.md).
+- `data/` (about 18 GB): corpora, indexes, models, search logs and reports, including the G3 run, the latency script with its snapshot, the P4-12 scripts and raw output in `data/reports/p4-12/` (`iso/`, about 230 MB, is scratch), and the Phase 5 raw measurements in `data/reports/p5/` (`work/`, 1.4 GB, is scratch). `data/reports/p5/report.md` was never written; the numbers are in [benchmarks.md](../benchmarks.md).
 - Docker volumes `robosearch_vespa-var` (about 5 GB; holds an empty production schema and the test schema), `robosearch_s3-data` and `robosearch_clickhouse-data`. All project containers are removed; the pulled images remain.
 - `.venv` with all extras.
 - `third_party/mujoco_menagerie` shows 6 modified files in its working copy (documents, two Python scripts and a notebook). The pinned commit `79a68d4` is unchanged; the changes predate the Phase 5 commit, their origin was not investigated, and they are not committed.

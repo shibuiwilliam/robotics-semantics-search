@@ -59,3 +59,5 @@
 | B-55 | (P5-EV) live log mirror raises search tail latency: p99 391 and 432 ms against 206 and 194 ms; stalls overlap the log-shipper thread reading and writing large feature partitions and generation-2 GC (GIL contention is a hypothesis, not profiled); measure at low rate under uvicorn, then fix or move delivery out of process | before relying on the live mirror |
 | B-56 | (P5-EV) `VespaIndexBackend.manifest()` queries the server and the orchestrator calls it on every search (p50 about 3 ms) | later |
 | B-57 | (P5-EV) Vespa `param_only` with soft boosts: median about 110 ms against about 3 ms filter-only | later |
+| B-58 | (P4-12) Japanese mining queries: the RRF rank-1 hit is often an APPROACH segment from the dense text leg alone; on val RRF MRR 0.541 is below random ordering (0.720). Every profile serves RRF today | P4-13 |
+| B-59 | (P4-12) `has_video_emb` is a proxy for the failure mode (render selection) and has no entry in `ltr/_labels/leakage.py` FINDINGS; `sensor_snr_db` and `segment_entropy` have no anomaly finding | P4-13 |

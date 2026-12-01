@@ -60,7 +60,7 @@ Index embeddings (`text_embed`, `video_embed`, `ts_embed`) can never use the API
 
 ## Optional scale-out
 
-Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is not closed, gate G4 failed and every profile serves RRF. GPU acceptance of MJX is not done. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
+Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is not closed, gate G4 failed and every profile serves RRF. GPU acceptance of MJX was dropped (no CUDA host), so it has never run on a GPU. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
 
 ## Documentation map
 
@@ -78,6 +78,7 @@ Phase 5 adds optional backends and services: a Vespa index backend, an S3-compat
 | [docs/benchmarks.md](docs/benchmarks.md) | Measured capacity, throughput, latency and ranking numbers |
 | [docs/phase3-ltr.md](docs/phase3-ltr.md) | Phase 3: reranking and Learning to Rank results |
 | [docs/phase4-feedback.md](docs/phase4-feedback.md) | Phase 4: feedback loop and promotion gate results |
+| [docs/phase4-iteration-2.md](docs/phase4-iteration-2.md) | Why gate G4 failed and the options for a second iteration |
 | [docs/phase5-scaleout.md](docs/phase5-scaleout.md) | Phase 5: optional scale-out guide and limitations |
 
 License: see [LICENSE](LICENSE).

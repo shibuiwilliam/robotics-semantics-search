@@ -5,10 +5,10 @@ This guide covers the optional Phase 5 features: a Vespa index backend, an S3-co
 ## Status
 
 - Everything here is optional. The default local setup is unchanged: no Docker, no network and no API key are needed, and the default `uv run pytest` still excludes every Phase 5 marker.
-- GPU acceptance of the MJX backend (P5-B2) is **not done**. There is no CUDA host, so no `gpu` test has run.
+- GPU acceptance of the MJX backend (P5-B2) was **dropped** on 2026-12-01 (D-047: no CUDA host). No `gpu` test has ever run.
 - Vespa serving is **not wired**. `search` and `serve` read the local index only. The Vespa backend and native scoring are proven by tests only.
 - Gate G3 is **not closed** and gate G4 **failed** (D-041). All four ranking profiles serve RRF. Nothing in Phase 5 changes that: D-042 forbids any Phase 5 step from promoting, restoring or re-evaluating a model, and the orchestration stage list excludes those commands.
-- P5-EV (Vespa versus local comparison and scale-out runs) was done on 2026-12-01 on a loaded host, so its numbers are not gate-grade; see [Measurements](#measurements). Phase 5 itself is not closed: P5-B2 and therefore G5 are blocked.
+- P5-EV (Vespa versus local comparison and scale-out runs) was done on 2026-12-01 on a loaded host, so its numbers are not gate-grade; see [Measurements](#measurements). Phase 5 closed on 2026-12-01 without P5-B2.
 
 ## Setup
 
@@ -225,7 +225,7 @@ Options: `--config`, `--episodes`, `--seed`, `--run-id`, `--backend mujoco|mjx`,
 
 - B-48: on a bad value at the very first step, the MJX episode stores a row with NaN, while the reference stores the post-reset row; both are labelled `engine_reset`.
 - `time`, `efc_vel`, the wrist rangefinder and the warning counters are computed on the host and listed in the provenance.
-- The CUDA acceptance (P5-B2) is not done, and the MuJoCo Warp backend is not covered.
+- The CUDA acceptance (P5-B2) was dropped (D-047), and the MuJoCo Warp backend is not covered.
 
 ## Running the optional tests
 
@@ -249,7 +249,7 @@ uv run --no-sync python scripts/heavy_lock.py -- uv run --no-sync pytest tests/s
   uv run --no-sync python scripts/heavy_lock.py --timeout 3600 -- uv run --no-sync pytest tests/integration/test_orchestration.py -q -s
   ```
 
-- The `gpu` marker is not run: there is no CUDA host (P5-B2).
+- The `gpu` marker is not run: there is no CUDA host (P5-B2 dropped, D-047).
 
 ## Measurements
 
