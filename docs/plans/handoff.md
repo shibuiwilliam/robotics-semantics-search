@@ -13,7 +13,7 @@ Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-04 evening**. T
 
 - **Serving:** `sensor_anomaly_debug` serves its LTR model (`robosearch-ltr-sensor_anomaly_debug:2ee6fc06719d`, promoted 2026-12-04); `training_data_mining` (RRF only, D-050), `scene_discovery` and `sim_config_match` serve RRF. A running server needs a restart to pick up the pointer.
 - **Task board:** run `python3 scripts/plan_status.py`. Every row of Phases 0 to 5 is DONE or DROPPED except as the board shows. Open follow-ups are backlog items B-58 to B-64 (B-64: whether to lift the ADR-0019 D-1 `bench-medium` guards now that G3 is closed — a user decision).
-- **Git:** branch `phase-4-iteration-2` (all Phase 4 second-iteration and ADR-0020 work, commit `0806428`) was fast-forward merged into `main` on 2026-12-05 and both are pushed; `phase-2-annotation-search` stays at `1f29c65`. Commit, push and merge only when the user asks. CI runs only when started by hand (`workflow_dispatch`).
+- **Git:** branch `phase-4-iteration-2` (all Phase 4 second-iteration and ADR-0020 work, commit `0806428`) was fast-forward merged into `main` on 2026-12-05 and both are pushed; `phase-2-annotation-search` stays at `1f29c65`. On 2026-12-05 the Japanese blog post (`blog/blog.ja.md` with `blog/ja.imgs/`) was committed to `main` to prepare the repository for public release (the English draft stays gitignored). Commit, push and merge only when the user asks. CI runs only when started by hand (`workflow_dispatch`).
 
 ### What happened on 2026-12-04 (details in log-phase-5.md and decisions-2.md)
 1. The v2 latency wait (load average <= 1.5) never started in 5 h; stopped.

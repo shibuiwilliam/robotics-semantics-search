@@ -300,4 +300,6 @@ compose.override.yaml
 /dagster_home/
 /mlflow.db
 
-blog/
+# Blog: the Japanese article and its figures are published; the English draft is not written yet.
+/blog/blog.en.md
+/blog/en.imgs/
