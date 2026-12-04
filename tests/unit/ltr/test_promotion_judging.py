@@ -124,6 +124,6 @@ def test_the_default_dependencies_use_the_committed_configs(tmp_path: Path) -> N
     settings = Settings(data_dir=tmp_path / "data")
     deps = default_dependencies(settings)
     assert deps.ship is not None and deps.ship_error is None
-    assert deps.config.looks.max_per_set_and_profile == 3
+    assert deps.config.looks.max_per_set_and_profile == 1  # ADR-0019 D-3 (was 3)
     assert deps.eval_config.bootstrap.B == deps.config.bootstrap.B
     assert deps.sources.corpus_episodes("nothing") == {}

@@ -14,6 +14,27 @@ Anything that fails after ``look_start`` leaves the look incomplete: no verdict,
 before the pointer write leaves serving unchanged. A replay writes nothing. A negative control
 uses no look, records no verdict and never touches a pointer.
 
+Condition Z (ADR-0019 D-3). A counted look needs a candidate with a VERIFIED null ensemble (99
+label-shuffled models, published by ``retrain``; checked before ``look_start`` so that a rejection
+uses no look). The evaluator scores the 99 shuffled models and the 99 random orderings on the
+candidate's own pools; their lists are removed before judging, coverage and ``lists.parquet`` and
+read only for Tier 1 (:mod:`.nullz`). ``promote`` needs P, A, Z (all four), N5 and, with a model
+incumbent, N1 to N4. Z is not part of the served verdict, the verdict of record or demotion. A
+negative control needs no ensemble and is judged by the rule WITHOUT Z. A replay applies Z iff the
+stored report's ``settings`` hold ``null_models`` (older reports replay with their stored digest).
+
+G4 (ADR-0013 D-10; items 2, 3 and 5 AMENDED by ADR-0019 D-2, items 1, 4, 6, 7 unchanged with
+item 1 read for ``schemas.G4_PROFILES``): item 2, a ``retrain`` candidate with lineage for each
+profile of ``G4_PROFILES`` (today ``sensor_anomaly_debug`` only); item 3, that candidate passes
+condition A AND condition Z on the fresh set in its single counted look; item 5, the negative
+control is judged by the rule WITHOUT Z (P, A, N5, N1 to N4), and if it satisfies it G4 fails
+(``PromoteOutcome.satisfies_promote_rule``). This module encodes items 3 and 5; item 4 is
+``commands.looks_summary``. The G4 definition itself is documented by the orchestrator.
+
+Scope (ADR-0019 D-2). A profile in ``rrf_only`` (default ``schemas.RRF_ONLY_PROFILES``) is refused
+by :func:`run_promotion` with :class:`PromotionUsageError` before anything is read or written
+(no ledger entry); ``replay_run`` is unaffected.
+
 A negative control is refused before anything is computed unless (D-10.5) its label shuffle used
 the seed of ``promotion.yaml``, it was trained on the data of the candidate of a complete counted
 look on that set and profile (:func:`_training_identity`) and every model served now is in such a
@@ -27,7 +48,7 @@ import hashlib
 import logging
 import re
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,15 +60,25 @@ from robosearch.ltr._eval.report import lists_digest, write_lists_parquet
 from robosearch.ltr._export.lineage import Lineage, LineageError, read_lineage
 from robosearch.ltr._export.publish import publish_model_dir
 from robosearch.ltr._labels.leakage import ablation_feature_mask
+from robosearch.ltr._nulls import VerifiedNullEnsemble
 from robosearch.ltr._promotion.artifacts import (
+    TRAINER_KEY,
     VERSION_PATTERN,
     Candidate,
     LoadedModel,
+    check_committed_exclusion,
+    exclusion_of_lineage,
     load_candidate,
     load_masked_twin,
     load_model_version,
+    training_exclusion_of_dir,
+    verify_candidate_nulls,
 )
-from robosearch.ltr._promotion.config import PromotionConfig, promotion_config_sha256
+from robosearch.ltr._promotion.config import (
+    NullModelsConfig,
+    PromotionConfig,
+    promotion_config_sha256,
+)
 from robosearch.ltr._promotion.decision import (
     FAILING,
     Decision,
@@ -61,6 +92,7 @@ from robosearch.ltr._promotion.decision import (
     promotion_pointer,
     table_verdict,
 )
+from robosearch.ltr._promotion.diagnostics import safe_diagnostics
 from robosearch.ltr._promotion.errors import (
     CandidateError,
     GateSetError,
@@ -107,6 +139,13 @@ from robosearch.ltr._promotion.ledger import (
     VerdictEntry,
     VerdictOfRecord,
 )
+from robosearch.ltr._promotion.nullz import (
+    ZOutcome,
+    compute_z,
+    null_request_parts,
+    null_spec_of,
+    strip_null_lists,
+)
 from robosearch.ltr._promotion.paths import PromotionPaths
 from robosearch.ltr._promotion.pointer import (
     Demotion,
@@ -134,8 +173,8 @@ from robosearch.ltr._promotion.scoring import (
     measure_model,
 )
 from robosearch.ltr.ship import ShipConfig
-from robosearch.ltr.trainer import TrainedModel
-from robosearch.schemas import RankingProfile
+from robosearch.ltr.trainer import TrainedModel, TrainerConfig
+from robosearch.schemas import RRF_ONLY_PROFILES, RankingProfile
 from robosearch.settings import Settings
 
 __all__ = [
@@ -194,6 +233,7 @@ class ModelTagger(Protocol):
         model_sha256: str,
         dataset_fingerprint: str | None,
         tags: Mapping[str, str],
+        training_exclusion: Sequence[str] = (),
     ) -> str: ...
 
 
@@ -205,11 +245,22 @@ def _no_checkpoint(name: str) -> None:
     return None
 
 
+def _committed_trainer_config() -> TrainerConfig:
+    """The COMMITTED ``configs/ltr/trainer.yaml`` (the default of
+    ``GateDependencies.committed_trainer``); :class:`TrainerConfigError` when unreadable."""
+    from robosearch.ltr._training.config import load_trainer_config
+
+    return load_trainer_config()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class GateDependencies:
     """Everything a gate run reads or calls. :func:`default_dependencies` builds the real ones;
     tests inject fakes. ``ship=None``: no usable ship config (every counted run is rejected).
-    ``checkpoint`` is a crash-injection hook for tests."""
+    ``checkpoint`` is a crash-injection hook for tests. ``committed_trainer`` returns the
+    COMMITTED trainer config a candidate is checked against before the look (ADR-0019 D-7; default
+    the repository's ``configs/ltr/trainer.yaml``, which the CLI never overrides; tests inject the
+    config their fixture models were trained with)."""
 
     sources: GateSources
     evaluator: GateEvaluator
@@ -221,6 +272,7 @@ class GateDependencies:
     ship_error: str | None = None
     clock: Callable[[], datetime] = _utc_now
     checkpoint: Callable[[str], None] = _no_checkpoint
+    committed_trainer: Callable[[], TrainerConfig] = _committed_trainer_config
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +363,7 @@ class _MlflowTagger:
         model_sha256: str,
         dataset_fingerprint: str | None,
         tags: Mapping[str, str],
+        training_exclusion: Sequence[str] = (),
     ) -> str:
         from robosearch.ltr._training.config import load_trainer_config
         from robosearch.ltr._training.tracking import tag_run_of_model
@@ -324,6 +377,7 @@ class _MlflowTagger:
             dataset_fingerprint=dataset_fingerprint,
             tags=tags,
             tracking_uri=uri,
+            training_exclusion=training_exclusion,
         )
 
 
@@ -469,6 +523,16 @@ class _Measured:
     info: Mapping[str, str]
     n_pairs: int
     n_new: int
+    z: ZOutcome | None = None
+    diagnostics: Mapping[str, Any] | None = None  # report-only: never read by a decision
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ZPlan:
+    """Condition Z of a run: the verified ensemble and the (stored or committed) settings."""
+
+    verified: VerifiedNullEnsemble
+    config: NullModelsConfig
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -522,6 +586,7 @@ def _decide(
         incumbent=None if incumbent is None else measured.results[incumbent],
         deltas=measured.deltas,
         config=config,
+        z=measured.z,
     )
     action = pointer_action(
         decision.decision, {v.role: v.effective for v in verdicts if v.role != "candidate"}
@@ -553,7 +618,9 @@ def _delta_json(deltas: IncumbentDeltas | None) -> dict[str, Any] | None:
 
 
 def _digest_sections(measured: _Measured, judged: _Judged) -> dict[str, Any]:
+    nulls: dict[str, Any] = {} if measured.z is None else {"null_models": measured.z.to_json()}
     return {
+        **nulls,
         "quality": dict(measured.blocks),
         "deltas_incumbent": _delta_json(measured.deltas),
         "conditions": [
@@ -587,19 +654,30 @@ class _Gate:
         out_dir: Path,
         vectors_dir: Path | None,
         recorded_grades: Grades | None = None,
+        z: _ZPlan | None = None,
     ) -> _Measured:
-        """Evaluate and score. ``recorded_grades`` (replay): use them, never judge or store."""
+        """Evaluate and score. ``recorded_grades`` (replay): use them, never judge or store.
+
+        ``z``: condition Z. The null rankers are evaluated with the others but their lists are
+        removed before judging, coverage, the quality blocks and ``lists.parquet`` (D-3).
+        """
         models: dict[str, TrainedModel] = {}
         for s in subjects:
             models[s.role] = s.loaded.model
             if s.masked is not None:
                 models[s.role + MASKED_SUFFIX] = s.masked.model
+        request_models = dict(models)
+        random_seeds: dict[str, int] = {}
+        if z is not None:
+            null_models, random_seeds = null_request_parts(z.verified)
+            request_models.update(null_models)
         got = self.deps.evaluator.evaluate(
-            EvaluationRequest(profile, record, models, out_dir, vectors_dir)
+            EvaluationRequest(profile, record, request_models, out_dir, vectors_dir, random_seeds)
         )
         if any(r.profile != profile.value for r in got.records):
             raise PromotionError("the evaluation returned records of another profile")
-        pairs = stage_b_pairs_of(got.records, got.queries)
+        own_records = strip_null_lists(got.records)
+        pairs = stage_b_pairs_of(own_records, got.queries)
         n_new = 0
         if recorded_grades is not None:
             grades = recorded_grades
@@ -632,7 +710,9 @@ class _Gate:
         ).encode("utf-8")
         out_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(out_dir / QRELS_SNAPSHOT, snapshot)
-        records = attach_grades(got.records, got.queries, grades_by_query(grades))
+        records = attach_grades(own_records, got.queries, grades_by_query(grades))
+        # the ABLATION mask decides whether a twin is expected; a full model's training exclusion
+        # (ADR-0019 D-7) makes its own mask non-empty but is not what "mask_empty" means here
         mask_nonempty = bool(ablation_feature_mask(profile))
         results: dict[str, ModelResult] = {}
         blocks: dict[str, Any] = {}
@@ -662,6 +742,18 @@ class _Gate:
         )
         rows = list_rows(records)
         write_lists_parquet(out_dir / LISTS_FILE, rows)
+        outcome: ZOutcome | None = None
+        if z is not None:
+            outcome = compute_z(
+                got.records,
+                profile=profile,
+                spec=z.verified.spec,
+                config=z.config,
+                cfg=self.cfg,
+            )
+        diagnostics = safe_diagnostics(
+            all_records=got.records, records=records, models=models, z=outcome, cfg=self.cfg
+        )
         return _Measured(
             results,
             blocks,
@@ -671,6 +763,8 @@ class _Gate:
             dict(got.info),
             len(pairs),
             n_new,
+            outcome,
+            diagnostics,
         )
 
 
@@ -709,16 +803,19 @@ class _PromoteRun:
         request: PromoteRequest,
         paths: PromotionPaths,
         deps: GateDependencies,
+        rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
     ) -> None:
         self.lock = lock
         self.request = request
         self.profile = request.profile
         self.paths = paths
         self.deps = deps
+        self.rrf_only = rrf_only
         self.gate = _Gate(paths, deps)
         self.ledger = Ledger.of(paths)
         self.notices: list[str] = []
         self.candidate_sha: str | None = None
+        self.z_plan: _ZPlan | None = None
 
     # -- outcomes
     def _outcome(self, kind: OutcomeKind, code: int, **fields: Any) -> PromoteOutcome:
@@ -779,7 +876,9 @@ class _PromoteRun:
             return self._reject(
                 view, [f"the ship config is unavailable: {self.deps.ship_error or 'unknown'}"]
             )
-        resolved = resolve_profile(self.paths.models, self.profile, ship=ship)
+        resolved = resolve_profile(
+            self.paths.models, self.profile, ship=ship, rrf_only=self.rrf_only
+        )
         if resolved.pointer_status == "invalid":
             return self._reject(view, [f"invalid pointer: {resolved.served.reason}"])
         if resolved.pointer_status == "absent" and self.profile.value in ship.shipped:
@@ -873,7 +972,7 @@ class _PromoteRun:
             assert arm.version is not None
             loaded = load_model_version(self.paths.models / self.profile.value / arm.version)
             masked = load_masked_twin(
-                self.paths.masked, self.profile, arm.masked_model_sha256, loaded.manifest
+                self.paths.masked, self.profile, arm.masked_model_sha256, loaded
             )
             out.append(_Served(role, arm, loaded, masked))
         return tuple(out)
@@ -912,6 +1011,7 @@ class _PromoteRun:
         sha = candidate.full.manifest.model_sha256
         if any(s.sha == sha for s in served):
             problems.append("the candidate is already served (use `promote replay --run-id`)")
+        problems += self._training_problems(candidate)
         record: GateSetRecord | None = None
         try:
             record = load_gate_set(self.paths, view, set_id)
@@ -930,6 +1030,40 @@ class _PromoteRun:
         except Exception as exc:  # fail closed: freshness that cannot be checked rejects the run
             problems.append(f"the gate set cannot be checked ({type(exc).__name__})")
         return problems, record
+
+    def _training_problems(self, candidate: Candidate) -> list[str]:
+        """Before the look (no look is used by a rejection), for a candidate AND a negative
+        control: the trainer config hash its lineage records
+        (``config_sha256s["ltr/trainer.yaml"]``) and its training exclusion must both be those of
+        the COMMITTED ``trainer.yaml`` (``deps.committed_trainer``; D-7), and a candidate that is
+        not a negative control needs a verified null ensemble (D-3). Sets ``self.z_plan`` when Z
+        applies."""
+        from robosearch.ltr._training.config import TrainerConfigError, config_sha256
+
+        problems: list[str] = []
+        try:
+            committed = self.deps.committed_trainer()
+        except TrainerConfigError as exc:
+            return [f"the committed trainer.yaml cannot be read ({type(exc).__name__})"]
+        if candidate.lineage.config_sha256s.get(TRAINER_KEY) != config_sha256(committed):
+            problems.append(
+                "the trainer config hash of the candidate's lineage is not the one of the "
+                "committed trainer.yaml"
+            )
+        try:
+            check_committed_exclusion(candidate, committed.exclusion_for(self.profile))
+        except CandidateError as exc:
+            problems.append(str(exc))
+        if self.request.negative_control:
+            return problems  # a negative control is judged by the rule without Z
+        config = self.deps.config.null_models
+        try:
+            verified = verify_candidate_nulls(self.paths, candidate, null_spec_of(config))
+        except CandidateError as exc:
+            problems.append(str(exc))
+        else:
+            self.z_plan = _ZPlan(verified, config)
+        return problems
 
     def _control_problems(
         self, control: Lineage, served: tuple[_Served, ...], looks: tuple[Look, ...]
@@ -1049,6 +1183,8 @@ class _PromoteRun:
                     "lineage_sha256": candidate.lineage.lineage_sha256,
                     "dataset_fingerprint": manifest.dataset_fingerprint,
                     "negative_control": candidate.lineage.negative_control is not None,
+                    "training_exclusion": list(candidate.lineage.training_exclusion),
+                    "null_ensemble_sha256": candidate.lineage.null_ensemble_sha256,
                     # how it was trained, from its lineage (eta_source: ADR-0008 D-9)
                     "tier3": candidate.lineage.tier3.model_dump(
                         mode="json",
@@ -1068,16 +1204,26 @@ class _PromoteRun:
                 "newly_judged_pairs": measured.n_new,
                 "ab_share_bp": self.request.ab_share_bp,
             },
-            "settings": self.deps.config.model_dump(mode="json"),
+            "settings": self._settings_json(kind),
             "prior_verdicts_of_record": dict(priors),
             "tier1_query_overlap": len(
                 set(record.tier1_query_hashes) & set(candidate.lineage.query_hashes)
             ),
             "reasons": list(judged.decision.reasons),
             **_digest_sections(measured, judged),
+            # report-only (ADR-0019 D-4): outside quality_digest, no decision reads it
+            "diagnostics": None if measured.diagnostics is None else dict(measured.diagnostics),
         }
         report["quality_digest"] = promotion_digest(report)
         return report
+
+    def _settings_json(self, kind: str) -> dict[str, Any]:
+        """The promotion settings recorded in a report. A replay applies condition Z iff they hold
+        ``null_models`` (D-3), so a negative control, judged WITHOUT Z, records none."""
+        settings = self.deps.config.model_dump(mode="json")
+        if kind == "negative_control":
+            settings.pop("null_models", None)
+        return settings
 
     # -- negative control
     def _negative_control(
@@ -1098,7 +1244,7 @@ class _PromoteRun:
         try:
             measured = self.gate.measure(
                 self.profile, record, subjects, incumbent, out_dir=run_dir, vectors_dir=None
-            )
+            )  # no Z: a negative control is judged by the rule without condition Z
             judged = _decide(self.profile, subjects, incumbent, measured, priors, self.deps.config)
             result = negative_control_result(judged.decision)
             satisfies = result == "satisfies_promote_rule"
@@ -1186,7 +1332,13 @@ class _PromoteRun:
         written = False
         try:
             measured = self.gate.measure(
-                self.profile, record, subjects, incumbent, out_dir=run_dir, vectors_dir=vectors
+                self.profile,
+                record,
+                subjects,
+                incumbent,
+                out_dir=run_dir,
+                vectors_dir=vectors,
+                z=self.z_plan,
             )
             judged = _decide(self.profile, subjects, incumbent, measured, priors, self.deps.config)
             end_body, report = self._end_of(
@@ -1421,7 +1573,7 @@ class _PromoteRun:
         set_id: str,
         report_sha: str,
     ) -> None:
-        jobs: list[tuple[str, str, str, dict[str, str]]] = []
+        jobs: list[tuple[str, str, str, dict[str, str], tuple[str, ...]]] = []
         decision = judged.decision.decision
         manifest = candidate.full.manifest
         if decision != "not_evaluable":
@@ -1435,6 +1587,7 @@ class _PromoteRun:
                         "robosearch.eval_set_id": set_id,
                         "robosearch.report_sha256": report_sha,
                     },
+                    tuple(sorted(exclusion_of_lineage(candidate.lineage))),
                 )
             )
         if judged.action != "none":
@@ -1453,11 +1606,14 @@ class _PromoteRun:
                             "robosearch.demoted_report_sha256": report_sha,
                             "robosearch.demoted_verdict": verdict.effective,
                         },
+                        training_exclusion_of_dir(s.loaded.directory),
                     )
                 )
-        for label, sha, fingerprint, tags in jobs:
+        for label, sha, fingerprint, tags, exclusion in jobs:
             try:
-                status = self.deps.tagger(self.profile, sha, fingerprint, tags)
+                status = self.deps.tagger(
+                    self.profile, sha, fingerprint, tags, training_exclusion=exclusion
+                )
             except Exception as exc:  # reported; never undoes the pointer
                 status = f"failed ({type(exc).__name__})"
             self.notices.append(f"MLflow tag of the {label}: {status}")
@@ -1525,13 +1681,16 @@ def _replay(
         if candidate.full.manifest.model_sha256 != wanted["model_sha256"]:
             return failed("the candidate differs from the one the run evaluated")
         subjects = [_Subject("candidate", candidate.full, candidate.masked)]
+        z_plan: _ZPlan | None = None
+        stored_nulls = cast("Mapping[str, Any]", report.get("settings", {})).get("null_models")
+        if stored_nulls is not None:  # Z applies iff the stored settings hold null_models (D-3)
+            stored = _stored_null_models(stored_nulls)
+            z_plan = _ZPlan(verify_candidate_nulls(paths, candidate, null_spec_of(stored)), stored)
         for item in cast("list[Mapping[str, Any]]", inputs["served"]):
             loaded = load_model_version(paths.models / profile.value / str(item["version"]))
             if loaded.manifest.model_sha256 != item["model_sha256"]:
                 return failed("a served model differs from the one the run evaluated")
-            twin = load_masked_twin(
-                paths.masked, profile, item["masked_model_sha256"], loaded.manifest
-            )
+            twin = load_masked_twin(paths.masked, profile, item["masked_model_sha256"], loaded)
             if (twin is None) != (item["masked_model_sha256"] is None):
                 return failed("a masked twin of the run is no longer available")
             subjects.append(_Subject(cast("_Role", str(item["role"])), loaded, twin))
@@ -1551,6 +1710,7 @@ def _replay(
                 out_dir=Path(tmp),
                 vectors_dir=run_dir,
                 recorded_grades=grades,
+                z=z_plan,
             )
         judged = _decide(profile, tuple(subjects), incumbent, measured, priors, deps.config)
         digest = promotion_digest(_digest_sections(measured, judged))
@@ -1575,6 +1735,27 @@ def _replay(
     )
 
 
+def _stored_null_models(raw: object) -> NullModelsConfig:
+    """The ``null_models`` of a stored report's settings. It is a historical record, not a config
+    to bound: the loader's lower bounds are not applied (a replay must reproduce what ran), but
+    every field must be present and of its type."""
+    if not isinstance(raw, dict):
+        raise ValueError("the stored null_models settings are malformed")
+    body = cast("dict[str, Any]", raw)
+    ints = (
+        "n_shuffled",
+        "shuffled_seed_base",
+        "n_random",
+        "random_seed_base",
+        "bootstrap_seed_prefix",
+    )
+    if any(type(body.get(k)) is not int for k in ints) or not isinstance(
+        body.get("ci_lower_bound_gt"), int | float
+    ):
+        raise ValueError("the stored null_models settings are malformed")
+    return NullModelsConfig.model_construct(**{k: body[k] for k in (*ints, "ci_lower_bound_gt")})
+
+
 def _read_snapshot(blob: bytes) -> Grades:
     import json
 
@@ -1582,7 +1763,12 @@ def _read_snapshot(blob: bytes) -> Grades:
     return {(str(q), str(s)): int(g) for q, s, g in loaded["grades"]}
 
 
-def _check_request(request: PromoteRequest) -> None:
+def _check_request(request: PromoteRequest, rrf_only: frozenset[RankingProfile]) -> None:
+    if request.profile in rrf_only:
+        raise PromotionUsageError(
+            f"{request.profile.value} is served by RRF only (ADR-0019 D-2: default quality filter "
+            "plus RRF) and takes no model: `promote run` (also --negative-control) is refused"
+        )
     if not VERSION_PATTERN.match(request.candidate_version):
         raise PromotionUsageError("--candidate is not a model version name")
     if not _SET_ID.match(request.eval_set_id):
@@ -1594,17 +1780,22 @@ def _check_request(request: PromoteRequest) -> None:
 
 
 def run_promotion(
-    settings: Settings, request: PromoteRequest, *, dependencies: GateDependencies | None = None
+    settings: Settings,
+    request: PromoteRequest,
+    *,
+    dependencies: GateDependencies | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> PromoteOutcome:
     """``robosearch promote run`` (see the module docstring). Heavy with the real dependencies:
-    run under the heavy lock. Raises :class:`PromotionUsageError` for bad arguments only; every
-    other end is a :class:`PromoteOutcome`."""
-    _check_request(request)
+    run under the heavy lock. Raises :class:`PromotionUsageError` for bad arguments and for a
+    profile in ``rrf_only`` (nothing is written); every other end is a :class:`PromoteOutcome`.
+    ``rrf_only`` defaults to the ADR-0019 constant; the CLI never overrides it."""
+    _check_request(request, rrf_only)
     deps = dependencies or default_dependencies(settings)
     paths = PromotionPaths.from_settings(settings)
     try:
         with promotion_lock(paths, timeout_sec=deps.config.lock_timeout_sec) as lock:
-            return _PromoteRun(lock, request, paths, deps).execute()
+            return _PromoteRun(lock, request, paths, deps, rrf_only).execute()
     except PromotionBusyError as exc:
         return PromoteOutcome(
             "rejected",

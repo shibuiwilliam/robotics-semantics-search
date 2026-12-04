@@ -106,7 +106,8 @@ def test_init_bootstraps_the_models_of_the_evidence_report(world: GateWorld) -> 
         _export_unpointed(world, profile, "weak", 7)
     ship_bytes = default_ship_config_path().read_bytes()
 
-    outcome = init_pointers(world.settings, ship=ship, config=world.config)
+    # the ADR-0013 rule with the ADR-0019 scope switched off (mining skipped: test_promotion_scope)
+    outcome = init_pointers(world.settings, ship=ship, config=world.config, rrf_only=frozenset())
 
     assert set(outcome.changed) == set(SHIPPED) and outcome.recorded
     assert any("restart" in line for line in outcome.lines())
@@ -123,10 +124,11 @@ def test_init_bootstraps_the_models_of_the_evidence_report(world: GateWorld) -> 
         assert pointer.masked_model_sha256 == exported[profile]["masked_sha256"]
     assert not world.paths.pointer(SCENE).exists()
     assert world.kinds() == ["bootstrap", "bootstrap"]
-    loaded = resolve_serving(world.paths.models, ship=ship)
+    loaded = resolve_serving(world.paths.models, ship=ship, rrf_only=frozenset())
     assert set(loaded.served_models()) == set(SHIPPED)
+    assert set(resolve_serving(world.paths.models, ship=ship).served_models()) == {ANOMALY}
     # a second init changes nothing
-    again = init_pointers(world.settings, ship=ship, config=world.config)
+    again = init_pointers(world.settings, ship=ship, config=world.config, rrf_only=frozenset())
     assert again.changed == () and world.kinds() == ["bootstrap", "bootstrap"]
     assert default_ship_config_path().read_bytes() == ship_bytes
 
@@ -173,7 +175,7 @@ def test_init_refuses_everything_if_anything_is_wrong(
     ship, _ = _evidence(world)
     damage(world, ship)
     with pytest.raises(PromotionRefusedError, match=needle):
-        init_pointers(world.settings, ship=ship, config=world.config)
+        init_pointers(world.settings, ship=ship, config=world.config, rrf_only=frozenset())
     assert not any(world.paths.pointer(p).exists() for p in SHIPPED)
 
 

@@ -50,6 +50,7 @@ from ._router.config import (
     load_glossary,
     load_router_config,
 )
+from ._router.embed_text import compose_embed_text
 from ._router.events import EventLike, EventRules
 from ._router.lexical import ResidueTokenizer
 from ._router.lexicon import Lexicon, Mask, Mention
@@ -75,7 +76,6 @@ Fallback = Callable[[str], ParsedSearchPlan | None]
 """Optional plan source for queries the rules cannot structure (P2-13 plugs an LLM in here)."""
 
 _C = GlossaryCategory
-_CJK: Final = re.compile(r"[぀-ヿ㐀-鿿]")
 _WORD_CHAR: Final = re.compile(r"\w")
 _WS: Final = re.compile(r"\s+")
 _ALLOWED_CONTROLS: Final = frozenset("\t\n\r")
@@ -497,9 +497,9 @@ class QueryRouter:
         clean = _strip_text(raw, cfg.limits.max_embed_chars)
         english = lexical_query or clean
         if descriptive or (profile is RankingProfile.scene_discovery and lexical_query):
-            embed = clean
-            if _CJK.search(clean) and lexical_query:
-                embed = f"{clean} ({lexical_query})"[: cfg.limits.max_embed_chars]
+            embed = compose_embed_text(
+                clean, lexical_query, cfg.cjk_embed_text, limit=cfg.limits.max_embed_chars
+            )
             vectors.append(VectorQuery(key=QueryVectorKey.text_to_text_emb, embed_text=embed))
         if enums.wrist or (enums.visual and not enums.third):
             vectors.append(VectorQuery(key=QueryVectorKey.text_to_video_wrist, embed_text=english))

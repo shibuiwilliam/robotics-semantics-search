@@ -10,10 +10,18 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from robosearch.schemas.ltr import RankingProfile, feature_names
 
@@ -24,6 +32,7 @@ __all__ = [
     "SearchConfig",
     "TrainerConfig",
     "TrainerConfigError",
+    "config_payload",
     "config_sha256",
     "default_trainer_config_path",
     "load_trainer_config",
@@ -126,7 +135,35 @@ class TrainerConfig(BaseModel):
     params: LGBMParams = Field(default_factory=LGBMParams)
     search: SearchConfig = Field(default_factory=SearchConfig)
     monotone_constraints: dict[str, dict[str, Literal[-1, 1]]] = Field(default_factory=dict)
+    # ADR-0019 D-7: features removed from EVERY model of a profile (full, masked twin, null
+    # models). Not the leakage ablation mask. Empty entries are dropped on validation, and an
+    # empty field is left out of the hash and of the sidecar (older bytes stay identical).
+    feature_exclusions: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     mlflow: MlflowConfig = Field(default_factory=MlflowConfig)
+
+    @field_validator("feature_exclusions", mode="after")
+    @classmethod
+    def _exclusions_are_known(cls, value: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        profiles = {p.value for p in RankingProfile}
+        features = set(feature_names())
+        out: dict[str, tuple[str, ...]] = {}
+        for profile, names in value.items():
+            if profile not in profiles:
+                raise ValueError(f"feature_exclusions: unknown profile {profile!r}")
+            if len(set(names)) != len(names):
+                raise ValueError(f"feature_exclusions[{profile}]: duplicate names")
+            unknown = sorted(set(names) - features)
+            if unknown:
+                raise ValueError(f"feature_exclusions[{profile}]: unknown features {unknown}")
+            if len(names) >= len(features):
+                raise ValueError(f"feature_exclusions[{profile}] excludes every feature")
+            if names:
+                out[profile] = tuple(sorted(names))
+        return out
+
+    def exclusion_for(self, profile: RankingProfile | str) -> tuple[str, ...]:
+        """The sorted training exclusion of ``profile`` (``()`` when none)."""
+        return self.feature_exclusions.get(RankingProfile(profile).value, ())
 
     @model_validator(mode="after")
     def _consistent(self) -> TrainerConfig:
@@ -151,11 +188,22 @@ class TrainerConfig(BaseModel):
         return self
 
 
+def config_payload(cfg: TrainerConfig) -> dict[str, Any]:
+    """The JSON-able config minus ``mlflow`` (a store path, not a training knob).
+
+    ``feature_exclusions`` is left out while empty, so the payload, the hash and the model
+    sidecar of a model without a training exclusion are byte-identical to those written before
+    the field existed.
+    """
+    body = cfg.model_dump(mode="json", exclude={"mlflow"})
+    if not cfg.feature_exclusions:
+        del body["feature_exclusions"]
+    return body
+
+
 def config_sha256(cfg: TrainerConfig) -> str:
-    """sha256 over the canonical JSON of the config minus ``mlflow`` (sorted keys, compact)."""
-    blob = json.dumps(
-        cfg.model_dump(mode="json", exclude={"mlflow"}), sort_keys=True, separators=(",", ":")
-    )
+    """sha256 over the canonical JSON of :func:`config_payload` (sorted keys, compact)."""
+    blob = json.dumps(config_payload(cfg), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 

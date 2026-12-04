@@ -21,6 +21,7 @@ from robosearch.api.app import create_app
 from robosearch.api.config import ApiConfig
 from robosearch.cli import app
 from robosearch.index.local_backend import LocalIndexBackendFactory
+from robosearch.ltr.promotion import RRF_ONLY_REASON
 from robosearch.ltr.ranker import model_version_of
 from robosearch.schemas import uri_from_local_path
 from robosearch.settings import Settings, clear_settings_cache, get_settings
@@ -121,27 +122,29 @@ def test_models_dir_selects_where_models_are_read(settings: Settings, tmp_path: 
     other = Settings(
         data_dir=tmp_path / "elsewhere", providers_config_path=settings.providers_config_path
     )
-    promote(other, TRAINING)
+    promote(other, SENSOR)
     body = check_json("--models-dir", str(other.models_dir))
-    assert modes(body)[TRAINING.value] == model_version_of(trained_model(TRAINING))
-    assert modes(body)[SENSOR.value] is None
+    assert modes(body)[SENSOR.value] == model_version_of(trained_model(SENSOR))
+    assert modes(body)[SCENE.value] is None
     assert str(tmp_path) not in json.dumps(body)
 
 
 def test_serve_check_lists_shipped_and_fallback_profiles_with_reasons(settings: Settings) -> None:
     promote(settings, SENSOR)
-    promote(settings, TRAINING)
+    promote(settings, TRAINING)  # shipped, but served by RRF only (ADR-0019 D-2)
     result = runner.invoke(app, ["serve", "--check"])
     assert result.exit_code == 0, result.output
-    assert "serving models: sensor_anomaly_debug, training_data_mining;" in result.stdout
-    assert "shipped but serving RRF" not in result.output
+    assert "serving models: sensor_anomaly_debug;" in result.stdout
+    assert f"shipped but serving RRF: training_data_mining ({RRF_ONLY_REASON})" in result.stdout
+    assert f"rrf only: training_data_mining ({RRF_ONLY_REASON})" in result.stdout.splitlines()
     assert "rrf fallback: scene_discovery (Tier 1 MRR delta" in result.stdout
     assert "sim_config_match (rule_relearning raised" in result.stdout
     body = check_json()
     ship = body["serving"]["reranker"]["ship"]
     assert ship["status"] == "ok" and ship["error"] is None
     assert ship["shipped"] == ["sensor_anomaly_debug", "training_data_mining"]
-    assert ship["serving_model"] == ship["shipped"] and ship["shipped_rrf"] == []
+    assert ship["serving_model"] == [SENSOR.value]
+    assert ship["shipped_rrf"] == [{"profile": TRAINING.value, "reason": RRF_ONLY_REASON}]
     assert {f["profile"] for f in ship["rrf_fallback"]} == {"scene_discovery", "sim_config_match"}
 
 
@@ -151,17 +154,18 @@ def skips(body: dict[str, Any]) -> dict[str, str]:
 
 def test_serve_check_reports_a_shipped_profile_without_a_model_as_rrf(settings: Settings) -> None:
     promote(settings, SENSOR)
-    export(settings, TRAINING)  # exported, never promoted: not served
+    export(settings, TRAINING)  # exported, never promoted: not served (and RRF only anyway)
     result = runner.invoke(app, ["serve", "--check"])
     assert result.exit_code == 0, result.output
     for text in (result.stdout, result.stderr):  # the health summary and the startup line
         assert "serving models: sensor_anomaly_debug;" in text
-        assert "shipped but serving RRF: training_data_mining (no promoted pointer" in text
+        assert f"shipped but serving RRF: training_data_mining ({RRF_ONLY_REASON})" in text
+        assert f"rrf only: training_data_mining ({RRF_ONLY_REASON})" in text
     body = check_json()
     ship = body["serving"]["reranker"]["ship"]
     assert ship["serving_model"] == [SENSOR.value]
     assert [f["profile"] for f in ship["shipped_rrf"]] == [TRAINING.value]
-    assert skips(body)[TRAINING.value] == "not_promoted"
+    assert skips(body)[TRAINING.value] == "rrf_only"
     assert SENSOR.value not in skips(body)
 
 
@@ -178,7 +182,7 @@ def test_a_wrong_models_dir_never_claims_a_shipped_model_is_served(
     for text in (result.stdout, result.stderr):
         assert "serving models: -;" in text
         assert "shipped but serving RRF: sensor_anomaly_debug (no promoted pointer" in text
-        assert "training_data_mining (no promoted pointer" in text
+        assert f"training_data_mining ({RRF_ONLY_REASON})" in text
     assert str(tmp_path) not in result.output and "wrong dir" not in result.output
     body = check_json(*wrong)
     reranker = body["serving"]["reranker"]
@@ -186,7 +190,7 @@ def test_a_wrong_models_dir_never_claims_a_shipped_model_is_served(
     assert reranker["ship"]["serving_model"] == []
     assert (skips(body)[SENSOR.value], skips(body)[TRAINING.value]) == (
         "not_promoted",
-        "not_promoted",
+        "rrf_only",
     )
 
 
@@ -278,11 +282,13 @@ def test_serve_logs_the_ship_summary_at_startup_but_not_with_no_ltr(
             pass
 
     monkeypatch.setattr("uvicorn.run", run)
-    promote(settings, TRAINING)
+    promote(settings, SENSOR)
+    promote(settings, TRAINING)  # never served: RRF only (ADR-0019 D-2)
     result = runner.invoke(app, ["serve"])
     assert result.exit_code == 0, result.output
-    assert "ltr: serving models: training_data_mining;" in result.stderr
-    assert "shipped but serving RRF: sensor_anomaly_debug (no promoted pointer" in result.stderr
+    assert "ltr: serving models: sensor_anomaly_debug;" in result.stderr
+    assert f"shipped but serving RRF: training_data_mining ({RRF_ONLY_REASON})" in result.stderr
+    assert f"ltr: rrf only: training_data_mining ({RRF_ONLY_REASON})" in result.stderr
     assert "rrf fallback: scene_discovery (" in result.stderr
     quiet = runner.invoke(app, ["serve", "--no-ltr"])
     assert quiet.exit_code == 0, quiet.output

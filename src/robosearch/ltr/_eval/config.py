@@ -20,21 +20,24 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError, model_validator
 
 from robosearch.ltr._labels.tier1_config import Tier1Config
 
 __all__ = [
+    "VALIDITY_RULE_NAMES",
     "BootstrapConfig",
     "DiversityConfig",
     "EvalConfig",
     "EvalConfigError",
+    "HostCpuConfig",
     "InputsConfig",
     "LatencyConfig",
     "Spans",
     "T2NoHarmConfig",
     "TargetsConfig",
     "Tier2Inputs",
+    "ValidityRule",
     "default_eval_config_path",
     "eval_config_sha256",
     "load_eval_config",
@@ -81,17 +84,60 @@ class TargetsConfig(_Frozen):
     dtw_p95_ms: PosFloat
 
 
+VALIDITY_RULE_NAMES: Final[tuple[str, ...]] = ("adr-0009-load", "adr-0020-v1")
+"""Every latency validity rule the code implements (``latency_gate.VALIDITY_*``)."""
+ValidityRule = Literal["adr-0009-load", "adr-0020-v1"]
+
+
+class HostCpuConfig(_Frozen):
+    """The quiet-host precondition of validity rule ``adr-0020-v1`` (ADR-0020 decision items 1-2).
+
+    Whole-host CPU busy fraction ``(user + system + nice) / (user + system + nice + idle)`` over all
+    logical CPUs, sampled every ``sample_interval_sec``; its mean over the last ``pre_window_sec``
+    before a profile must be ``<= max_host_busy_mean`` with at least ``min_sample_coverage`` of the
+    expected samples; no process may match ``excluded_process_patterns`` (``pgrep -f``).
+    """
+
+    sample_interval_sec: Annotated[FiniteFloat, Field(gt=0.0, le=5.0)]
+    pre_window_sec: Annotated[FiniteFloat, Field(ge=10.0, le=600.0)]
+    max_host_busy_mean: Annotated[FiniteFloat, Field(gt=0.0, le=1.0)]
+    min_sample_coverage: Annotated[FiniteFloat, Field(gt=0.0, le=1.0)]
+    excluded_process_patterns: tuple[Annotated[str, Field(min_length=1)], ...] = Field(min_length=1)
+
+    def expected_samples(self) -> int:
+        """Samples a fully observed pre-window holds (60 for 60 s at 1 s)."""
+        return max(1, round(self.pre_window_sec / self.sample_interval_sec))
+
+    def min_samples(self) -> int:
+        """The fewest samples a valid pre-window may hold (54 of 60 at coverage 0.90)."""
+        return max(1, math.ceil(self.min_sample_coverage * self.expected_samples() - 1e-9))
+
+
 class LatencyConfig(_Frozen):
     min_samples: int = Field(ge=1)
     min_passes: int = Field(ge=1)
     production_top_k: int = Field(ge=1)
     percentile_method: Literal["higher", "lower", "linear", "nearest", "midpoint"]
-    max_load_avg_start: PosFloat
+    max_load_avg_start: PosFloat  # the limit of the adr-0009-load rule
     dtw_min_candidates: int = Field(ge=1)
-    # the bounded wait for the load to settle before each profile (0 = no wait); operational only,
-    # the validity limit above is unaffected
+    # the validity rule NEW runs stamp, and the rules a stored block may carry (ADR-0020 item 7)
+    validity_rule: ValidityRule
+    accepted_validity_rules: tuple[ValidityRule, ...] = Field(min_length=1)
+    host_cpu: HostCpuConfig
+    # the bounded wait for the preconditions of the rule in force before each profile (0 = no
+    # wait); a wait that runs out leaves the block invalid
     settle_max_wait_sec: Annotated[FiniteFloat, Field(ge=0.0, le=3600.0)]
     settle_poll_sec: PosFloat
+
+    @model_validator(mode="after")
+    def _rule_is_accepted(self) -> LatencyConfig:
+        if self.validity_rule not in self.accepted_validity_rules:
+            raise ValueError(
+                f"latency.validity_rule {self.validity_rule!r} is not in accepted_validity_rules"
+            )
+        if len(set(self.accepted_validity_rules)) != len(self.accepted_validity_rules):
+            raise ValueError("latency.accepted_validity_rules lists a rule twice")
+        return self
 
 
 class T2NoHarmConfig(_Frozen):

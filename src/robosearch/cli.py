@@ -1553,6 +1553,11 @@ def serve(
         ship = services.serving.ship
         if ship is not None:
             typer.echo(f"ltr: {_scrub_text(ship.summary())}", err=True)
+        only = _rrf_only_line(
+            [(s.profile, s.reason) for s in services.serving.skipped_models if s.code == "rrf_only"]
+        )
+        if only is not None:
+            typer.echo(f"ltr: {_scrub_text(only)}", err=True)
         from robosearch.api.serving import experiment_lines
 
         for line in experiment_lines(services.orchestrator.reranker):
@@ -1573,6 +1578,14 @@ def serve(
         shown = f"[{host.strip('[]')}]" if ":" in host else host
         typer.echo(f"web UI: http://{shown}:{port}/ui/", err=True)
     uvicorn.run(app_, host=host, port=port, log_level="info")
+
+
+def _rrf_only_line(pairs: Sequence[tuple[str, str]]) -> str | None:
+    """The profiles that serve the RRF order by scope (skip code ``rrf_only``, ADR-0019 D-2;
+    ``RRF_ONLY_PROFILES`` in ``schemas/scope.py``) with the reason, or ``None``."""
+    if not pairs:
+        return None
+    return "rrf only: " + "; ".join(f"{profile} ({reason})" for profile, reason in pairs)
 
 
 def _ship_line(ship: dict[str, Any]) -> str:
@@ -1669,6 +1682,12 @@ def _serve_check(app_: Any, index_name: str, *, as_json: bool) -> None:
         ship_info: dict[str, Any] | None = reranker_info.get("ship")
         if ship_info is not None:
             typer.echo(_ship_line(ship_info))
+        skipped: list[dict[str, Any]] = reranker_info.get("skipped_models") or []
+        only = _rrf_only_line(
+            [(m["profile"], m["reason"]) for m in skipped if m.get("code") == "rrf_only"]
+        )
+        if only is not None:
+            typer.echo(_scrub_text(only))
         for line in _promotion_lines(serving.get("promotion") or []):
             typer.echo(line)
         feedback_info: dict[str, Any] | None = serving.get("feedback")
@@ -1806,7 +1825,9 @@ def _resolve_frames_file(
         wanted = f"version {version!r}" if version is not None else "any version"
         raise _fail(
             f"no training frames for profile {profile.value} ({wanted}) in corpus {corpus!r}; "
-            f"available versions: {listing}; collect them with `python -m robosearch.ltr.collect`"
+            f"available versions: {listing}; collect them with `python -m "
+            "robosearch.ltr.collect run --tier1-version <Tier 1 version>` (the version is "
+            "required and never the newest by default)"
         )
     return root / chosen / f"{profile.value}.parquet", chosen
 
@@ -2235,7 +2256,9 @@ def _eval_options(
 
 _MODEL_ROOT_HELP: Final[str] = "Exported models root (default: <data dir>/models)."
 _MASKED_ROOT_HELP: Final[str] = "Root of the masked ablation twins (default: none, not_run)."
-_TIER1_HELP: Final[str] = "Tier 1 qrels version (default: the newest)."
+_TIER1_HELP: Final[str] = (
+    "Tier 1 qrels version (default: the newest; pin it in development runs, ADR-0019 D-6)."
+)
 _LIMIT_HELP: Final[str] = "Smoke run: the first N queries of each profile."
 _RUN_ID_HELP: Final[str] = "Override the hash-derived run id (a safe directory name)."
 _OUT_DIR_HELP: Final[str] = "Write the run here instead of <data dir>/reports/p3-eval/<run id>."
@@ -2322,18 +2345,48 @@ def eval_latency(
     run_id: Annotated[str | None, typer.Option("--run-id", help=_RUN_ID_HELP)] = None,
     out_dir: Annotated[Path | None, typer.Option("--out-dir", help=_OUT_DIR_HELP)] = None,
     config: Annotated[Path | None, typer.Option("--config", help=_EVAL_CONFIG_HELP)] = None,
+    supersede_reason: Annotated[
+        str | None,
+        typer.Option(
+            "--supersede-reason",
+            help="Replace an attached VALID latency block (defects only, ADR-0020 item 6); the "
+            "old section is kept as latency.superseded.<n>.json. Without it such a run is refused.",
+        ),
+    ] = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the latency summary as JSON on stdout.")
     ] = False,
 ) -> None:
-    """Latency protocol of ADR-0009 D3 (p95 per profile, DTW cold/warm). Heavy: use the lock."""
+    """Latency protocol of ADR-0009 D3 (p95 per profile, DTW cold/warm; validity rule of
+    ADR-0020). Heavy, and the heavy lock is a validity precondition: the lock holder must be the
+    measuring process's PARENT, so the wrapper must exec the venv Python directly, e.g.
+    `uv run python scripts/heavy_lock.py -- .venv/bin/python -m robosearch.ltr.evaluation latency
+    ...`; `uv run` (or this `robosearch` entry point behind another launcher) as the wrapper's
+    child makes heavy_lock_holder_ok false and every block invalid.
+
+    Exit codes are passed through from the harness: 0 attached (or a limited smoke run), 2 refused
+    (a valid block is attached; give --supersede-reason), 10 invalid only (may be repeated), 11
+    not attachable for another reason; 1 is an error."""
     options = _eval_options(
         model_root, masked_model_root, tier1_version, limit_per_profile, run_id, out_dir
     )
+    if supersede_reason is not None:
+        if not supersede_reason.strip():
+            raise _fail("--supersede-reason needs a non-empty reason")
+        options["supersede-reason"] = supersede_reason
     code, lines = _run_harness(
         _harness_argv("latency", config=config, options=options), as_json=as_json
     )
+    if code in _LATENCY_PASSTHROUGH_CODES:  # refused / invalid / unfit keep their own codes
+        if as_json:
+            _echo_json(_eval_payload("latency", code, lines, get_settings()))
+        typer.echo(f"error: eval latency finished with status {code}", err=True)
+        raise typer.Exit(code)
     _finish_eval("latency", code, lines, as_json=as_json)
+
+
+_LATENCY_PASSTHROUGH_CODES: Final[frozenset[int]] = frozenset({2, 10, 11})
+"""``ltr/_eval/latency_run.py`` EXIT_REFUSED / EXIT_INVALID / EXIT_UNFIT (kept for wrappers)."""
 
 
 @eval_app.command("verdict")
@@ -2571,20 +2624,37 @@ def _prepare_ltr() -> None:
         typer.echo(f"warning: {warning}", err=True)
 
 
+_SCOPE_HINT: Final[str] = (
+    "Scope: {profile} is in RRF_ONLY_PROFILES (src/robosearch/schemas/scope.py, ADR-0019 D-2); "
+    "the CLI has no override; nothing was written"
+)
+
+
 @contextlib.contextmanager
-def _promotion_errors() -> Generator[None]:
+def _promotion_errors(scope: RankingProfile | None = None) -> Generator[None]:
     """``PromotionError`` -> exit codes: a usage error 2; a refusal 1 with one line per reason;
-    any other 1. Messages are scrubbed."""
+    any other 1. Messages are scrubbed.
+
+    ``scope``: the profile of a command that ``robosearch.ltr`` refuses for a profile of
+    ``schemas.RRF_ONLY_PROFILES`` (ADR-0019 D-2: ``retrain``, ``promote run`` also with
+    ``--negative-control``, ``promote share`` and a ``promote rollback`` without ``--to-rrf``).
+    Such a refusal is a ``PromotionUsageError`` raised before anything is written; its usage
+    message then names the ADR and ``schemas/scope.py``. The CLI offers no override of the set.
+    """
     from robosearch.ltr.promotion import (
         PromotionError,
         PromotionRefusedError,
         PromotionUsageError,
     )
+    from robosearch.schemas import RRF_ONLY_PROFILES
 
     try:
         yield
     except PromotionUsageError as exc:
-        raise _usage_exit(_scrub(str(exc))) from exc
+        message = _scrub(str(exc))
+        if scope is not None and scope in RRF_ONLY_PROFILES:
+            message = f"{message}. {_SCOPE_HINT.format(profile=scope.value)}"
+        raise _usage_exit(message) from exc
     except PromotionRefusedError as exc:
         for reason in exc.reasons:
             typer.echo(f"error: refused: {_scrub(reason)}", err=True)
@@ -2674,13 +2744,71 @@ def retrain(
             "gate must refuse.",
         ),
     ] = False,
+    frames_version: Annotated[
+        str | None,
+        typer.Option(
+            "--frames-version",
+            help="Tier 1 frames version to train on (default: the one the incumbent model was "
+            "trained on; for an RRF incumbent pin it). A missing or ambiguous version is refused "
+            "(ADR-0019 D-8).",
+        ),
+    ] = None,
+    frames_corpus: Annotated[
+        str | None,
+        typer.Option(
+            "--frames-corpus",
+            help="Corpus of --frames-version when several corpora hold it (needs "
+            "--frames-version).",
+        ),
+    ] = None,
+    only_sessions: Annotated[
+        bool,
+        typer.Option(
+            "--only-sessions",
+            help="Keep only impressions of the given --session-dir runs and count every other as "
+            "excluded (ADR-0019 D-8; needs --session-dir, excludes --real-traffic).",
+        ),
+    ] = False,
+    no_null_ensemble: Annotated[
+        bool,
+        typer.Option(
+            "--no-null-ensemble",
+            help="DEVELOPMENT ONLY: skip the 99 label-shuffled null models (ADR-0019 D-3). The "
+            "gate rejects a candidate without a verified null ensemble.",
+        ),
+    ] = False,
+    trainer_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--trainer-config",
+            help="DEVELOPMENT ONLY: a scratch trainer config instead of configs/ltr/trainer.yaml "
+            "(ADR-0019 D-7, D-8). The gate refuses a candidate whose training exclusion differs "
+            "from the committed file.",
+        ),
+    ] = None,
+    leave_out_description: Annotated[
+        bool,
+        typer.Option(
+            "--leave-out-description",
+            help="Leave the Tier 1 'description' queries out of training: the adoption "
+            "comparison of ADR-0019 D-6 and, when D-6 decided 'no augmentation', the final "
+            "candidate (D-056). Recorded in the retrain report only.",
+        ),
+    ] = False,
 ) -> None:
-    """Train a candidate from the feedback logs plus Tier 1 (ADR-0013 D-6).
+    """Train a candidate from the feedback logs plus Tier 1 (ADR-0013 D-6, ADR-0019 D-8).
 
     The candidate goes to <data dir>/models-candidates only: it is NOT served until `promote run`
     promotes it. Give --session-dir (every simulator run) or --real-traffic. Exits 1 when no
-    candidate was produced (for example insufficient feedback). A large job on real corpora; run
-    it as:
+    candidate was produced (for example insufficient feedback). A profile served by RRF only
+    (RRF_ONLY_PROFILES in schemas/scope.py, ADR-0019 D-2: training_data_mining) is refused with
+    exit 2 and nothing is written.
+
+    --no-null-ensemble and --trainer-config are for development only: a candidate built with
+    either of them cannot pass the promotion gate (ADR-0019 D-3, D-7). --leave-out-description is
+    used both for the D-6 comparison and for the final candidate when D-6 decided 'no augmentation'.
+
+    A large job on real corpora; run it as:
 
     \b
     OMP_NUM_THREADS=1 uv run python scripts/heavy_lock.py -- robosearch retrain ...
@@ -2688,17 +2816,27 @@ def retrain(
     moment = _parse_cutoff(cutoff)
     if training_corpus is not None:
         training_corpus = _checked_name(training_corpus, "corpus")
+    if frames_version is not None:
+        frames_version = _checked_name(frames_version, "frames version")
+    if frames_corpus is not None:
+        frames_corpus = _checked_name(frames_corpus, "corpus")
     if not session_dir and not real_traffic:
         raise _usage_exit(
             "give --session-dir (every simulator run behind the logs) or --real-traffic"
         )
+    if only_sessions and real_traffic:
+        raise _usage_exit("--only-sessions and --real-traffic exclude each other")
+    if only_sessions and not session_dir:
+        raise _usage_exit("--only-sessions needs --session-dir")
+    if frames_corpus is not None and frames_version is None:
+        raise _usage_exit("--frames-corpus needs --frames-version")
     _prepare_ltr()
     settings = get_settings()
     _heavy_job_notice("retrain", None, settings)
     from robosearch.ltr.retrain import RetrainRequest
     from robosearch.ltr.retrain import retrain as run_retrain
 
-    with _promotion_errors():
+    with _promotion_errors(scope=profile):
         result = run_retrain(
             settings,
             RetrainRequest(
@@ -2709,7 +2847,15 @@ def retrain(
                 real_traffic=real_traffic,
                 eta_report=None if eta_report is None else eta_report.expanduser().resolve(),
                 negative_control=negative_control,
+                exclude_description_queries=leave_out_description,
+                frames_version=frames_version,
+                frames_corpus=frames_corpus,
+                only_sessions=only_sessions,
             ),
+            no_null_ensemble=no_null_ensemble,
+            trainer_config_path=None
+            if trainer_config is None
+            else trainer_config.expanduser().resolve(),
         )
     _echo_lines(result.lines())
     typer.echo(f"report: {_rel_to_data(settings, result.report_path)}")
@@ -2724,6 +2870,7 @@ def promote_init() -> None:
 
     Points them at the published models of the ship config's evidence run. Until this has run the
     shipped profiles serve the RRF order. All or nothing: any problem refuses the whole command.
+    A profile served by RRF only (schemas/scope.py, ADR-0019 D-2) is skipped with a notice.
     """
     _prepare_ltr()
     settings = get_settings()
@@ -2752,13 +2899,15 @@ def promote_rollback(
 ) -> None:
     """Restore the previous pointer state, or the RRF order (ADR-0013 D-7, D-13.7).
 
-    No gate is run and nothing is deleted. Restart the server to apply it.
+    No gate is run and nothing is deleted. Restart the server to apply it. For a profile served by
+    RRF only (schemas/scope.py, ADR-0019 D-2) only --to-rrf is allowed; any rollback that could
+    restore a model is refused with exit 2 and nothing is written.
     """
     _prepare_ltr()
     settings = get_settings()
     from robosearch.ltr.promotion import rollback
 
-    with _promotion_errors():
+    with _promotion_errors(scope=None if to_rrf else profile):
         outcome = rollback(settings, profile, to_rrf=to_rrf, restore_demoted=restore_demoted)
     _finish_outcome(outcome)
 
@@ -2779,13 +2928,14 @@ def promote_share(
     """Start, change or end the A/B experiment of a profile (ADR-0013 D-11).
 
     The control is the experiment's control, else the previously served version, else RRF. Restart
-    the server to apply it.
+    the server to apply it. Refused (exit 2, nothing written) for a profile served by RRF only
+    (schemas/scope.py, ADR-0019 D-2).
     """
     _prepare_ltr()
     settings = get_settings()
     from robosearch.ltr.promotion import set_share
 
-    with _promotion_errors():
+    with _promotion_errors(scope=profile):
         outcome = set_share(settings, profile, share_bp)
     _finish_outcome(outcome)
 
@@ -2821,8 +2971,9 @@ def promote_run(
     This is the only command that can promote a model, and it DEMOTES a served model that is not
     PASS on the fresh set to the RRF order. Each new (candidate, served models) pair uses one of
     the set's looks. Exit codes: 0 done (promote or refuse), 3 a served model was demoted, 4
-    rejected, incomplete or a served model not evaluable. Heavy (embedders, the judge model, the
-    index); run it as:
+    rejected, incomplete or a served model not evaluable; 2 a usage error, including a profile
+    served by RRF only (schemas/scope.py, ADR-0019 D-2), also with --negative-control, for which
+    nothing is written. Heavy (embedders, the judge model, the index); run it as:
 
     \b
     OMP_NUM_THREADS=1 uv run python scripts/heavy_lock.py -- robosearch promote run ...
@@ -2832,7 +2983,7 @@ def promote_run(
     _heavy_job_notice("promote run", None, settings)
     from robosearch.ltr.promotion import PromoteRequest, run_promotion
 
-    with _promotion_errors():
+    with _promotion_errors(scope=profile):
         outcome = run_promotion(
             settings,
             PromoteRequest(

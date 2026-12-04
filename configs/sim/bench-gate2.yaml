@@ -1,0 +1,31 @@
+# Second fresh evaluation corpus of the Phase 4 promotion gate (ADR-0019 D-10). A copy of
+# bench-gate.yaml with its own name and run seed; nothing else differs. It is never used for
+# training: its run seed differs from every other corpus (1001 to 1004 and 4001), so no
+# reproducibility key is shared with bench-medium (burned) or bench-gate (set 96a199396138c6d9,
+# closed). The index built from it is named bench-gate2 too. A set is used for at most 3 looks per
+# profile (ADR-0019 D-10 limits this one to a single counted look); a later set needs a new name
+# and a new run seed.
+name: bench-gate2
+description: "bench-gate2: 600 fresh episodes (60 rendered) for the Phase 4 promotion gate only"
+
+pass1:
+  dr_spec: configs/sim/dr/default.yaml
+  robot_models: [franka_panda, ur5e_2f85]
+  task_types: [pick_and_place, lift_and_hold_with_disturbance]
+  n_episodes: 600
+  run_seed: 5001        # pinned; must differ from 1001 to 1004 and 4001 (ADR-0019 D-10)
+  shard_size: 8
+  catalog_batch_size: 32
+
+pass2:
+  selection:
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40

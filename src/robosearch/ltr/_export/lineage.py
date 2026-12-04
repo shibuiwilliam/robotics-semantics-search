@@ -14,6 +14,13 @@ gate finds the twin) and ``negative_control`` (the label-shuffle seed of a D-10.
 ``tier3.training_rows`` (optional, additive) names the logged rows the Tier 3 part was trained on,
 for the D-10 item 1 parity check. When absent it is left out of the file and of the seal, so a
 lineage written without it keeps its bytes and its ``lineage_sha256``.
+
+ADR-0019 adds two more optional top-level fields with the same rule (left out of the file and of
+the seal when empty / absent, so every older lineage keeps its bytes and seal):
+``training_exclusion`` (the sorted features ``trainer.yaml`` removed from every model of the run:
+the full model's mask, and part of the twin's mask, D-7) and ``null_ensemble_sha256`` (sha256 of
+the ``nulls.json`` bytes of the candidate's label-shuffled null ensemble, D-3; only on the
+``full`` variant of a candidate).
 """
 
 from __future__ import annotations
@@ -137,6 +144,8 @@ class Lineage(_Frozen):
     tier3: Tier3Lineage
     config_sha256s: dict[str, _Sha]
     negative_control: NegativeControlInfo | None
+    training_exclusion: tuple[_NonEmpty, ...] = ()
+    null_ensemble_sha256: _Sha | None = None
     lineage_sha256: _Sha
 
     @model_validator(mode="after")
@@ -145,6 +154,7 @@ class Lineage(_Frozen):
             ("episode_ids", self.episode_ids),
             ("query_hashes", self.query_hashes),
             ("training_corpora", self.training_corpora),
+            ("training_exclusion", self.training_exclusion),
         ):
             if list(values) != sorted(set(values)):
                 raise ValueError(f"{name} must be sorted and unique")
@@ -155,6 +165,10 @@ class Lineage(_Frozen):
         body = self.model_dump(mode="json", by_alias=True)
         if self.tier3.training_rows is None:
             del body["tier3"]["training_rows"]
+        if not self.training_exclusion:
+            del body["training_exclusion"]
+        if self.null_ensemble_sha256 is None:
+            del body["null_ensemble_sha256"]
         return body
 
     def _body(self) -> dict[str, Any]:

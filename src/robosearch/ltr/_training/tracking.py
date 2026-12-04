@@ -27,7 +27,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -155,7 +155,8 @@ def log_run(
         "feature_spec_hash": model.spec_hash,
         "dataset_fingerprint": model.dataset_fingerprint,
         "trainer_config_sha256": model.config_sha256,
-        "leakage_mask": ",".join(model.mask) or "none",
+        "leakage_mask": ",".join(model.mask) or "none",  # every feature the model never saw
+        "training_exclusion": ",".join(cfg.exclusion_for(model.profile)) or "none",
         "n_used_features": str(len(model.used_features)),
         "n_rows": str(ts.n_rows),
         "stopped_by_budget": str(model.stopped_by_budget),
@@ -257,13 +258,16 @@ def tag_run_of_model(
     dataset_fingerprint: str | None,
     tags: Mapping[str, str],
     tracking_uri: str | None = None,
+    training_exclusion: Sequence[str] = (),
 ) -> str:
     """Set ``tags`` on the ONE run of a model; returns ``tagged:<run id>``, ``not_found`` or
     ``ambiguous``.
 
     The run is found by the ``robosearch.model_sha256`` tag, else by the dataset fingerprint with
-    an empty leakage mask in the profile's experiment. Nothing is tagged unless exactly one run
-    matches. Store errors propagate (the caller reports them).
+    the mask of a FULL model in the profile's experiment: empty, or ``training_exclusion`` (the
+    features ``trainer.yaml`` removes, ADR-0019 D-7) when the candidate's lineage names one.
+    Nothing is tagged unless exactly one run matches. Store errors propagate (the caller reports
+    them).
     """
     if not re.fullmatch(r"[0-9a-f]{64}", model_sha256):
         raise ValueError("model_sha256 must be 64 hex characters")
@@ -271,6 +275,9 @@ def tag_run_of_model(
         raise ValueError("dataset_fingerprint must be hex")
     checked = dict(tags)
     _check_no_paths(checked)
+    full_mask = ",".join(sorted(training_exclusion)) or "none"
+    if not re.fullmatch(r"[a-z0-9_,]+", full_mask):
+        raise ValueError("training_exclusion must hold feature names")
     uri = _resolve_uri(cfg, tracking_uri)
     with _file_store_opt_in(uri):
         client = _client(uri)
@@ -287,7 +294,7 @@ def tag_run_of_model(
         if not runs and dataset_fingerprint is not None:
             runs = search(
                 f"params.dataset_fingerprint = '{dataset_fingerprint}' "
-                "and params.leakage_mask = 'none'"
+                f"and params.leakage_mask = '{full_mask}'"
             )
         if not runs:
             return "not_found"

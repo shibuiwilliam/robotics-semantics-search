@@ -27,7 +27,7 @@ from robosearch.ltr._promotion.resolve import (
 from robosearch.ltr.ranker import LTRReranker, model_version_of
 from robosearch.schemas import RankingProfile
 
-from .test_promotion_support import ANOMALY, SCENE, GateWorld
+from .test_promotion_support import ANOMALY, MINING, SCENE, GateWorld
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +66,8 @@ def test_without_pointers_everything_serves_rrf(world: GateWorld) -> None:
     assert codes == {
         "scene_discovery": "rrf_fallback",
         "sensor_anomaly_debug": "not_promoted",
-        "training_data_mining": "not_promoted",
+        # ADR-0019 D-2 changes this row: mining leaves the model line, whatever the pointer says
+        "training_data_mining": "rrf_only",
         "sim_config_match": "rrf_fallback",
     }
     assert loaded.served_models() == {} and loaded.control_models() == {}
@@ -88,7 +89,9 @@ def test_row1_no_ship_config_wins_over_everything(world: GateWorld) -> None:
     world.paths.pointer(SCENE).parent.mkdir(parents=True, exist_ok=True)
     world.paths.pointer(SCENE).write_bytes(b"junk")
     loaded = resolve_serving(world.paths.models, ship=None, ship_error="ship.yaml is invalid")
-    assert {r.served.skip_code for r in loaded.profiles.values()} == {"ship_config"}
+    # ADR-0019 D-2: mining is rrf_only even when the ship config is unusable
+    codes = {p: r.served.skip_code for p, r in loaded.profiles.items()}
+    assert codes.pop(MINING) == "rrf_only" and set(codes.values()) == {"ship_config"}
     assert loaded.served_models() == {} and loaded.ship_error == "ship.yaml is invalid"
     assert "ship.yaml is invalid" in (loaded.profiles[ANOMALY].served.reason or "")
 
@@ -262,3 +265,50 @@ def test_status_never_evaluated_restored_and_restart(world: GateWorld) -> None:
     assert gone.pointer == "absent" and gone.restart_required
     scene = read_serving_status(loaded, ledger_path=world.paths.ledger)[SCENE]
     assert not scene.restart_required and scene.served.fresh_status is None
+
+
+# ------------------------------------------------- the training exclusion (ADR-0019 D-7)
+R1 = ("has_robot_emb", "has_video_emb")
+
+
+def _serve_with_exclusion(world: GateWorld) -> str:
+    """Point ``served`` at a model trained with exclusion R1 (its lineage is published with it)."""
+    block = world.block_of(ANOMALY, world.candidate("strong", exclusion=R1), _evidence(True))
+    _write(world, build_pointer(ANOMALY, "promotion", served=block))
+    return block.version
+
+
+def test_a_model_whose_lineage_records_its_mask_as_the_exclusion_is_served(
+    world: GateWorld,
+) -> None:
+    version = _serve_with_exclusion(world)
+    arm = resolve_serving(world.paths.models, ship=world.ship).profiles[ANOMALY].served
+    assert arm.model is not None and arm.version == version and arm.skip_code is None
+    assert arm.model.mask == R1
+
+
+def _drop_lineage(world: GateWorld, version: str) -> None:
+    (world.paths.models / ANOMALY.value / version / "lineage.json").unlink()
+
+
+def _garble_lineage(world: GateWorld, version: str) -> None:
+    path = world.paths.models / ANOMALY.value / version / "lineage.json"
+    path.write_text(path.read_text().replace('"alpha": ', '"alpha": 1'), encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", [_drop_lineage, _garble_lineage])
+def test_a_mask_that_is_not_the_lineage_exclusion_makes_the_pointer_invalid(
+    world: GateWorld, damage: Callable[[GateWorld, str], None]
+) -> None:
+    """D-7 lists the serving resolver among the loaders that require full mask = lineage
+    exclusion: without a lineage the exclusion is empty, so a masked model cannot be served; an
+    altered lineage verifies nothing."""
+    version = _serve_with_exclusion(world)
+    damage(world, version)
+    loaded = resolve_serving(world.paths.models, ship=world.ship).profiles[ANOMALY]
+    assert (loaded.served.model, loaded.served.skip_code) == (None, "pointer_invalid")
+    assert loaded.pointer_status == "invalid"
+    assert "training exclusion" in (loaded.served.reason or "") or "lineage" in (
+        loaded.served.reason or ""
+    )
+    assert str(world.data) not in (loaded.served.reason or "")

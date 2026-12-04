@@ -440,10 +440,10 @@ def test_every_reranker_construction_the_probe_included_gets_the_backend_scorer(
 ) -> None:
     """A rejected treatment model forces the per-model probe; an experiment forces both arms."""
     from robosearch.ltr import ranker as ranker_module
-    from tests.unit.api.phase3_support import TRAINING, start_experiment
+    from tests.unit.api.phase3_support import SCENE, gate_evidence, start_experiment
 
     start_experiment(settings, SENSOR, share_bp=5000)
-    promote(settings, TRAINING)
+    promote(settings, SCENE, evidence=gate_evidence())  # served: a fallback under a fresh PASS
     declared: list[object] = []
     original_init = LTRReranker.__init__
     original_verify = ranker_module._verify_model  # pyright: ignore[reportPrivateUsage]
@@ -453,7 +453,7 @@ def test_every_reranker_construction_the_probe_included_gets_the_backend_scorer(
         original_init(self, *args, **kwargs)
 
     def verify(profile: RankingProfile, model: TrainedModel) -> None:
-        if profile is TRAINING:
+        if profile is SCENE:
             raise RankerConfigError("rejected for the test")
         original_verify(profile, model)
 
@@ -464,7 +464,7 @@ def test_every_reranker_construction_the_probe_included_gets_the_backend_scorer(
     )
     body = serve_one_search(settings, config=CONFIG)
     skipped = {(m["profile"], m["arm"]): m for m in body["serving"]["reranker"]["skipped_models"]}
-    assert skipped[(TRAINING.value, "served")]["reason"] == "rejected for the test"
+    assert skipped[(SCENE.value, "served")]["reason"] == "rejected for the test"
     assert _serving_modes(body)[SENSOR.value] == "model"
     # treatment (failed attempt, probes of both its models, rebuild) and control
     assert len(declared) >= 5

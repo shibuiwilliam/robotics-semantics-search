@@ -1,5 +1,6 @@
 # Promotion gate, gate sets, looks and automatic demotion (ADR-0013 D-7 to D-14; CLAUDE.md 3.2
-# step 6). Loaded and validated by robosearch.ltr._promotion.config.load_promotion_config and pinned
+# step 6). ADR-0019 (second Phase 4 iteration) only makes it STRICTER: condition Z (null_models),
+# one counted look per set and profile, bench-gate burned. Loaded and validated by robosearch.ltr._promotion.config.load_promotion_config and pinned
 # by tests/unit/ltr/test_promotion_config.py.
 #
 # FIXED BEFORE ANY PHASE 4 RESULT: every threshold below is the ADR-0013 value. The loader REFUSES a
@@ -41,15 +42,31 @@ bootstrap:
   seed_prefix_incumbent: 1
 
 # Looks (D-9): distinct (candidate, served models, rule config) per (eval_set_id, profile).
+# ADR-0019 D-3: one counted look (was 3); the loader refuses 2 or 3.
 looks:
-  max_per_set_and_profile: 3
+  max_per_set_and_profile: 1
+
+# Condition Z (ADR-0019 D-3): the candidate must beat 99 label-shuffled models and 99 random
+# orderings on Tier 1 of the gate set (rank test AND the lower bound of the 95 % cluster-bootstrap
+# interval of the paired gain). Loader bounds: sizes >= 99, seed bases and the bootstrap prefix
+# literal, the interval bound can only rise. Z is applied only to a run whose report records this
+# section (older reports replay without it).
+null_models:
+  n_shuffled: 99
+  shuffled_seed_base: 20000
+  n_random: 99
+  random_seed_base: 30000
+  ci_lower_bound_gt: 0.0
+  bootstrap_seed_prefix: 2
 
 # Fresh gate sets (D-9 rules 1 to 4), enforced at registration.
 gate_set:
   min_episodes: 400
   min_tier2_queries_per_profile: 40
   min_tier2_twin_pairs_per_profile: 20
-  burned_corpora: [bench-medium]          # five G3 test looks and all Phase 3 training
+  # bench-medium: five G3 test looks and all Phase 3 training; bench-gate: the first gate set
+  # (96a199396138c6d9), closed and burned by ADR-0019 D-10. The loader requires both.
+  burned_corpora: [bench-medium, bench-gate]
   training_run_seeds: [1003]              # configs/sim/bench-medium.yaml run_seed
   collection_seed: 42                     # the Tier 1 seed of a gate set must differ
   judge_partition_id: "mlx-community-Qwen2.5-7B-Instruct-4bit__c26a38f6a37d0a51__tier2-judge-v2s__aff82cd2__8cdc0dc01f"   # ADR-0011

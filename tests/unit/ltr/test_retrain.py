@@ -22,6 +22,7 @@ from robosearch.ltr._collect.frames import BuiltFrames, write_frames
 from robosearch.ltr._export.lineage import read_lineage
 from robosearch.ltr._labels.queries import LabeledQuery, QueryIntent
 from robosearch.ltr._labels.tier1_splits import Split
+from robosearch.ltr._nulls import DEFAULT_SPEC, NullSpec
 from robosearch.ltr._promotion.errors import (
     LedgerUnreadableError,
     PromotionRefusedError,
@@ -257,6 +258,7 @@ def _record_events(world: GateWorld, events: list[FeedbackEvent]) -> None:
 def _retrain(world: GateWorld, request: RetrainRequest, **kw: Any) -> Any:
     kw.setdefault("tier3_config", _tier3())
     kw.setdefault("log_mlflow", False)
+    kw.setdefault("no_null_ensemble", True)  # the ensemble has its own tests (test_retrain_options)
     return retrain(
         world.settings,
         request,
@@ -623,13 +625,25 @@ def test_the_tier1_frames_follow_the_incumbent(
 
 # ------------------------------------------------------------------------------ the chain
 def test_demotion_then_retrain_then_promotion_and_a_refused_negative_control(
-    world: GateWorld, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # ADR-0019 D-3: the gate rejects a candidate without a verified null ensemble, so this chain
+    # retrains WITH a real label-shuffled ensemble (built and published by ``retrain`` itself) and
+    # the gate verifies it. ``retrain`` builds the sizes of the promotion config it is given, here
+    # the world's (3 per family, like every other planted candidate). Not the committed 99: on the
+    # planted gate pools the near-noiseless ``cos_text_caption`` column saturates MRR at 1.0 for
+    # any model with one positive split on it, so 4 of 99 real label-shuffled members tie the
+    # candidate's MRR of 1.0 and the strict rank test cannot pass (a property of the planted
+    # evaluator, not of retrain). The negative control needs none.
+    world = GateWorld(tmp_path)
+    spec = NullSpec(n_shuffled=world.n_null, n_random=world.n_null)
+    assert spec.shuffled_seeds[0] == DEFAULT_SPEC.shuffled_seed_base  # only the count differs
     world.bootstrap("bad")
     corpus = make_corpus(world, monkeypatch)
     assert world.promote(world.candidate("noise"), world.register(1)).exit_code == 3
-    result = _retrain(world, _request(negative_control=True))
+    result = _retrain(world, _request(negative_control=True), no_null_ensemble=False)
     assert result.status == "ok", result.report
+    assert result.report["null_ensemble"]["n_shuffled"] == spec.n_shuffled
     candidate, control = result.candidate, result.negative_control
     assert candidate is not None and control is not None
     assert result.report["tier1"]["incumbent"] == "rrf"  # a demoted profile
@@ -641,12 +655,16 @@ def test_demotion_then_retrain_then_promotion_and_a_refused_negative_control(
     assert marked.negative_control.shuffle_seed == world.config.negative_control.shuffle_seed
     assert marked.episode_ids == plain.episode_ids  # the same data
     assert corpus.inputs.impressions
+    assert plain.null_ensemble_sha256 is not None and candidate.null_ensemble_sha256 is not None
+    assert marked.null_ensemble_sha256 is None  # the negative control has no ensemble
 
     fresh = world.register(2)
     out = world.promote(candidate.version, fresh)
     assert (out.candidate_decision, out.action, out.exit_code) == ("promote", "promotion", 0), (
         out.reasons
     )
+    z_names = {"Z.shuffled.ndcg@10", "Z.shuffled.mrr", "Z.random.ndcg@10", "Z.random.mrr"}
+    assert z_names <= {cid for cid, ok, _ in out.conditions if ok}  # Z ran on the real ensemble
     served = resolve_serving(world.paths.models, ship=world.ship).profiles[ANOMALY].served
     assert served.version == candidate.version and served.model is not None
     before = world.pointer_bytes()
@@ -654,6 +672,7 @@ def test_demotion_then_retrain_then_promotion_and_a_refused_negative_control(
     assert (refused.kind, refused.satisfies_promote_rule) == ("negative_control", False), (
         refused.reasons
     )
+    assert not {cid for cid, _, _ in refused.conditions} & z_names  # judged without Z
     assert world.pointer_bytes() == before
     # the next retrain mixes the frames recorded in the promoted model's lineage
     source = tier1_source(world.settings, ANOMALY, world.ship)

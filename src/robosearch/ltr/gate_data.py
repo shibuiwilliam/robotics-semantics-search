@@ -1,7 +1,9 @@
 """The data of a fresh gate set: Tier 1 build and Tier 2 file check (ADR-0013 D-9; task P4-10).
 
 L5 facade and command line. Both steps come BEFORE ``eval gate-set register``; neither registers,
-scores or changes anything that exists. Settings: ``configs/ltr/gate_data.yaml``.
+scores or changes anything that exists. Settings: ``configs/ltr/gate_data.yaml`` (since ADR-0019
+D-10: corpus and index ``bench-gate2``, Tier 1 seed 5101, Tier 2 ``gate-v2``; ``smoke-runtime`` on
+the clone ``bench-medium-i2``, never the frozen ``bench-medium`` index).
 
 ``tier1`` writes ``<data_dir>/labels/tier1/<corpus>/<version>/`` (create only; pool scope = the
 whole corpus, its own Tier 1 seed). The gate corpus must be built and annotated. No model weights
@@ -13,7 +15,7 @@ are loaded; run it under the heavy lock when other jobs share the machine::
 ``check-tier2`` validates a candidate Tier 2 query file (read only, light)::
 
     uv run --no-sync python -m robosearch.ltr.gate_data check-tier2 \\
-        [--queries labels/tier2/queries/gate-v1/queries.yaml]
+        [--queries labels/tier2/queries/gate-v2/queries.yaml]
 
 ``smoke-runtime`` (heavy; BEFORE a counted look) loads the search stack on a few queries of a
 burned corpus, scores with LightGBM and loads the local judge for a couple of pairs, to find

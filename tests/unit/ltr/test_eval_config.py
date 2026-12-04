@@ -83,15 +83,86 @@ def test_targets_and_latency_protocol_are_pinned() -> None:
     lat = cfg.latency
     assert (lat.min_samples, lat.min_passes, lat.production_top_k) == (100, 2, 20)
     assert lat.percentile_method == "higher"
-    assert lat.max_load_avg_start == 2.0
+    assert lat.max_load_avg_start == 2.0  # the adr-0009-load limit did not move (ADR-0020)
     assert lat.dtw_min_candidates == 200
-    # the bounded settle wait (operational; it changes no validity rule)
-    assert (lat.settle_max_wait_sec, lat.settle_poll_sec) == (300.0, 5.0)
+    # the bounded wait for the preconditions (ADR-0020 item 3: raised from 300 to 1800 s)
+    assert (lat.settle_max_wait_sec, lat.settle_poll_sec) == (1800.0, 5.0)
     # the judgments of the evidence run p3-eval-cf330fdf543c
     assert cfg.inputs.tier2.qrels_dir == "labels/tier2/qrels/v5"
     assert cfg.inputs.tier2.queries_sha256 == (
         "8a4530259ab1b8b6e7a7322ff3be835eb75506883592be87b881504f1beac0b2"
     )
+
+
+def test_the_adr_0020_validity_keys_are_pinned() -> None:
+    """ADR-0020 (option B, D-060): the new keys; no target and no load limit moved."""
+    lat = load_eval_config().latency
+    assert lat.validity_rule == "adr-0020-v1"
+    assert lat.accepted_validity_rules == ("adr-0009-load", "adr-0020-v1")
+    hc = lat.host_cpu
+    assert hc.sample_interval_sec == 1.0
+    assert hc.pre_window_sec == 60.0
+    assert hc.max_host_busy_mean == 0.40  # D-061 (ADR-0020 proposed 0.25)
+    assert hc.min_sample_coverage == 0.90
+    assert hc.excluded_process_patterns == ("pytest",)
+    assert (hc.expected_samples(), hc.min_samples()) == (60, 54)  # 54 of 60
+    assert lat.max_load_avg_start == 2.0
+
+
+def test_the_validity_rule_names_are_the_gate_rules() -> None:
+    import typing
+
+    from robosearch.ltr._eval.config import VALIDITY_RULE_NAMES, ValidityRule
+    from robosearch.ltr._eval.latency_gate import VALIDITY_LEGACY, VALIDITY_V1
+
+    assert typing.get_args(ValidityRule) == VALIDITY_RULE_NAMES == (VALIDITY_LEGACY, VALIDITY_V1)
+
+
+def _latency_variant(tmp_path: Path, **over: object) -> Path:
+    raw = yaml.safe_load(default_eval_config_path().read_text(encoding="utf-8"))
+    for dotted, value in over.items():
+        node = raw["latency"]
+        *parents, leaf = dotted.split("__")
+        for name in parents:
+            node = node[name]
+        node[leaf] = value
+    path = tmp_path / "eval.yaml"
+    path.write_text(_dump(raw), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"validity_rule": "adr-9999"},
+        {"accepted_validity_rules": ["adr-0009-load"]},  # the rule in force must be accepted
+        {"accepted_validity_rules": []},
+        {"accepted_validity_rules": ["adr-0020-v1", "adr-0020-v1"]},
+        {"accepted_validity_rules": ["adr-0020-v1", "adr-0020-v2"]},
+        {"host_cpu__max_host_busy_mean": 0.0},
+        {"host_cpu__max_host_busy_mean": 1.01},
+        {"host_cpu__min_sample_coverage": 0.0},
+        {"host_cpu__min_sample_coverage": 1.5},
+        {"host_cpu__sample_interval_sec": 0.0},
+        {"host_cpu__sample_interval_sec": 5.5},
+        {"host_cpu__pre_window_sec": 9.0},
+        {"host_cpu__pre_window_sec": 601.0},
+        {"host_cpu__excluded_process_patterns": []},
+        {"host_cpu__excluded_process_patterns": [""]},
+        {"host_cpu__surprise": 1},
+        {"settle_max_wait_sec": 3601.0},  # the loader bound of 3600 is unchanged
+    ],
+)
+def test_out_of_bounds_validity_settings_are_rejected(
+    tmp_path: Path, over: dict[str, object]
+) -> None:
+    with pytest.raises(EvalConfigError):
+        load_eval_config(_latency_variant(tmp_path, **over))
+
+
+def test_the_legacy_rule_may_be_configured(tmp_path: Path) -> None:
+    cfg = load_eval_config(_latency_variant(tmp_path, validity_rule="adr-0009-load"))
+    assert cfg.latency.validity_rule == "adr-0009-load"
 
 
 def test_the_settings_block_has_the_adr_keys() -> None:

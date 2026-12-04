@@ -145,6 +145,7 @@ from .raw import (
     SaxField,
 )
 from .recall import RecallRequest
+from .scope import G4_PROFILES, RRF_ONLY_PROFILES
 from .scoring import (
     LEXICAL_SCORER_TANTIVY,
     LEXICAL_SCORER_VESPA,
@@ -213,6 +214,7 @@ __all__ = [
     "FEEDBACK_SCHEMA_VERSION",
     "FILTERABLE_FIELDS",
     "FILTER_ENUM_VALUES",
+    "G4_PROFILES",
     "GIT_COMMIT_PATTERN",
     "INT32_MAX",
     "ITEM_STATIC_FEATURE_SOURCES",
@@ -239,6 +241,7 @@ __all__ = [
     "PLATFORM_PATTERN",
     "PRESENCE_FLAG_OF",
     "QUERY_ID_PATTERN",
+    "RRF_ONLY_PROFILES",
     "SAX_COMPONENT_KEY",
     "SAX_SOURCE_CHANNEL",
     "SAX_TOKEN_PATTERN",

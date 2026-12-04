@@ -358,12 +358,14 @@ ModelSkipCode = Literal[
     "demoted",
     "rrf_fallback",
     "not_promoted",
+    "rrf_only",
     "rejected",
     "ltr_unavailable",
 ]
 """Why an arm serves the RRF order. The first five are those of the pointer resolver (ADR-0013
-D-7); ``rejected``: the reranker refused the resolved model; ``ltr_unavailable``: the LTR wiring
-failed as a whole."""
+D-7); ``rrf_only``: the profile is in ``schemas.RRF_ONLY_PROFILES`` and serves the default quality
+filter plus RRF whatever the ship config and the pointer say (ADR-0019 D-2); ``rejected``: the
+reranker refused the resolved model; ``ltr_unavailable``: the LTR wiring failed as a whole."""
 
 
 class SkippedModelHealth(BaseModel):

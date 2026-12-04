@@ -36,6 +36,7 @@ from robosearch.ltr._labels.tier1_splits import SPLITS, Split
 from robosearch.ltr._training.config import (
     LGBMParams,
     TrainerConfig,
+    config_payload,
     config_sha256,
     resolve_num_threads,
 )
@@ -121,9 +122,7 @@ class TrainedModel:
             "mask": list(self.mask),
             "feature_spec_hash": self.spec_hash,
             "objective": self.config.objective,
-            "trainer_config": self.config.model_dump(
-                mode="json", exclude={"mlflow"}
-            ),  # store path: not a training knob
+            "trainer_config": config_payload(self.config),  # no mlflow store path
             "trainer_config_sha256": self.config_sha256,
             "dataset_fingerprint": self.dataset_fingerprint,
             "seed": self.seed,
@@ -329,12 +328,15 @@ def train_profile(
 
     ``feature_mask`` lists features set aside (columns dropped before fitting; ``predict`` still
     takes the full FEATURE_SPEC matrix): the leakage-ablation run of the label-leakage guard
-    (CLAUDE.md 4.6). Raises :class:`SplitLeakError` if the split is not leak-free and
-    :class:`TrainingSetError` if train or val has no rows.
+    (CLAUDE.md 4.6). The profile's training exclusion (``cfg.feature_exclusions``, ADR-0019 D-7)
+    is always added, so the model's ``mask`` is the union of both; the full model's mask is
+    therefore the exclusion and the twin's is exclusion plus ablation. Raises
+    :class:`SplitLeakError` if the split is not leak-free and :class:`TrainingSetError` if train or
+    val has no rows.
     """
     started = time.monotonic()
     assert_no_episode_leak(ts)
-    mask = _validate_mask(feature_mask)
+    mask = _validate_mask((*feature_mask, *cfg.exclusion_for(profile)))
     used = tuple(f for f in feature_names() if f not in mask)
     cols = [feature_names().index(f) for f in used]
     tr, va = ts.select(ts.split_mask("train")), ts.select(ts.split_mask("val"))
@@ -458,7 +460,9 @@ def train_with_ablation(
 
     ``mask`` defaults to the label-leakage report's ablation mask of the profile
     (``ablation_feature_mask``); an empty mask means the report found no direct leak and the
-    ``masked`` model is the ``full`` one.
+    ``masked`` model is the ``full`` one. ``AblationResult.mask`` is the ablation mask itself;
+    a training exclusion of ``cfg`` is applied to both models by :func:`train_profile` (the
+    twin's own mask is then exclusion union ablation).
     """
     chosen = tuple(sorted(ablation_feature_mask(profile))) if mask is None else tuple(mask)
     full = train_profile(ts, profile, cfg)

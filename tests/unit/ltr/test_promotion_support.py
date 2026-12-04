@@ -9,7 +9,13 @@ bootstrap incumbents; the gate runs through ``run_promotion`` with a planted eva
   ``bad`` prefers LOW grades, ``noise`` learned from a column unrelated to the grade, ``relearn``
   reads a column of the anomaly ablation mask (so its masked twin ranks exactly like RRF);
 * the evaluator ranks the planted pools with ``model.predict``, so decisions follow from the
-  models, deterministically (a resume or replay sees the same lists).
+  models, deterministically (a resume or replay sees the same lists);
+* ADR-0019: every candidate that is not a negative control carries a REAL label-shuffled null
+  ensemble (built by ``build_null_ensemble`` on the planted training set and published beside the
+  candidate exactly as ``retrain`` does). The world uses ``n_null`` members per family (default 3,
+  set on the world's own config by ``model_copy``, which bypasses the loader's ``>= 99`` bound) so
+  that the many gate tests stay fast; the Z tests of ``test_promotion_z*.py`` use 99. The world's
+  config also keeps the ADR-0013 look budget of 3 (the committed value is 1; pinned separately).
 """
 
 from __future__ import annotations
@@ -32,7 +38,14 @@ from robosearch.ltr._eval.scoring import QueryRecord, RankedList
 from robosearch.ltr._export.lineage import LINEAGE_FILE, Lineage
 from robosearch.ltr._export.publish import publish_model_dir
 from robosearch.ltr._labels.leakage import ablation_feature_mask
-from robosearch.ltr._promotion.artifacts import dtw_config_sha256
+from robosearch.ltr._nulls import (
+    NullEnsemble,
+    NullSpec,
+    build_null_ensemble,
+    publish_null_ensemble,
+    random_scores,
+)
+from robosearch.ltr._promotion.artifacts import TRAINER_KEY, dtw_config_sha256
 from robosearch.ltr._promotion.config import PromotionConfig, load_promotion_config
 from robosearch.ltr._promotion.evaluator import EvaluationRequest, GateRecords
 from robosearch.ltr._promotion.gate_sets import (
@@ -60,6 +73,7 @@ from robosearch.ltr._promotion.run import (
     PromoteRequest,
     run_promotion,
 )
+from robosearch.ltr._training.config import config_sha256 as trainer_sha256
 from robosearch.ltr.exporter import ModelManifest, export_model_dir
 from robosearch.ltr.ship import ShipConfig, load_ship_config
 from robosearch.ltr.trainer import (
@@ -90,6 +104,7 @@ RULE: Final[int] = _NAMES.index("event_jaccard")  # in the anomaly ablation mask
 RRF: Final[int] = _NAMES.index("rrf_rank_score")
 GRADE_P: Final[tuple[float, ...]] = (0.45, 0.15, 0.15, 0.13, 0.12)
 POOL: Final[int] = 20
+_KIND_CYCLE: Final[tuple[str, ...]] = ("event", "waveform", "event_waveform", "description")
 JUDGE_PARTITION: Final[str] = load_promotion_config().gate_set.judge_partition_id
 ABBR: Final[Mapping[str, str]] = {
     "scene_discovery": "sd",
@@ -98,6 +113,7 @@ ABBR: Final[Mapping[str, str]] = {
     "sim_config_match": "sm",
 }
 BURNED: Final[str] = "bench-medium"
+BURNED_GATE: Final[str] = "bench-gate"  # the closed first gate set; burned since ADR-0019 D-10
 
 
 def ulid(n: int) -> str:
@@ -108,8 +124,12 @@ def seg(episode: int, n: int = 0) -> str:
     return f"{ulid(episode)}:sliding_2s:{n:04d}"
 
 
-def trainer_config() -> TrainerConfig:
+def trainer_config(
+    profile: RankingProfile = ANOMALY, exclusion: tuple[str, ...] = ()
+) -> TrainerConfig:
+    """The planted trainer config; ``exclusion`` is the profile's training exclusion (D-7)."""
     return TrainerConfig(
+        feature_exclusions={profile.value: tuple(sorted(exclusion))} if exclusion else {},
         seed=5,
         num_threads=1,
         num_boost_round=25,
@@ -131,9 +151,9 @@ def planted_features(grades: NDArray[np.int64], rng: np.random.Generator) -> NDA
 
 
 @cache
-def trained(profile: RankingProfile, kind: Kind, masked: bool, seed: int = 0) -> TrainedModel:
-    """A deterministic small model of one kind (cached: LightGBM runs once per variant). The
-    full and the masked model of one ``(kind, seed)`` are trained from the SAME set."""
+def planted_training_set(profile: RankingProfile, kind: Kind, seed: int = 0) -> TrainingSet:
+    """The planted mixed training set of one ``(kind, seed)`` (the full model, the masked twin and
+    the null ensemble of that kind are all trained from it)."""
     rng = np.random.default_rng([seed, _KINDS.index(kind)])
     columns = {"strong": CLOSE, "weak": LOOSE, "bad": CLOSE, "noise": UNRELATED, "relearn": RULE}
     column = columns[kind]
@@ -153,7 +173,7 @@ def trained(profile: RankingProfile, kind: Kind, masked: bool, seed: int = 0) ->
             cols["e"].extend(f"{split}-{q}-{i}" for i in range(16))
             cols["s"].extend([split] * 16)
             cols["pre"].extend(range(1, 17))
-    ts = TrainingSet(
+    return TrainingSet(
         X=np.vstack(xs),
         y=np.asarray(cols["y"], np.int64),
         query_ids=np.asarray(cols["q"], np.str_),
@@ -161,14 +181,50 @@ def trained(profile: RankingProfile, kind: Kind, masked: bool, seed: int = 0) ->
         splits=np.asarray(cols["s"], np.str_),
         rank_pre=np.asarray(cols["pre"], np.int64),
     )
+
+
+@cache
+def trained(
+    profile: RankingProfile,
+    kind: Kind,
+    masked: bool,
+    seed: int = 0,
+    exclusion: tuple[str, ...] = (),
+) -> TrainedModel:
+    """A deterministic small model of one kind (cached: LightGBM runs once per variant). The
+    full and the masked model of one ``(kind, seed)`` are trained from the SAME set; the
+    ``exclusion`` reaches both through the trainer config (the twin's mask is then exclusion union
+    ablation, D-7)."""
+    ts = planted_training_set(profile, kind, seed)
     mask = tuple(sorted(ablation_feature_mask(profile))) if masked else ()
-    return train_profile(ts, profile, trainer_config(), feature_mask=mask)
+    return train_profile(ts, profile, trainer_config(profile, exclusion), feature_mask=mask)
+
+
+@cache
+def null_ensemble_of(
+    profile: RankingProfile,
+    kind: Kind,
+    seed: int = 0,
+    n: int = 3,
+    exclusion: tuple[str, ...] = (),
+) -> NullEnsemble:
+    """The label-shuffled null ensemble of ``(profile, kind, seed)`` with ``n`` members per family
+    (cached: ``n`` LightGBM fits)."""
+    return build_null_ensemble(
+        planted_training_set(profile, kind, seed),
+        profile,
+        trainer_config(profile, exclusion),
+        alpha=0.3,
+        spec=NullSpec(n_shuffled=n, n_random=n),
+    )
 
 
 # ------------------------------------------------------------------------------- fakes
 def gate_corpus_episodes(corpus: str) -> list[str]:
     if corpus == BURNED:
         return [ulid(i) for i in range(500)]
+    if corpus == BURNED_GATE:
+        return [ulid(9000 + i) for i in range(400)]
     number = int(corpus.rsplit("-", 1)[1])
     return [ulid(1000 * number + i) for i in range(400)]
 
@@ -198,7 +254,7 @@ class FakeSources:
 
     def _episodes(self, corpus: str) -> list[str]:
         if corpus not in self.corpora:
-            if corpus != BURNED and not corpus.startswith("gate-"):
+            if corpus not in (BURNED, BURNED_GATE) and not corpus.startswith("gate-"):
                 return []
             self.corpora[corpus] = gate_corpus_episodes(corpus)
         return self.corpora[corpus]
@@ -207,7 +263,7 @@ class FakeSources:
         return {e: self.keys.get(e, key_of(e)) for e in self._episodes(corpus)}
 
     def episode_keys(self, episode_ids: Sequence[str]) -> Mapping[str, str]:
-        known = {BURNED, *self.corpora}
+        known = {BURNED, BURNED_GATE, *self.corpora}
         everything = {e for c in known for e in self._episodes(c)}
         return {e: self.keys.get(e, key_of(e)) for e in episode_ids if e in everything}
 
@@ -251,6 +307,11 @@ class PlantedEvaluator:
     n_tier1: int = 60
     n_tier2: int = 40
     corrupt: frozenset[str] = frozenset()  # ranker names whose top items are corrupted
+    # ranker name -> the ranker whose list it returns (plants null members equal to the candidate
+    # or to RRF); "ghost" nulls return segment ids that exist in no pool and no grade table (a
+    # judge asked about them would fail), proving that null lists are never judged
+    alias: dict[str, str] = field(default_factory=lambda: {})
+    ghost_nulls: bool = False
     calls: list[EvaluationRequest] = field(default_factory=lambda: [])
     fail: Exception | None = None
 
@@ -291,6 +352,18 @@ class PlantedEvaluator:
                 scores = model.predict(x)
                 order = sorted(range(POOL), key=lambda i: (-float(scores[i]), i))
                 lists[name] = _ranked([ids[i] for i in order], ids)
+            for name, random_seed in request.random_seeds.items():
+                scores = random_scores(random_seed, [(query_id, s) for s in ids])
+                order = sorted(range(POOL), key=lambda i: (-float(scores[i]), i))
+                lists[name] = _ranked([ids[i] for i in order], ids)
+            for name, source in self.alias.items():
+                if name in lists:
+                    lists[name] = lists[source]
+            if self.ghost_nulls:
+                for name in [n for n in lists if n.startswith("null_")]:
+                    lists[name] = _ranked(
+                        [f"ghost-{name}-{j:02d}:sliding_2s:{index:04d}" for j in range(POOL)], ids
+                    )
             corrupted = {s for name in self.corrupt if name in lists for s in lists[name].ids[:3]}
             grade_of = {s: int(g) for s, g in zip(ids, grades.tolist(), strict=True)}
             for position, s in enumerate(ids):
@@ -318,6 +391,8 @@ class PlantedEvaluator:
                             s.split(":")[0] for s, g in grade_of.items() if g >= 3
                         ),
                         seed_episode=episodes[-1],
+                        lang="en" if index % 2 == 0 else "ja",
+                        kind=_KIND_CYCLE[index % len(_KIND_CYCLE)],
                     )
                 )
             else:
@@ -334,6 +409,8 @@ class PlantedEvaluator:
                         lists=lists,
                         display=plain_display,
                         lang=q.lang,
+                        # half of the Tier 2 plans have an event query (report-only diagnostics)
+                        notes=("plan:event_query",) if index % 2 == 0 else (),
                     )
                 )
         return GateRecords(
@@ -373,6 +450,7 @@ class PlantedJudge:
 @dataclass
 class RecordingTagger:
     calls: list[tuple[str, dict[str, str]]] = field(default_factory=lambda: [])
+    exclusions: list[tuple[str, ...]] = field(default_factory=lambda: [])
     fail: bool = False
 
     def __call__(
@@ -381,10 +459,12 @@ class RecordingTagger:
         model_sha256: str,
         dataset_fingerprint: str | None,
         tags: Mapping[str, str],
+        training_exclusion: Sequence[str] = (),
     ) -> str:
         if self.fail:
             raise RuntimeError("store down")
         self.calls.append((model_sha256, dict(tags)))
+        self.exclusions.append(tuple(training_exclusion))
         return "tagged:fake"
 
 
@@ -392,7 +472,8 @@ class RecordingTagger:
 class GateWorld:
     """One data directory with registered gate sets, candidates and incumbents."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, n_null: int = 3) -> None:
+        self.n_null = n_null
         self.settings = Settings(data_dir=root / "data")
         self.data = Path(self.settings.data_dir)
         self.paths = PromotionPaths.from_settings(self.settings)
@@ -405,9 +486,19 @@ class GateWorld:
                 "gate_set": base.gate_set.model_copy(
                     update={"tier2_v1_queries": "labels/tier2/queries/v1/queries.yaml",
                             "tier2_v1_queries_sha256": v1}
-                )
+                ),
+                # the planted world: ADR-0013's 3 looks and a small null ensemble (model_copy
+                # skips the loader bounds on purpose; the Z tests use the committed 99)
+                "looks": base.looks.model_copy(update={"max_per_set_and_profile": 3}),
+                "null_models": base.null_models.model_copy(
+                    update={"n_shuffled": n_null, "n_random": n_null}
+                ),
             }
         )  # fmt: skip
+        # the "committed" trainer config of this world (GateDependencies.committed_trainer): the
+        # planted config every fixture model is trained with; a test whose candidates carry a
+        # training exclusion commits the matching config (``trainer_config(profile, exclusion)``)
+        self.trainer: TrainerConfig = trainer_config()
         self.evaluator = PlantedEvaluator(self.sources)
         self.judge = PlantedJudge(self.evaluator)
         self.tagger = RecordingTagger()
@@ -461,6 +552,8 @@ class GateWorld:
         negative: bool,
         over: Mapping[str, Any],
         blocks: Mapping[str, Mapping[str, Any]],
+        extra: Mapping[str, Any] | None = None,
+        exclusion: tuple[str, ...] = (),
     ) -> bytes:
         sha = "a" * 64
         fields: dict[str, Any] = {
@@ -500,13 +593,18 @@ class GateWorld:
                 "session_manifest_sha256s": [],
                 "training_rows": training_rows(),
             },
-            "config_sha256s": {"search/dtw.yaml": dtw_config_sha256()},
+            "config_sha256s": {
+                "search/dtw.yaml": dtw_config_sha256(),
+                TRAINER_KEY: trainer_sha256(trainer_config(manifest.profile, exclusion)),
+            },
+            "training_exclusion": sorted(exclusion),
             "negative_control": {"shuffle_seed": self.config.negative_control.shuffle_seed}
             if negative
             else None,
         }
         for name, changes in blocks.items():
             fields[name] = {**fields[name], **changes}
+        fields.update(extra or {})
         fields.update(over)
         return Lineage.sealed(fields).to_json().encode()
 
@@ -522,23 +620,62 @@ class GateWorld:
         masked_root: Path | None = None,
         tier1: Mapping[str, Any] | None = None,
         tier3: Mapping[str, Any] | None = None,
+        nulls: bool | None = None,
+        n_null: int | None = None,
+        exclusion: tuple[str, ...] = (),
+        twin_mask: tuple[str, ...] | None = None,
+        twin_lineage: Mapping[str, Any] | None = None,
     ) -> str:
         """Export a candidate (and its twin) with lineage; returns the version. ``lineage``
-        replaces top-level lineage fields, ``tier1`` / ``tier3`` single fields of those blocks."""
+        replaces top-level lineage fields, ``tier1`` / ``tier3`` single fields of those blocks.
+
+        ``nulls`` (default: unless ``negative``) publishes the candidate's null ensemble
+        (``n_null`` members per family, default the world's) and names it in the lineage.
+        ``exclusion`` is the training exclusion of the run (full model, twin and nulls);
+        ``twin_mask`` replaces the twin's ablation mask (the exclusion is still added), to plant
+        a twin whose mask is not exclusion union ablation; ``twin_lineage`` replaces top-level
+        fields of the TWIN's lineage only."""
         from datetime import UTC, datetime, timedelta
 
-        full = trained(profile, kind, False, seed)
-        twin = trained(profile, kind, True, seed)
+        exclusion = tuple(sorted(exclusion))
+        full = trained(profile, kind, False, seed, exclusion)
+        twin = trained(profile, kind, True, seed, exclusion)
+        if twin_mask is not None:
+            twin = train_profile(
+                planted_training_set(profile, kind, seed),
+                profile,
+                trainer_config(profile, exclusion),
+                feature_mask=twin_mask,
+            )
         self._exports = len(list(self.data.rglob("manifest.json")))
         when = datetime(2026, 11, 29, tzinfo=UTC) + timedelta(seconds=self._exports)
         over = dict(lineage or {})
         blocks = {"tier1": dict(tier1 or {}), "tier3": dict(tier3 or {})}
         twin_sha = hashlib.sha256(twin.model_text().encode()).hexdigest()
 
+        with_nulls = (not negative) if nulls is None else nulls
+        ensemble = null_ensemble_of(profile, kind, seed, n_null or self.n_null, exclusion)
+
         def files(variant: str, other: str | None) -> Callable[[ModelManifest], dict[str, bytes]]:
-            return lambda m: {
-                LINEAGE_FILE: self._lineage(m, variant, other, negative, over, blocks)
-            }
+            def build(m: ModelManifest) -> dict[str, bytes]:
+                extra: dict[str, Any] = {}
+                if variant == "full" and with_nulls:
+                    extra["null_ensemble_sha256"] = publish_null_ensemble(
+                        ensemble,
+                        root=self.paths.candidates_null,
+                        candidate_version=m.version,
+                        candidate_model_sha256=m.model_sha256,
+                        candidate_dataset_fingerprint=m.dataset_fingerprint,
+                        created_at=when,
+                    )
+                chosen = {**over, **(twin_lineage or {})} if variant == "masked" else over
+                return {
+                    LINEAGE_FILE: self._lineage(
+                        m, variant, other, negative, chosen, blocks, extra, exclusion
+                    )
+                }
+
+            return build
 
         export_model_dir(
             twin,
@@ -578,7 +715,7 @@ class GateWorld:
         seed: int = 1,
     ) -> Pointer:
         """A served bootstrap incumbent (no lineage: exactly what ``promote init`` leaves)."""
-        version = self.candidate(kind, profile=profile, seed=seed)
+        version = self.candidate(kind, profile=profile, seed=seed, nulls=False)
         block = self.block_of(
             profile,
             version,
@@ -614,9 +751,13 @@ class GateWorld:
             "config": self.config,
             "eval_config": load_eval_config(),
             "ship": self.ship,
+            "committed_trainer": self._committed_trainer,
         }
         fields.update(over)
         return GateDependencies(**fields)
+
+    def _committed_trainer(self) -> TrainerConfig:
+        return self.trainer
 
     def promote(
         self,
@@ -626,12 +767,16 @@ class GateWorld:
         profile: RankingProfile = ANOMALY,
         share: int = 10_000,
         negative: bool = False,
+        rrf_only: frozenset[RankingProfile] = frozenset(),
         **deps: Any,
     ) -> PromoteOutcome:
+        """``rrf_only`` defaults to EMPTY here so the N5 tests (mining) keep running; the scope
+        tests pass ``RRF_ONLY_PROFILES`` (the library default) explicitly."""
         return run_promotion(
             self.settings,
             PromoteRequest(profile, version, eval_set_id, share, negative),
             dependencies=self.deps(**deps),
+            rrf_only=rrf_only,
         )
 
     def pointer(self, profile: RankingProfile = ANOMALY) -> Pointer:

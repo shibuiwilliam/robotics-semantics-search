@@ -33,10 +33,17 @@ Acceptance is explicit and never implicit:
   they were given for: the report whose ``quality`` and ``decisions`` hash to
   ``evidence_quality_digest``. Every other item stays red until the user names it.
 * Latency and DTW need a valid latency block that is evidence for this report
-  (``latency_gate``: ``latency_valid`` true, ``load_avg_start`` within the committed limit, the
-  whole query set, the served path and model, the committed budgets, a status that follows from
-  the p95): anything else FAILS (the measurement must be repeated, on a quiet machine) and cannot
-  be accepted by a deviation either.
+  (``latency_gate``: valid under its validity rule, the whole query set, the served path and
+  model, the committed budgets, a status that follows from the p95): anything else FAILS (the
+  measurement must be repeated, on a quiet machine) and cannot be accepted by a deviation either.
+* Validity rule (ADR-0020 item 7, independent of the G3 rule): each block is judged under its own
+  ``validity_rule`` (absent: ``adr-0009-load``, ``latency_valid`` and ``load_avg_start`` within the
+  committed limit, exactly as before; ``adr-0020-v1``: own heavy lock, no ``pytest`` seen, the
+  pre-window host CPU mean and sample count and ``settled``, re-checked against the committed
+  values). ``ROBOSEARCH_G3_LATENCY_VALIDITY`` (read from the ``env`` mapping, like the other
+  variables) judges every block under the named rule instead, e.g. ``adr-0009-load`` for the old
+  verdict; it must name a committed ``accepted_validity_rules`` entry, otherwise every latency item
+  fails. A rule the committed config does not accept is invalid.
 """
 
 from __future__ import annotations
@@ -65,6 +72,7 @@ from robosearch.ltr.ship import ShipConfig, load_ship_config
 __all__ = [
     "ACCEPT_CONDITIONAL_ENV",
     "ACCEPT_DEVIATIONS_ENV",
+    "LATENCY_VALIDITY_ENV",
     "PROFILES",
     "REPORT_ENV",
     "RULE_ENV",
@@ -84,6 +92,7 @@ __all__ = [
     "check_verdict",
     "effective_report",
     "evidence_matches",
+    "latency_validity_override",
     "rule_in_force",
 ]
 
@@ -91,6 +100,7 @@ REPORT_ENV: Final[str] = "ROBOSEARCH_G3_REPORT"
 RULE_ENV: Final[str] = "ROBOSEARCH_G3_RULE"
 ACCEPT_CONDITIONAL_ENV: Final[str] = "ROBOSEARCH_G3_ACCEPT_CONDITIONAL"
 ACCEPT_DEVIATIONS_ENV: Final[str] = "ROBOSEARCH_G3_ACCEPT_DEVIATIONS"
+LATENCY_VALIDITY_ENV: Final[str] = "ROBOSEARCH_G3_LATENCY_VALIDITY"
 PROFILES: Final[tuple[str, ...]] = (
     "scene_discovery",
     "sensor_anomaly_debug",
@@ -139,6 +149,24 @@ def rule_in_force(report: Mapping[str, Any], env: Mapping[str, str]) -> str:
             )
         return stored
     return requested or RULE_ADR_0009
+
+
+def latency_validity_override(env: Mapping[str, str], cfg: EvalConfig) -> str | None:
+    """The validity rule ``$ROBOSEARCH_G3_LATENCY_VALIDITY`` forces (``None``: each block's own).
+
+    Raises :class:`GateRuleError` when it names no rule of the committed
+    ``latency.accepted_validity_rules``.
+    """
+    requested = env.get(LATENCY_VALIDITY_ENV, "").strip() or None
+    if requested is None:
+        return None
+    accepted = tuple(cfg.latency.accepted_validity_rules)
+    if requested not in accepted:
+        raise GateRuleError(
+            f"{LATENCY_VALIDITY_ENV}={requested!r} is not an accepted latency validity rule; "
+            f"expected one of {list(accepted)}"
+        )
+    return requested
 
 
 def evidence_matches(report: Mapping[str, Any], ship: ShipConfig) -> bool:
@@ -361,7 +389,10 @@ def _evidence_failure(
     rule = rule_in_force(report, env)
     if rule == RULE_REV1 and ship is None:
         ship = load_ship_config()  # the COMMITTED partition, never the report's own ship block
-    invalid = validity_problems(block, cfg)
+    try:
+        invalid = validity_problems(block, cfg, force_rule=latency_validity_override(env, cfg))
+    except GateRuleError as exc:  # fail closed: an unusable override accepts nothing
+        invalid = [str(exc)]
     problems = invalid + provenance_problems(report, profile, block, rule=rule, ship=ship, cfg=cfg)
     if not invalid:
         problems += consistency

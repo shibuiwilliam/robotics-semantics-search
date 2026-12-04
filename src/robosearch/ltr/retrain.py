@@ -21,7 +21,32 @@ One call per ranking profile:
    atomically with it, and logged to MLflow with ``robosearch.stage=candidate``. Nothing under
    ``models/`` is written: serving cannot see it. ``promote run`` is the only way in;
 5. with ``negative_control`` a second candidate is trained from the same mixed set with the labels
-   shuffled within each query (seeded): the degraded model the gate must refuse.
+   shuffled within each query (seeded): the degraded model the gate must refuse;
+6. (ADR-0019 D-3) unless ``no_null_ensemble`` (development only) the label-shuffled null models
+   of the candidate (sizes and seeds of the promotion config's ``null_models``, committed: 99) are
+   trained on its mixed set and published under
+   ``models-candidates-null/<profile>/<version>/`` from inside the candidate's own atomic export,
+   so the candidate is never visible without them; its lineage names ``nulls.json`` by hash. The
+   negative control gets none.
+
+ADR-0019 scope and options (all keyword arguments, defaults keep the old behaviour):
+
+* a profile in ``rrf_only_profiles`` (default ``schemas.RRF_ONLY_PROFILES``) is refused at once
+  with :class:`PromotionUsageError`; nothing is read or written (D-2);
+* ``trainer_config_path``: a scratch trainer config (development only). Its
+  ``feature_exclusions`` reach the full model, the masked twin, the null models and the
+  lineage's ``training_exclusion`` (D-7). ``promote run`` rejects, before ``look_start`` (no
+  look used), a candidate or a negative control unless BOTH the trainer config hash its lineage
+  records (``config_sha256s["ltr/trainer.yaml"]``) equals the hash of the committed
+  ``configs/ltr/trainer.yaml`` AND its ``training_exclusion`` equals that file's exclusion for
+  the profile. A candidate trained from a scratch config that differs from the committed file in
+  ANY hashed field (not only the exclusion) can therefore never be looked at;
+* ``RetrainRequest.frames_version`` (+ ``frames_corpus``): the Tier 1 frames to mix with instead
+  of the incumbent's; a missing or ambiguous version is refused (D-8);
+* ``RetrainRequest.exclude_description_queries``: leave the ``description``-kind Tier 1 queries
+  out (the D-6 comparison, and the final candidate when D-6 decided 'no augmentation', D-056);
+  ``RetrainRequest.only_sessions``: keep only impressions of the given session
+  runs and count every other impression as excluded, with or without events (D-8).
 
 Training loads no model weights but is a large job on real corpora: run under the heavy lock.
 
@@ -31,11 +56,16 @@ feedback against the documents of the training index and the persisted query vec
 
     OMP_NUM_THREADS=1 HF_HUB_OFFLINE=1 uv run python scripts/heavy_lock.py -- \\
         uv run --no-sync python -m robosearch.ltr.retrain verify-features \\
-        --profile <profile> --candidate <version> [--index-name <name>] [--json]
+        --profile <profile> --candidate <version> --index-name <name> [--json]
+
+``--index-name`` is required and must hold the candidate's training corpus; ``bench-medium`` is
+refused (exit 2) while gate G3 is open (ADR-0019 D-1: the original index is frozen and opening it
+takes its writer lock), name its clone ``bench-medium-i2`` instead
+(``tier3_parity.FROZEN_INDEX_NAMES``).
 
 It writes ``reports/p4-retrain/<version>/feature_parity.json``. Exit codes: 0 every training row
 reproduced within 1e-6; 1 a deviation, a missing row or document, nothing checked, or any other
-failure; 2 usage.
+failure; 2 usage (including a frozen index name).
 """
 
 from __future__ import annotations
@@ -43,6 +73,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+import shutil
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -71,13 +103,22 @@ from robosearch.ltr._labels.tier3_parity import (
     IndexOpener,
     ParityReport,
     TrainingIndex,
+    frozen_index_refusal,
     verify_training_features,
     write_parity_report,
+)
+from robosearch.ltr._nulls import (
+    NullEnsemble,
+    build_null_ensemble,
+    null_root_of,
+    publish_null_ensemble,
+    shuffle_labels_within_query,
 )
 from robosearch.ltr._promotion.artifacts import dtw_config_sha256
 from robosearch.ltr._promotion.config import PromotionConfig, load_promotion_config
 from robosearch.ltr._promotion.errors import PromotionRefusedError, PromotionUsageError
 from robosearch.ltr._promotion.gate_sets import registered_gate_data
+from robosearch.ltr._promotion.nullz import null_spec_of
 from robosearch.ltr._promotion.paths import PromotionPaths
 from robosearch.ltr._promotion.resolve import resolve_profile
 from robosearch.ltr.exporter import export_model_dir, load_manifest
@@ -85,13 +126,14 @@ from robosearch.ltr.ship import ShipConfig, load_ship_config
 from robosearch.ltr.trainer import (
     TrainedModel,
     TrainerConfig,
+    TrainerConfigError,
     TrainingSet,
     config_sha256,
     load_trainer_config,
     log_run,
     train_profile,
 )
-from robosearch.schemas import RankingProfile
+from robosearch.schemas import RRF_ONLY_PROFILES, RankingProfile
 from robosearch.settings import Settings
 
 __all__ = [
@@ -134,6 +176,11 @@ class RetrainRequest:
     real_traffic: bool = False
     eta_report: Path | None = None
     negative_control: bool = False
+    # ADR-0019 D-8
+    exclude_description_queries: bool = False  # development: no ``description`` Tier 1 queries
+    frames_version: str | None = None  # explicit Tier 1 frames version (default: the incumbent's)
+    frames_corpus: str | None = None  # its corpus when several corpora hold ``frames_version``
+    only_sessions: bool = False  # keep only impressions of ``session_dirs``; count all others
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +206,7 @@ class CandidateRef:
     masked_model_sha256: str | None
     dataset_fingerprint: str
     mlflow: tuple[str, ...]  # run ids, or why a run could not be logged
+    null_ensemble_sha256: str | None = None  # sha256 of nulls.json (ADR-0019 D-3)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -186,6 +234,13 @@ class RetrainResult:
                 out.append(f"{label}: {ref.version} (masked: {ref.masked_version or 'none'})")
         if self.candidate is not None:
             out.append(f"alpha {self.report['alpha']}")
+            nulls = self.report.get("null_ensemble")
+            out.append(
+                "null ensemble: none (development)"
+                if nulls is None
+                else f"null ensemble: {nulls['n_shuffled']} shuffled models, sha256 "
+                f"{str(nulls['sha256'])[:12]}"
+            )
         out.append(GAIN_NOTE)
         return tuple(out)
 
@@ -241,10 +296,18 @@ def _leak_frames(info: Mapping[str, Any]) -> str | None:
     return frames if isinstance(frames, str) else None
 
 
-def tier1_source(settings: Settings, profile: RankingProfile, ship: ShipConfig) -> Tier1Source:
-    """The Tier 1 frames version of the incumbent (ADR-0008 D-8); refuses an invalid pointer."""
+def tier1_source(
+    settings: Settings,
+    profile: RankingProfile,
+    ship: ShipConfig,
+    *,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
+) -> Tier1Source:
+    """The Tier 1 frames version of the incumbent (ADR-0008 D-8); refuses an invalid pointer.
+    ``rrf_only`` is the scope the incumbent is resolved with (``retrain`` passes its caller's
+    ``rrf_only_profiles``; default the ADR-0019 constant)."""
     paths = PromotionPaths.from_settings(settings)
-    resolved = resolve_profile(paths.models, profile, ship=ship)
+    resolved = resolve_profile(paths.models, profile, ship=ship, rrf_only=rrf_only)
     if resolved.pointer_status == "invalid":
         raise PromotionRefusedError(
             f"{profile.value}: the promoted pointer is invalid: {resolved.served.reason}"
@@ -331,14 +394,16 @@ def _load_logs(
     if not request.real_traffic:
         unknown = {r.query_id for r in mine if r.query_id not in seeds}
         answered = sorted(unknown & {e.query_id for e in events})
-        if answered:
+        if answered and not request.only_sessions:
             raise PromotionRefusedError(
                 f"{len(answered)} impression(s) with feedback belong to none of the given session "
                 f"runs (e.g. {answered[0]}): pass every session run directory, or "
                 "real_traffic=True if they are not simulated"
             )
         # without an event every item has grade 0 (the builder would drop the query): left out
-        # here, so that a query of unknown seed never reaches the builder
+        # here, so that a query of unknown seed never reaches the builder. With only_sessions the
+        # impressions WITH events are left out too; their events then count as
+        # ``events_without_impression`` in the builder's exclusions
         impressions = [r for r in impressions if r.query_id not in unknown]
     wanted = {r.query_id for r in impressions if r.ranking_profile is request.profile}
     records = read_query_log(settings.search_logs_dir, query_ids=wanted) if wanted else []
@@ -403,28 +468,6 @@ def _propensity(
 
 
 # ------------------------------------------------------------------------------- training
-def shuffle_labels_within_query(ts: TrainingSet, seed: int) -> TrainingSet:
-    """The same set with the labels permuted inside every query (the negative control, D-10.5)."""
-    rng = np.random.default_rng(seed)
-    y = np.array(ts.y, copy=True)
-    start = 0
-    for size in ts.group_sizes().tolist():
-        y[start : start + size] = rng.permutation(y[start : start + size])
-        start += size
-    return TrainingSet(
-        X=ts.X,
-        y=y,
-        query_ids=ts.query_ids,
-        episode_ids=ts.episode_ids,
-        splits=ts.splits,
-        weights=ts.weights,
-        seed_episode_ids=ts.seed_episode_ids,
-        rank_pre=ts.rank_pre,
-        feature_names=ts.feature_names,
-        spec_hash=ts.spec_hash,
-    )
-
-
 def _episodes_of(ts: TrainingSet) -> set[str]:
     mask = ts.split_mask("train") | ts.split_mask("val")
     out = {str(e) for e in ts.episode_ids[mask].tolist()}
@@ -444,6 +487,31 @@ class _Context:
     lineage_fields: Mapping[str, Any]
     created_at: datetime
     log_mlflow: bool
+    null_root: Path
+
+
+def _publish_nulls(
+    ctx: _Context, ensemble: NullEnsemble, manifest: Any, published: list[Path]
+) -> str:
+    """Publish the ensemble under the candidate's version (called from inside its export, before
+    the candidate becomes visible); removes what it wrote when it fails."""
+    target = ctx.null_root / ctx.profile.value / manifest.version
+    try:
+        sha = publish_null_ensemble(
+            ensemble,
+            root=ctx.null_root,
+            candidate_version=manifest.version,
+            candidate_model_sha256=manifest.model_sha256,
+            candidate_dataset_fingerprint=manifest.dataset_fingerprint,
+            created_at=ctx.created_at,
+        )
+    except FileExistsError:
+        raise  # not ours: never remove it
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    published.append(target)
+    return sha
 
 
 def _export(
@@ -452,18 +520,31 @@ def _export(
     masked: TrainedModel | None,
     training_set: TrainingSet,
     shuffle_seed: int | None,
+    ensemble: NullEnsemble | None = None,
 ) -> CandidateRef:
-    """Export the twin first, then the full model (a visible candidate always has its twin)."""
+    """Export the twin first, then the full model (a visible candidate always has its twin).
+
+    With an ``ensemble`` it is published from inside the full model's export (one atomic rename
+    later the candidate is visible); if the export fails afterwards the ensemble is removed.
+    """
     masked_sha = (
         None if masked is None else hashlib.sha256(masked.model_text().encode("utf-8")).hexdigest()
     )
     control = None if shuffle_seed is None else {"shuffle_seed": shuffle_seed}
+    published: list[Path] = []
+    nulls_sha: list[str] = []
 
     def lineage_for(variant: str, twin: str | None) -> Any:
         def files(manifest: Any) -> dict[str, bytes]:
+            extra: dict[str, Any] = {}
+            if variant == "full" and ensemble is not None:
+                sha = _publish_nulls(ctx, ensemble, manifest, published)
+                nulls_sha.append(sha)
+                extra["null_ensemble_sha256"] = sha
             lineage = Lineage.sealed(
                 {
                     **ctx.lineage_fields,
+                    **extra,
                     "profile": ctx.profile.value,
                     "variant": variant,
                     "model_sha256": manifest.model_sha256,
@@ -484,12 +565,17 @@ def _export(
             created_at=ctx.created_at,
             extra_files=lineage_for("masked", None),
         ).version
-    manifest = export_model_dir(
-        full,
-        root=ctx.paths.candidates,
-        created_at=ctx.created_at,
-        extra_files=lineage_for("full", masked_sha),
-    )
+    try:
+        manifest = export_model_dir(
+            full,
+            root=ctx.paths.candidates,
+            created_at=ctx.created_at,
+            extra_files=lineage_for("full", masked_sha),
+        )
+    except BaseException:
+        for directory in published:
+            shutil.rmtree(directory, ignore_errors=True)
+        raise
     runs: list[str] = []
     if ctx.log_mlflow:
         uri = ctx.trainer.mlflow.tracking_uri or ctx.settings.mlflow_dir.as_uri()
@@ -523,6 +609,7 @@ def _export(
         masked_sha,
         manifest.dataset_fingerprint,
         tuple(runs),
+        nulls_sha[0] if nulls_sha else None,
     )
 
 
@@ -556,6 +643,75 @@ def _write_report(settings: Settings, name: str, report: Mapping[str, Any]) -> P
     return path
 
 
+_FRAMES_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _explicit_source(settings: Settings, request: RetrainRequest) -> Tier1Source:
+    """The Tier 1 frames of ``request.frames_version`` (ADR-0019 D-8); refused when it does not
+    exist or several corpora hold it and none is named."""
+    version = request.frames_version
+    assert version is not None
+    if not _FRAMES_NAME.match(version):
+        raise PromotionRefusedError("the frames version is not a valid directory name")
+    root = settings.labels_dir / "frames"
+    holders = sorted(p.parent.parent.name for p in root.glob(f"*/{version}/manifest.json"))
+    corpus = request.frames_corpus
+    if corpus is not None:
+        if corpus not in holders:
+            raise PromotionRefusedError(f"no frames version {version} under the corpus {corpus}")
+    elif not holders:
+        raise PromotionRefusedError(f"the frames version {version} does not exist")
+    elif len(holders) > 1:
+        raise PromotionRefusedError(
+            f"the frames version {version} exists under several corpora ({', '.join(holders)}): "
+            "name the corpus (frames_corpus)"
+        )
+    else:
+        corpus = holders[0]
+    return Tier1Source(
+        corpus, version, "explicit", "the frames version was given explicitly (ADR-0019 D-8)"
+    )
+
+
+def _without_description(tier1: TrainingSet, qrels: Any) -> tuple[TrainingSet, dict[str, int]]:
+    """``tier1`` without its ``description``-kind queries and the number left out per split."""
+    counts = {"train": 0, "val": 0, "test": 0}
+    drop: set[str] = set()
+    for query_id, splits in tier1.by_query(tier1.splits).items():
+        try:
+            query = qrels.query(query_id)
+        except KeyError:
+            raise PromotionRefusedError(
+                f"Tier 1 query {query_id} of the frames is not in their qrels"
+            ) from None
+        if query.kind == "description":
+            drop.add(query_id)
+            counts[str(splits[0])] += 1
+    if not drop:
+        return tier1, counts
+    keep = ~np.isin(tier1.query_ids, sorted(drop))
+    return tier1.select(keep), counts
+
+
+def _scratch_trainer(path: Path) -> TrainerConfig:
+    try:
+        return load_trainer_config(path)
+    except TrainerConfigError as exc:
+        reason = "it cannot be read" if isinstance(exc.__cause__, OSError) else str(exc)
+        raise PromotionUsageError(f"the scratch trainer config cannot be used: {reason}") from None
+
+
+def _trainer_section(trainer: TrainerConfig, scratch: bool) -> dict[str, Any]:
+    """The report's note on which trainer config was used and whether it is the committed one."""
+    matches: bool | None = None
+    if scratch:
+        try:
+            matches = config_sha256(load_trainer_config()) == config_sha256(trainer)
+        except TrainerConfigError:
+            matches = None
+    return {"sha256": config_sha256(trainer), "scratch": scratch, "matches_committed": matches}
+
+
 def retrain(
     settings: Settings,
     request: RetrainRequest,
@@ -566,11 +722,23 @@ def retrain(
     promotion_config: PromotionConfig | None = None,
     log_mlflow: bool = True,
     now: datetime | None = None,
+    no_null_ensemble: bool = False,
+    trainer_config_path: Path | None = None,
+    rrf_only_profiles: Collection[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> RetrainResult:
     """Train and export a candidate of ``request.profile`` (module docstring).
 
-    The configs default to the committed ones (the trainer config is unchanged from Phase 3);
-    overrides exist for tests. Raises :class:`PromotionUsageError` for bad arguments and
+    The configs default to the committed ones; overrides exist for tests.
+    ``no_null_ensemble`` (development only) skips the null ensemble of ADR-0019 D-3: the gate
+    rejects such a candidate. The ensemble is built with ``null_spec_of(<promotion
+    config>.null_models)``, the spec the gate verifies it against. ``trainer_config_path``
+    (development only) reads the trainer config from a scratch file instead of the committed one;
+    it excludes ``trainer_config``. The gate accepts the candidate (and its negative control) only
+    if its lineage's trainer config hash AND its training exclusion equal those of the committed
+    ``trainer.yaml`` (checked before ``look_start``); the report's ``trainer_config`` section
+    records whether a scratch config matched the committed one.
+    ``rrf_only_profiles`` defaults to ``schemas.RRF_ONLY_PROFILES``: a profile in it is refused
+    before anything is read or written. Raises :class:`PromotionUsageError` for bad arguments and
     :class:`PromotionRefusedError` when the inputs do not allow a sound build; an unreadable
     ledger or gate-set record raises too (a gate set must never be trained on by omission).
     """
@@ -578,6 +746,21 @@ def retrain(
     from robosearch.ltr._eval.data import load_tier1_dir
     from robosearch.ltr._labels.tier3_config import load_tier3_config
 
+    if request.profile in rrf_only_profiles:  # ADR-0019 D-2: first, so that nothing is written
+        raise PromotionUsageError(
+            f"{request.profile.value} is served by the default quality filter plus RRF "
+            "(ADR-0019 D-2); no model is trained for it"
+        )
+    if trainer_config is not None and trainer_config_path is not None:
+        raise PromotionUsageError(
+            "pass either a trainer config object or a scratch trainer config path, not both"
+        )
+    if request.only_sessions and request.real_traffic:
+        raise PromotionUsageError("only_sessions and real_traffic exclude each other")
+    if request.only_sessions and not request.session_dirs:
+        raise PromotionUsageError("only_sessions needs the session run directories (session_dirs)")
+    if request.frames_corpus is not None and request.frames_version is None:
+        raise PromotionUsageError("frames_corpus needs frames_version")
     if not request.session_dirs and not request.real_traffic:
         raise PromotionUsageError(
             "pass the simulator session run directories (session_dirs), or real_traffic=True"
@@ -587,14 +770,24 @@ def retrain(
     if cutoff.utcoffset() is None:
         raise PromotionUsageError("the cutoff must be timezone-aware")
     profile = request.profile
-    trainer = trainer_config or load_trainer_config()
+    scratch = trainer_config_path is not None
+    trainer = (
+        _scratch_trainer(trainer_config_path)
+        if trainer_config_path is not None
+        else trainer_config or load_trainer_config()
+    )
+    exclusion = trainer.exclusion_for(profile)
     tier3 = tier3_config or load_tier3_config()
     ship_cfg = ship or load_ship_config()
     gate_cfg = promotion_config or load_promotion_config()
     paths = PromotionPaths.from_settings(settings)
     gate_corpora, gate_episodes = registered_gate_data(paths)
 
-    source = tier1_source(settings, profile, ship_cfg)
+    source = (
+        _explicit_source(settings, request)
+        if request.frames_version is not None
+        else tier1_source(settings, profile, ship_cfg, rrf_only=frozenset(rrf_only_profiles))
+    )
     frames_dir = settings.labels_dir / "frames" / source.corpus / source.version
     sets, frames_manifest = load_frames(frames_dir)
     frames_sha = hashlib.sha256((frames_dir / "manifest.json").read_bytes()).hexdigest()
@@ -611,6 +804,9 @@ def retrain(
     )
     if qrels_dir.manifest_sha256 != qrels_info["manifest_sha256"]:
         raise PromotionRefusedError("the Tier 1 qrels behind the frames changed")
+    left_out: dict[str, int] | None = None
+    if request.exclude_description_queries:
+        tier1, left_out = _without_description(tier1, qrels_dir.qrels)
     training_corpus = request.training_corpus or source.corpus
     if training_corpus in gate_corpora or source.corpus in gate_corpora:
         raise PromotionRefusedError("a registered gate corpus can never be trained on")
@@ -644,7 +840,11 @@ def retrain(
             "incumbent": source.incumbent,
             "why": source.reason,
             "qrels_version": qrels_dir.version,
+            "description_queries_left_out": left_out,
         },
+        "only_sessions": request.only_sessions,
+        "trainer_config": _trainer_section(trainer, scratch),
+        "training_exclusion": list(exclusion),
         "tier3": {**build.to_json(), "exclusions": exclusions},
         "log_stats": dict(logs.stats),
         "gate_sets_excluded": {
@@ -662,6 +862,18 @@ def retrain(
     selection: AlphaSelection = select_alpha(tier1, build, profile, trainer, tier3)
     mixed = selection.mixed.training_set
     full, twin = _train_pair(mixed, profile, trainer, selection.model)
+    # the ensemble is trained before anything is exported: a failure leaves no candidate at all
+    ensemble = (
+        None
+        if no_null_ensemble
+        else build_null_ensemble(
+            mixed,
+            profile,
+            trainer,
+            alpha=selection.alpha,
+            spec=null_spec_of(gate_cfg.null_models),  # the sizes the gate verifies against
+        )
+    )
     keep = tier1.split_mask("train") | tier1.split_mask("val")
     tier1_queries = {str(q) for q in tier1.query_ids[keep].tolist()}
     hashes = set(build.query_hashes)
@@ -710,11 +922,19 @@ def retrain(
             },
         },
         "config_sha256s": _config_hashes(trainer, tier3, qrels_dir.qrels.config_sha256),
+        "training_exclusion": list(exclusion),  # left out of the file while empty
     }
     ctx = _Context(
-        settings, paths, profile, trainer, lineage_fields, moment.astimezone(UTC), log_mlflow
+        settings,
+        paths,
+        profile,
+        trainer,
+        lineage_fields,
+        moment.astimezone(UTC),
+        log_mlflow,
+        null_root_of(settings.data_dir),
     )
-    candidate = _export(ctx, full, twin, mixed, None)
+    candidate = _export(ctx, full, twin, mixed, None, ensemble)
     control: CandidateRef | None = None
     if request.negative_control:
         seed = gate_cfg.negative_control.shuffle_seed
@@ -726,6 +946,16 @@ def retrain(
             "val_scores": {str(a): v for a, v in selection.val_scores.items()},
             "val_metric": selection.metric,
             "mixed_dataset_fingerprint": mixed.fingerprint(),
+            "null_ensemble": None
+            if ensemble is None
+            else {
+                "sha256": candidate.null_ensemble_sha256,
+                "n_shuffled": ensemble.spec.n_shuffled,
+                "shuffled_seed_base": ensemble.spec.shuffled_seed_base,
+                "n_random": ensemble.spec.n_random,
+                "random_seed_base": ensemble.spec.random_seed_base,
+                "alpha": ensemble.alpha,
+            },
             "candidate": _ref_json(candidate),
             "negative_control": None if control is None else _ref_json(control),
         }
@@ -742,6 +972,7 @@ def _ref_json(ref: CandidateRef) -> dict[str, Any]:
         "masked_model_sha256": ref.masked_model_sha256,
         "dataset_fingerprint": ref.dataset_fingerprint,
         "mlflow": list(ref.mlflow),
+        "null_ensemble_sha256": ref.null_ensemble_sha256,
     }
 
 
@@ -758,7 +989,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("--candidate", required=True, help="version under models-candidates/")
     verify.add_argument(
-        "--index-name", default=None, help="default: the training corpus of the lineage"
+        "--index-name",
+        required=True,
+        help="the index holding the candidate's training corpus (not bench-medium while G3 is "
+        "open, ADR-0019 D-1: use its clone)",
     )
     verify.add_argument("--data-dir", default=None, help="default: the settings' data dir")
     verify.add_argument("--json", action="store_true", help="print the report as JSON")
@@ -773,6 +1007,10 @@ def main(
 ) -> int:
     """``python -m robosearch.ltr.retrain verify-features`` (see the module docstring)."""
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    refusal = frozen_index_refusal(args.index_name)
+    if refusal is not None:  # usage: nothing is read, opened or written
+        print(f"error: {refusal}", file=sys.stderr)
+        return 2
     try:
         resolved = settings or resolve_settings(args.data_dir)
         report = verify_training_features(

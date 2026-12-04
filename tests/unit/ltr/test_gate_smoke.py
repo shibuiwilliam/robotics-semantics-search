@@ -276,6 +276,7 @@ def test_the_command_exits_with_the_result(
 ) -> None:
     def fake(settings: Settings, config: GateDataConfig) -> SmokeResult:
         assert config.smoke.corpus == "bench-medium"
+        assert config.smoke.index_name == "bench-medium-i2"  # the clone, never the frozen index
         return SmokeResult(("one",), problems, {"queries": 1})
 
     monkeypatch.setattr(gate_data, "run_smoke_runtime", fake)
@@ -291,5 +292,7 @@ def test_the_command_refuses_without_the_data(
     settings = Settings(data_dir=tmp_path / "data")
     assert gate_data.main(["smoke-runtime"], settings=settings) == 1
     err = capsys.readouterr().err
-    assert "no index named 'bench-medium'" in err and str(tmp_path) not in err
+    # ADR-0019 D-1: the smoke test opens the clone; the frozen index name is never used
+    assert "no index named 'bench-medium-i2'" in err and str(tmp_path) not in err
+    assert "named 'bench-medium'" not in err
     assert not (tmp_path / "data" / "reports").exists()

@@ -24,6 +24,7 @@ from robosearch.schemas.events import PhysicsEventType
 from robosearch.schemas.ltr import RankingProfile
 from robosearch.schemas.search import FILTERABLE_FIELDS, FilterKind
 
+from .embed_text import CJK_EMBED_TEXT_DEFAULT, CjkEmbedText
 from .text import normalize_text
 
 
@@ -345,6 +346,11 @@ class RouterConfig(_Frozen):
     rewrites: tuple[RewriteSpec, ...] = ()
     number_words: dict[Surface, FiniteFloat] = {}  # spelled numbers ("ten", "nine tenths", "半")
     typos: TyposConfig = TyposConfig()
+    cjk_embed_text: CjkEmbedText = CJK_EMBED_TEXT_DEFAULT
+    """Source text of ``text_to_text_emb`` for query text that contains Japanese (ADR-0019 D-5):
+    ``original_with_lexical`` (C0, default) embeds ``"<original> (<lexical_query>)"``, ``original``
+    (J1) the cleaned original only, ``lexical_or_original`` (J2) the lexical query when it is
+    non-empty, else the original. Text without CJK characters is never affected."""
 
     @field_validator("reject_patterns")
     @classmethod

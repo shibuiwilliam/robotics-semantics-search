@@ -91,9 +91,20 @@ class RetrainFake:
         self.candidate = candidate
         self.error = error
         self.calls: list[tuple[Settings, RetrainRequest]] = []
+        self.options: list[dict[str, object]] = []
 
-    def __call__(self, settings: Settings, request: RetrainRequest) -> RetrainResult:
+    def __call__(
+        self,
+        settings: Settings,
+        request: RetrainRequest,
+        *,
+        no_null_ensemble: bool = False,
+        trainer_config_path: Path | None = None,
+    ) -> RetrainResult:
         self.calls.append((settings, request))
+        self.options.append(
+            {"no_null_ensemble": no_null_ensemble, "trainer_config_path": trainer_config_path}
+        )
         if self.error is not None:
             raise self.error
         ref = CandidateRef(VERSION, "a" * 64, "masked-v", "b" * 64, "c" * 64, ())
@@ -151,6 +162,7 @@ def test_retrain_passes_every_option_and_prints_the_candidate(
         eta_report=eta.resolve(),
         negative_control=True,
     )
+    assert retrain_fake.options == [{"no_null_ensemble": False, "trainer_config_path": None}]
     out = lines_of(result.stdout)
     assert "retrain sensor_anomaly_debug: ok" in out
     assert f"candidate: {VERSION} (masked: masked-v)" in out
@@ -160,10 +172,11 @@ def test_retrain_passes_every_option_and_prints_the_candidate(
 
 
 def test_retrain_defaults_and_real_traffic(retrain_fake: RetrainFake) -> None:
-    result = run("retrain", "--profile", "training_data_mining", "--real-traffic")
+    result = run("retrain", "--profile", "sensor_anomaly_debug", "--real-traffic")
     assert result.exit_code == 0, result.output
     [(_, request)] = retrain_fake.calls
-    assert request == RetrainRequest(profile=RankingProfile.training_data_mining, real_traffic=True)
+    assert request == RetrainRequest(profile=SENSOR, real_traffic=True)
+    assert retrain_fake.options == [{"no_null_ensemble": False, "trainer_config_path": None}]
 
 
 def test_retrain_without_a_candidate_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,9 +298,9 @@ def test_rollback_passes_its_flags(
         return CommandOutcome("rollback", (profile,))
 
     monkeypatch.setattr("robosearch.ltr.promotion.rollback", fake)
-    result = run("promote", "rollback", "--profile", "training_data_mining", *args)
+    result = run("promote", "rollback", "--profile", SENSOR.value, *args)
     assert result.exit_code == 0, result.output
-    assert calls == [(RankingProfile.training_data_mining, to_rrf, restore)]
+    assert calls == [(SENSOR, to_rrf, restore)]
 
 
 def test_exclusive_rollback_flags_are_a_usage_error() -> None:

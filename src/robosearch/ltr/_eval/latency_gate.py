@@ -9,7 +9,14 @@ block's own ``latency_valid`` / ``status`` / ``dtw_status`` are never trusted al
   the protocol minimum; no ``--limit-per-profile``), on the path the profile serves (reranker label
   and served model sha256: the report's model for a served profile, no model for an
   ``rrf_fallback`` one; ship config sha256 under rev1), against the committed budgets;
-* **validity**: ``latency_valid`` and a finite ``load_avg_start`` within the committed limit;
+* **validity** (:func:`validity_problems`, dispatching on the block's ``validity_rule``, ADR-0020
+  item 7): a block without ``validity_rule`` is an ``adr-0009-load`` block and needs
+  ``latency_valid`` and a finite ``load_avg_start`` within the committed limit, exactly as before;
+  an ``adr-0020-v1`` block needs ``latency_valid`` AND its stored preconditions re-checked against
+  the committed values (own heavy lock, no excluded process seen, pre-window host CPU mean, sample
+  count and covered wall time, ``settled``), and the window settings it was measured with
+  (:func:`host_cpu_settings`, stamped into ``host_cpu``) must EQUAL the committed ones; a rule
+  outside the committed ``accepted_validity_rules`` is invalid;
 * **consistency**: ``met`` / ``not_met`` agrees with the stored p95 and the committed budget.
 
 Missing keys are problems (a block that does not say what it measured is not evidence).
@@ -21,7 +28,7 @@ import math
 from collections.abc import Mapping
 from typing import Any, Final, cast
 
-from robosearch.ltr._eval.config import EvalConfig
+from robosearch.ltr._eval.config import EvalConfig, HostCpuConfig
 from robosearch.ltr._eval.report import ReportSchemaError, validate_report
 from robosearch.ltr._eval.verdict import RULE_REV1
 from robosearch.ltr.ship import ShipConfig, ship_config_sha256
@@ -33,9 +40,13 @@ __all__ = [
     "GATED_LATENCY_PROFILES",
     "MODEL_RERANKER_LABEL",
     "NO_MODEL_RERANKER_LABEL",
+    "VALIDITY_LEGACY",
+    "VALIDITY_V1",
     "attach_problems",
+    "block_validity_rule",
     "dtw_consistency_problems",
     "expected_query_count",
+    "host_cpu_settings",
     "latency_consistency_problems",
     "provenance_problems",
     "reranker_label",
@@ -52,6 +63,10 @@ DTW_PROFILE: Final[str] = "sensor_anomaly_debug"
 MODEL_RERANKER_LABEL: Final[str] = "ltr (model)"
 FALLBACK_RERANKER_LABEL: Final[str] = "rrf (fallback: not served)"
 NO_MODEL_RERANKER_LABEL: Final[str] = "ltr (rrf mode: no model)"
+VALIDITY_LEGACY: Final[str] = "adr-0009-load"
+"""ADR-0009 D3: the 1-minute load average at the start ``<= max_load_avg_start``."""
+VALIDITY_V1: Final[str] = "adr-0020-v1"
+"""ADR-0020 option B: own heavy lock, no excluded process, quiet host CPU before each profile."""
 
 
 def reranker_label(profile: RankingProfile, has_model: bool, fallback: frozenset[str]) -> str:
@@ -178,16 +193,122 @@ def provenance_problems(
     return problems
 
 
-def validity_problems(block: Mapping[str, Any], cfg: EvalConfig) -> list[str]:
-    """Why ``block`` is not a valid measurement (ADR-0009 D3: quiet host at the start)."""
+def block_validity_rule(block: Mapping[str, Any]) -> object:
+    """The validity rule ``block`` was stamped under (no ``validity_rule``: ``adr-0009-load``)."""
+    return block.get("validity_rule", VALIDITY_LEGACY)
+
+
+def validity_problems(
+    block: Mapping[str, Any], cfg: EvalConfig, *, force_rule: str | None = None
+) -> list[str]:
+    """Why ``block`` is not a valid measurement (empty list: it is valid).
+
+    Judged under ``force_rule`` when given (``ROBOSEARCH_G3_LATENCY_VALIDITY``), else under the
+    block's own rule (:func:`block_validity_rule`). The rule must be one the committed ``cfg``
+    accepts (``latency.accepted_validity_rules``); an unknown or unaccepted rule is invalid. The
+    stored ``latency_valid`` is required under every rule but never trusted alone. The producer
+    computes ``latency_valid`` with this function too (``latency.stamp_validity``).
+    """
+    rule = force_rule if force_rule is not None else block_validity_rule(block)
+    accepted: tuple[str, ...] = tuple(cfg.latency.accepted_validity_rules)
+    if not isinstance(rule, str) or rule not in accepted:
+        return [f"validity rule {rule!r} is not an accepted rule (accepted: {list(accepted)})"]
     problems: list[str] = []
     if block.get("latency_valid") is not True:
         problems.append("latency_valid is not true")
+    if rule == VALIDITY_LEGACY:
+        return problems + _load_problems(block, cfg)
+    if rule == VALIDITY_V1:
+        return problems + _host_cpu_problems(block, cfg)
+    return [f"validity rule {rule!r} is not implemented"]
+
+
+def _load_problems(block: Mapping[str, Any], cfg: EvalConfig) -> list[str]:
+    """``adr-0009-load`` (ADR-0009 D3): a finite 1-minute load at the start within the limit."""
     limit = cfg.latency.max_load_avg_start
     load = _number(block.get("load_avg_start"))
     if load is None or load > limit:
-        problems.append(
+        return [
             f"load_avg_start is {block.get('load_avg_start')!r}, the committed limit is {limit}"
+        ]
+    return []
+
+
+def host_cpu_settings(hc: HostCpuConfig) -> dict[str, Any]:
+    """The window settings an ``adr-0020-v1`` block is stamped with (``host_cpu.<key>``).
+
+    The gate requires each to equal the committed value, so a run with a smaller window, a coarser
+    or finer interval, a looser limit or other process patterns (e.g. ``eval latency --config``)
+    is never valid evidence.
+    """
+    return {
+        "pre_window_sec": hc.pre_window_sec,
+        "sample_interval_sec": hc.sample_interval_sec,
+        "min_sample_coverage": hc.min_sample_coverage,
+        "max_host_busy_mean": hc.max_host_busy_mean,
+        "excluded_process_patterns": list(hc.excluded_process_patterns),
+    }
+
+
+def _settings_problems(host: Mapping[str, Any], hc: HostCpuConfig) -> list[str]:
+    problems: list[str] = []
+    for key, committed in host_cpu_settings(hc).items():
+        stored = host.get(key)
+        if isinstance(committed, list):
+            same = isinstance(stored, list) and stored == committed
+        else:
+            number = _number(stored)
+            same = number is not None and number == float(cast("float", committed))
+        if not same:
+            problems.append(f"host_cpu.{key} is {stored!r}, the committed value is {committed!r}")
+    return problems
+
+
+def _host_cpu_problems(block: Mapping[str, Any], cfg: EvalConfig) -> list[str]:
+    """``adr-0020-v1`` (ADR-0020 items 1 and 8), re-checked from the stored fields."""
+    hc = cfg.latency.host_cpu
+    problems: list[str] = []
+    if block.get("heavy_lock_holder_ok") is not True:
+        problems.append(
+            "heavy_lock_holder_ok is not true: the run did not hold its own heavy lock before the "
+            "profile"
+        )
+    if block.get("pytest_seen") is not False:
+        problems.append(
+            f"pytest_seen is {block.get('pytest_seen')!r}: an excluded process "
+            f"({list(hc.excluded_process_patterns)}) ran, or was not checked, when the profile "
+            "started"
+        )
+    host = _as_map(block.get("host_cpu"))
+    window = _as_map(host.get("pre_window"))
+    problems += _settings_problems(host, hc)
+    source = host.get("source")
+    if not isinstance(source, str) or not source:
+        problems.append(f"host_cpu.source is {source!r}: no host CPU sampler")
+    mean = _number(window.get("mean"))
+    if mean is None or mean > 1.0 or mean > hc.max_host_busy_mean:
+        problems.append(
+            f"host_cpu.pre_window.mean is {window.get('mean')!r}, the committed limit is "
+            f"{hc.max_host_busy_mean}"
+        )
+    n = _count(window.get("n_samples"))
+    need, most = hc.min_samples(), hc.expected_samples() + 1
+    if n is None or n < need or n > most:
+        problems.append(
+            f"host_cpu.pre_window.n_samples is {window.get('n_samples')!r}, {need} to {most} of "
+            f"{hc.expected_samples()} expected are required"
+        )
+    wall = _number(window.get("wall_sec"))
+    min_wall = hc.min_sample_coverage * hc.pre_window_sec
+    if wall is None or wall < min_wall - 1e-9:
+        problems.append(
+            f"host_cpu.pre_window.wall_sec is {window.get('wall_sec')!r}, at least {min_wall} s of "
+            "the pre-window must be covered"
+        )
+    if window.get("settled") is not True:
+        problems.append(
+            "host_cpu.pre_window.settled is not true: the preconditions did not hold within the "
+            "bounded wait"
         )
     return problems
 

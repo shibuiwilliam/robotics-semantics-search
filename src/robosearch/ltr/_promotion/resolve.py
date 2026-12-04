@@ -4,9 +4,15 @@
 use it, so "the served model" means one thing. It is applied to each arm (the pointed version and
 an experiment's control), first matching row:
 
+0. the profile is in ``rrf_only`` (ADR-0019 D-2, default
+   ``schemas.RRF_ONLY_PROFILES``): whatever the ship config,
+   the pointer or an unreadable ship config say                -> RRF, ``rrf_only``
+   (no model is loaded, no experiment is formed, ``fresh_status`` is null; the pointer is still
+   read so that health shows a recorded demotion)
 1. no usable ship config                                     -> RRF, ``ship_config``
 2. pointer unreadable / wrong schema or profile / bad seal,
-   or ANY named version missing, altered or stale            -> RRF (both arms), ``pointer_invalid``
+   or ANY named version missing, altered or stale, or its
+   mask not the training exclusion of its lineage (D-7)      -> RRF (both arms), ``pointer_invalid``
 3. the arm names no version and a ``served`` / ``control``
    demotion is recorded                                      -> RRF, ``demoted``
 4. fallback profile and no qualifying evidence (or no
@@ -26,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
+from robosearch.ltr._export.lineage import LineageError, read_lineage
+from robosearch.ltr._promotion.artifacts import exclusion_of_lineage
 from robosearch.ltr._promotion.errors import LedgerUnreadableError
 from robosearch.ltr._promotion.ledger import (
     Ledger,
@@ -45,9 +53,10 @@ from robosearch.ltr._promotion.pointer import (
 from robosearch.ltr.exporter import ModelIntegrityError, load_manifest, load_model_dir
 from robosearch.ltr.ranker import model_version_of
 from robosearch.ltr.trainer import TrainedModel
-from robosearch.schemas import RankingProfile
+from robosearch.schemas import RRF_ONLY_PROFILES, RankingProfile
 
 __all__ = [
+    "RRF_ONLY_REASON",
     "ArmResolution",
     "ArmRole",
     "ArmStatus",
@@ -68,8 +77,12 @@ __all__ = [
     "resolve_serving",
 ]
 
-SkipCode = Literal["ship_config", "pointer_invalid", "demoted", "rrf_fallback", "not_promoted"]
-"""Why an arm serves the RRF order (the ``/v1/health`` skip codes of D-7)."""
+SkipCode = Literal[
+    "ship_config", "pointer_invalid", "demoted", "rrf_fallback", "not_promoted", "rrf_only"
+]
+"""Why an arm serves the RRF order (the ``/v1/health`` skip codes of D-7; ``rrf_only``: ADR-0019
+D-2, a profile that leaves the model line)."""
+RRF_ONLY_REASON: Final[str] = "ADR-0019: default quality filter plus RRF"
 ArmRole = Literal["served", "control"]
 PointerStatus = Literal["ok", "absent", "invalid"]
 FreshStatus = Literal["pass", "restored_failed", "unverified"]
@@ -168,7 +181,11 @@ class _Unloadable(Exception):
 
 
 def _load_block(models_root: Path, profile: RankingProfile, block: ModelBlock) -> TrainedModel:
-    """The verified model a pointer block names; :class:`_Unloadable` with a path-free reason."""
+    """The verified model a pointer block names; :class:`_Unloadable` with a path-free reason.
+
+    ADR-0019 D-7: the model's mask must be the training exclusion its lineage records (no lineage:
+    empty, so an older or bootstrap model without a mask still loads); a lineage that cannot be
+    verified or belongs to another model makes the block unloadable."""
     directory = Path(models_root) / profile.value / block.version
     if not directory.is_dir():
         raise _Unloadable(f"version {block.version} is missing")
@@ -182,6 +199,17 @@ def _load_block(models_root: Path, profile: RankingProfile, block: ModelBlock) -
             or manifest.version != block.version
         ):
             raise _Unloadable(f"version {block.version}: manifest differs from the pointer")
+        try:
+            lineage = read_lineage(directory)
+        except LineageError:
+            raise _Unloadable(f"version {block.version}: the lineage cannot be verified") from None
+        if lineage is not None and lineage.model_sha256 != manifest.model_sha256:
+            raise _Unloadable(f"version {block.version}: the lineage belongs to another model")
+        if exclusion_of_lineage(lineage) != frozenset(manifest.mask):
+            raise _Unloadable(
+                f"version {block.version}: the feature mask is not the training exclusion its "
+                "lineage records"
+            )
         return load_model_dir(directory)
     except _Unloadable:
         raise
@@ -251,11 +279,24 @@ def resolve_profile(
     *,
     ship: ShipView | None,
     ship_error: str | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> ProfileResolution:
-    """Resolve one profile (never raises for a bad pointer or model; see the module docstring)."""
+    """Resolve one profile (never raises for a bad pointer or model; see the module docstring).
+
+    ``rrf_only`` is the set of profiles that serve RRF whatever else says (default: the ADR-0019
+    constant; tests of the old rules pass an empty set; the CLI never overrides it)."""
     root = Path(models_root)
     read = read_pointer(root, profile)
     pointer = read.pointer
+    if profile in rrf_only:
+        return ProfileResolution(
+            profile,
+            _rrf("served", "rrf_only", RRF_ONLY_REASON, None),
+            None,
+            read.status,
+            read.digest,
+            pointer,
+        )
     served = None if pointer is None else pointer.block()
     control = None if pointer is None else pointer.control_block()
     experiment = None if pointer is None else pointer.experiment
@@ -303,13 +344,17 @@ def resolve_profile(
 
 
 def resolve_serving(
-    models_root: Path, *, ship: ShipView | None, ship_error: str | None = None
+    models_root: Path,
+    *,
+    ship: ShipView | None,
+    ship_error: str | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> ServingResolution:
     """Resolve every profile under ``models_root``. ``ship=None`` means "no usable ship config"
     (everything serves RRF); the caller loads it (``ltr.ship.load_ship_config``)."""
     return ServingResolution(
         profiles={
-            p: resolve_profile(models_root, p, ship=ship, ship_error=ship_error)
+            p: resolve_profile(models_root, p, ship=ship, ship_error=ship_error, rrf_only=rrf_only)
             for p in RankingProfile
         },
         models_root=Path(models_root),

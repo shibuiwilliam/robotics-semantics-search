@@ -112,6 +112,7 @@ def _trained(root: Path) -> Trained:
         ship=world.ship,
         promotion_config=world.config,
         log_mlflow=False,
+        no_null_ensemble=True,
     )
     assert result.candidate is not None and result.negative_control is not None, result.report
     directory = world.paths.candidates / ANOMALY.value / result.candidate.version
@@ -272,8 +273,8 @@ def test_the_check_fails_on_every_difference_and_when_nothing_can_be_checked(
     assert any("not in the training index" in p for p in report["problems"])
     _change_index(settings, feed=[original])
 
-    # the default index name is the training corpus, which has no index here
-    code, report = _check(trained, capsys, index=None)
+    # an index name that does not exist (the training corpus has no index here)
+    code, report = _check(trained, capsys, index=CORPUS)
     assert code == 1 and report["index_name"] == CORPUS and report["rows_checked"] == 0
     assert any("FileNotFoundError" in p for p in report["problems"])
 
@@ -365,10 +366,48 @@ def test_usage_errors_exit_2() -> None:
         [],
         ["verify-features", "--candidate", "x"],
         ["verify-features", "--profile", "p"],
+        # the index name is required: no default from the lineage (ADR-0019 D-1)
+        ["verify-features", "--profile", ANOMALY.value, "--candidate", "x"],
     ):
         with pytest.raises(SystemExit) as info:
             main(argv)
         assert info.value.code == 2
+
+
+def test_the_index_name_has_no_default() -> None:
+    import inspect
+
+    parameter = inspect.signature(verify_training_features).parameters["index_name"]
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_the_original_index_is_refused_while_g3_is_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ADR-0019 D-1: ``bench-medium`` is frozen until G3 closes and opening it takes its writer
+    lock, so ``verify-features`` refuses the name before anything is read, opened or written."""
+    assert frozenset({"bench-medium"}) == tier3_parity.FROZEN_INDEX_NAMES
+    settings = Settings(data_dir=tmp_path / "data")
+    opened: list[str] = []
+
+    def opener(s: Settings, name: str) -> Any:
+        opened.append(name)
+        raise AssertionError("the frozen index must never be opened")
+
+    report = verify_training_features(
+        settings, ANOMALY, "20261129T000000000000Z-333333333333", index_name="bench-medium",
+        open_index=opener,
+    )  # fmt: skip
+    assert not report.ok and report.rows_checked == 0 and report.lineage_sha256 is None
+    assert any("ADR-0019 D-1" in p for p in report.problems), report.problems
+    argv = ["verify-features", "--profile", ANOMALY.value, "--candidate", "x", "--index-name"]
+    capsys.readouterr()
+    assert main([*argv, "bench-medium"], settings=settings, open_index=opener) == 2
+    err = capsys.readouterr().err
+    assert "ADR-0019 D-1" in err and "bench-medium" in err
+    assert opened == []
+    assert not settings.data_dir.exists() or not any(settings.data_dir.rglob("*"))
 
 
 # ------------------------------------------------------------------------- rows and lineage

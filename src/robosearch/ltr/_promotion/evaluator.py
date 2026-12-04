@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -39,6 +39,11 @@ class EvaluationRequest:
 
     ``vectors_dir``: the run directory whose persisted query vectors must be reused (resume,
     replay); ``out_dir``: where this evaluation may write its own query vectors.
+
+    ADR-0019 D-3: ``models`` may also hold the label-shuffled null models (``null_s_NNN``) and
+    ``random_seeds`` maps the names of the random null rankers (``null_r_NNN``) to their seeds; the
+    evaluator scores both families on the same pools as every other ranker. The gate removes
+    their lists before judging.
     """
 
     profile: RankingProfile
@@ -46,6 +51,7 @@ class EvaluationRequest:
     models: Mapping[str, TrainedModel]
     out_dir: Path
     vectors_dir: Path | None = None
+    random_seeds: Mapping[str, int] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -73,11 +79,19 @@ class HarnessGateEvaluator:
         from robosearch.ltr._collect.config import load_collect_config
         from robosearch.ltr._eval.config import default_eval_config_path, resolve_collect_config
         from robosearch.ltr._eval.data import ground_truth_from_table, load_tier1_dir
-        from robosearch.ltr._eval.runner import ModelScorer, run_evaluation
+        from robosearch.ltr._eval.runner import (
+            ModelScorer,
+            RandomScorer,
+            ScorerLike,
+            SharedFeatureCache,
+            SharedModelScorer,
+            run_evaluation,
+        )
         from robosearch.ltr._eval.stack import open_eval_stack
         from robosearch.ltr._eval.vectors import VectorCache
         from robosearch.ltr._labels.tier1_config import load_tier1_config
         from robosearch.ltr._labels.tier1_table import load_corpus_table
+        from robosearch.ltr._promotion.nullz import NULL_SHUFFLED_PREFIX
         from robosearch.ltr.evaluation import omp_guard
         from robosearch.settings import DeviceChoice
         from robosearch.storage.lake_paths import LakePaths
@@ -115,13 +129,20 @@ class HarnessGateEvaluator:
             replay=True,
             episode_ids=table.episodes,
         )
-        scorers: dict[str, dict[RankingProfile, ModelScorer]] = {}
+        scorers: dict[str, dict[RankingProfile, ScorerLike]] = {}
+        shared = SharedFeatureCache()  # one feature computation per query for the null models
         try:
             if stack.index_manifest_sha256 != record.identity.index_manifest_sha256:
                 raise GateSetError("the index changed since the gate set was registered")
             omp_guard()
             for name, model in request.models.items():
-                scorers[name] = {request.profile: ModelScorer(model)}
+                scorers[name] = {
+                    request.profile: SharedModelScorer(model, shared)
+                    if name.startswith(NULL_SHUFFLED_PREFIX)
+                    else ModelScorer(model)
+                }
+            for name, seed in request.random_seeds.items():
+                scorers[name] = {request.profile: RandomScorer(seed)}
             qrels = t1dir.qrels
             run = run_evaluation(
                 stack,
@@ -136,7 +157,9 @@ class HarnessGateEvaluator:
         finally:
             for by_profile in scorers.values():
                 for scorer in by_profile.values():
-                    scorer.close()
+                    close = getattr(scorer, "close", None)
+                    if callable(close):
+                        close()
             stack.close()
         request.out_dir.mkdir(parents=True, exist_ok=True)
         vectors_sha = cache.save(request.out_dir)

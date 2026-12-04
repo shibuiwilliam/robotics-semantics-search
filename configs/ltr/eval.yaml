@@ -75,13 +75,28 @@ latency:
   min_passes: 2               # passes = max(min_passes, ceil(min_samples / n_queries))
   production_top_k: 20        # production top_k (not the evaluation top_k)
   percentile_method: higher   # np.percentile(x, 95, method="higher")
-  max_load_avg_start: 2.0     # a 1-minute load average above this -> latency_valid: false
+  max_load_avg_start: 2.0     # adr-0009-load: a 1-minute load average above this -> invalid
   dtw_min_candidates: 200
-  # Operational (not an ADR-0009 value): before each profile the harness polls the 1-minute load
-  # until it is <= max_load_avg_start, at most settle_max_wait_sec, then samples load_avg_start (its
-  # own work on the previous profile raises the load). The validity rule above is unchanged: a load
-  # that never settles leaves the block invalid. The wait is recorded in the block.
-  settle_max_wait_sec: 300    # 0 = do not wait
+  # Validity rule of NEW latency runs (ADR-0020, user decision D-060). adr-0020-v1: before each
+  # profile the run holds its own heavy lock, no process matches excluded_process_patterns
+  # (pgrep -f) and the whole-host CPU busy mean over the last pre_window_sec is <=
+  # max_host_busy_mean with >= min_sample_coverage of the expected samples; nothing is checked during
+  # the timed passes; the load average is recorded only. A block without validity_rule is an
+  # adr-0009-load block (max_load_avg_start above). A block whose rule is not listed in
+  # accepted_validity_rules is invalid.
+  validity_rule: adr-0020-v1
+  accepted_validity_rules: [adr-0009-load, adr-0020-v1]
+  host_cpu:
+    sample_interval_sec: 1.0
+    pre_window_sec: 60
+    max_host_busy_mean: 0.40  # busy cores / logical CPUs, whole host (D-061; was 0.25)
+    min_sample_coverage: 0.90 # 54 of the 60 expected samples
+    excluded_process_patterns: [pytest]
+  # Operational: before each profile the harness waits for the preconditions of the rule in force
+  # (adr-0020-v1: the three above; adr-0009-load: the 1-minute load <= max_load_avg_start), at most
+  # settle_max_wait_sec; a wait that runs out leaves the block invalid. settle_poll_sec governs the
+  # process and lock checks (and the adr-0009-load poll). The wait is recorded in the block.
+  settle_max_wait_sec: 1800   # 0 = do not wait
   settle_poll_sec: 5
 
 # ------------------------------------------------------------------------------------------ inputs

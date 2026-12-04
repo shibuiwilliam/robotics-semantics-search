@@ -177,33 +177,61 @@ def test_a_corrupt_pointer_serves_rrf_with_no_fallback_to_previous_or_latest(
     assert any(SENSOR.value in m and "pointer_invalid" in m for m in warnings_of(caplog))
 
 
+class _Shipping:
+    """A ``ShipLike`` that ships the given profiles; every other one is a fallback."""
+
+    def __init__(self, *profiles: RankingProfile) -> None:
+        self.shipped = frozenset(p.value for p in profiles)
+        self.fallback = frozenset(p.value for p in RankingProfile) - self.shipped
+
+    def is_fallback(self, profile: str) -> bool:
+        return profile in self.fallback
+
+    def fallback_reason(self, profile: str) -> str | None:
+        return "a test fallback" if profile in self.fallback else None
+
+
 def test_every_skip_code_of_the_resolver_reaches_health(settings: Settings) -> None:
-    demoted = model_block(export(settings, TRAINING))
-    point(
-        settings,
-        TRAINING,
-        None,
-        demotions=(demotion(demoted),),
-        previous=previous_of(demoted),
-    )
+    for profile in (SENSOR, TRAINING):  # both demoted on disk
+        demoted = model_block(export(settings, profile))
+        point(
+            settings,
+            profile,
+            None,
+            demotions=(demotion(demoted),),
+            previous=previous_of(demoted),
+        )
     promote(settings, SCENE)  # bootstrap evidence never qualifies a fallback profile
-    point(settings, SENSOR, None)  # a pointer naming no version
-    _app, client = serve(settings)
+    point(settings, SIM, None)  # a pointer naming no version (SIM is shipped below)
+    ship = _Shipping(SENSOR, TRAINING, SIM)
+    _app, client = serve(settings, ApiConfig(ltr=LtrServingConfig(ship_config=ship)))
     with client:
         assert skip_codes(client) == {
             SCENE.value: "rrf_fallback",
-            SENSOR.value: "not_promoted",
-            TRAINING.value: "demoted",
-            SIM.value: "rrf_fallback",
+            SENSOR.value: "demoted",
+            TRAINING.value: "rrf_only",  # ADR-0019 D-2 comes first; the demotion is still shown
+            SIM.value: "not_promoted",
         }
         reranker = health(client)["serving"]["reranker"]
-        assert reranker["ship"]["demoted"] == [TRAINING.value]
-        assert reranker["ship"]["shipped"] == [SENSOR.value, TRAINING.value]  # ship.yaml stays
+        assert reranker["ship"]["demoted"] == [SENSOR.value, TRAINING.value]
+        assert reranker["ship"]["shipped"] == [SENSOR.value, TRAINING.value, SIM.value]
         assert {m["mode"] for m in reranker["profiles"]} == {"rrf"}
+        assert status_of(client, TRAINING)["demoted"] is True
+    _app1, client1 = serve(settings)  # the repository ship config: TRAINING stays shipped
+    with client1:
+        assert health(client1)["serving"]["reranker"]["ship"]["shipped"] == [
+            SENSOR.value,
+            TRAINING.value,
+        ]
     _app2, client2 = serve(settings, ApiConfig(ltr=LtrServingConfig(ship_config_path=Path("no"))))
     with client2:
-        assert set(skip_codes(client2).values()) == {"ship_config"}
-        assert health(client2)["serving"]["reranker"]["ship"]["demoted"] == [TRAINING.value]
+        assert skip_codes(client2) == {
+            p.value: "rrf_only" if p is TRAINING else "ship_config" for p in RankingProfile
+        }
+        assert health(client2)["serving"]["reranker"]["ship"]["demoted"] == [
+            SENSOR.value,
+            TRAINING.value,
+        ]
 
 
 def test_candidate_roots_are_never_served(settings: Settings) -> None:

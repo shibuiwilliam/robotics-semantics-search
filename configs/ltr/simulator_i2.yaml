@@ -1,0 +1,69 @@
+# DEVELOPMENT simulator session of the second Phase 4 iteration (ADR-0019 D-8; task P4-14 WP-2).
+# A copy of configs/ltr/simulator.yaml for the ONE new session after D-5 is decided, on the new
+# serving configuration, over the index CLONE `bench-medium-i2` (the original stays untouched until
+# G3 is closed). Differences from simulator.yaml, all fixed by D-8:
+#   index_name                 bench-medium -> bench-medium-i2
+#   seed                       8 -> 9
+#   query_seed                 20260 -> 20261
+#   feedback.profiles          [sensor_anomaly_debug, training_data_mining] -> [sensor_anomaly_debug]
+#   feedback.sessions_per_profile  1200 -> 1800
+#   swap.profiles              [sensor_anomaly_debug, training_data_mining] -> [sensor_anomaly_debug]
+# Unchanged: corpus, queries_per_profile, top_k, impressions 22,000, the eta fit and its acceptance
+# settings, the roots and every other value (the click-model constants are code defaults).
+# Below 200 usable queries: one further session with the next seed, else stop and report (D-8).
+# Pinned by tests/unit/ltr/test_dev_run_configs.py.
+# Simulated-user sessions and the eta fit (ADR-0008 D-9; ADR-0013 D-10; task P4-08).
+# Loaded and validated by robosearch.ltr._simulation.config.load_simulator_config (unknown keys
+# rejected) and pinned by tests/unit/ltr/test_simulation_config.py.
+#
+# These are operator-chosen RUN values (session counts, seeds, acceptance settings). The click-model
+# constants (including eta_true = 1.0) are NOT here: they are the code defaults of
+# robosearch.ltr._labels.tier3_clicks.ClickModel (ADR-0008 A1.8) and every value of a run is
+# written into its session manifest. Training reads neither this file nor eta_true.
+version: 1
+adr: "0008"
+
+corpus: bench-medium     # must equal `corpus_name` of the served index (checked via /v1/health)
+index_name: bench-medium-i2 # CLONE of data/index/bench-medium (the original is never opened)
+seed: 9                  # run seed of every simulator random stream (the first run used 8)
+query_seed: 20261        # Tier 1 generator seed of the simulated queries (the first run used 20260; collection uses 42)
+queries_per_profile: 1000  # generated per profile; only train-fold seed episodes are then used
+top_k: 10                # hits the simulated user is shown per search
+
+# A run fails when more than this share of its planned searches fails (at least 3 are tolerated).
+max_failed_share: 0.02
+# Join verification: how long to wait for the server's asynchronous log writers.
+verify_timeout_sec: 60.0
+
+# Roots, relative to settings.data_dir.
+output_root: reports/p4/sim      # <output_root>/<run-id>/{run.json, journal.jsonl, manifest.json}
+eta_report_root: reports/p4/eta  # <eta_report_root>/<run-id>.json
+
+# Sessions that post feedback (the training data of the retrain).
+feedback:
+  profiles: [sensor_anomaly_debug]  # G4_PROFILES: mining left the scope of G4 (ADR-0019 D-2)
+  # The Tier 3 builder needs >= 200 USABLE queries per profile. On the synthetic test corpus only
+  # about a third of the sessions are usable (no click, or no pair among train-fold items); the
+  # share on bench-medium is not measured.
+  sessions_per_profile: 1800
+  long_play_max_sec: 10.0    # a long play watches uniform[tier3 min_play_sec, this] seconds
+
+# Randomised top-k swap sessions (no feedback events), the sample of the eta fit.
+swap:
+  profiles: [sensor_anomaly_debug]
+  impressions: 22000       # counted randomised impressions to collect (>= eta.min_impressions)
+  max_rank: 10             # ranks 1 and r are exchanged, r uniform in 1..min(max_rank, n)
+  # Only lists with at least max_rank hits are counted, so that r does not depend on the query
+  # (the model needs one c for every r). Shorter lists are journaled and counted as skipped.
+  require_full_depth: true
+  max_attempts_factor: 1.5  # stop after impressions * this many searches
+
+# The estimator and its acceptance (ADR-0008 D-9).
+eta:
+  min_impressions: 20000
+  min_per_rank: 1000
+  eta_min: 0.0             # equals configs/ltr/tier3.yaml propensity bounds (pinned by test)
+  eta_max: 3.0
+  bootstrap: 1000          # replicates of the standard errors
+  tolerance: 0.10          # abs(eta_hat - eta_true) <= tolerance
+  acceptance_eta_true: [0.5, 1.0, 1.5]

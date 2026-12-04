@@ -4,7 +4,7 @@ RoboSearch generates synthetic robot-manipulation episodes with MuJoCo (500 Hz t
 
 ## Status
 
-Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented, but **gate G3 is not closed** (no valid latency measurement) and **gate G4 failed**, so every ranking profile currently serves the RRF order. Phase 5 (optional scale-out) is described below. The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
+Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented. **Gate G3 is closed** (2026-12-04, with a valid latency measurement). **Gate G4 is passed** (2026-12-04, second iteration); `sensor_anomaly_debug` serves a model and the other profiles serve the RRF order. Phase 5 (optional scale-out) is described below. The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quickstart (works today)
 
@@ -60,7 +60,7 @@ Index embeddings (`text_embed`, `video_embed`, `ts_embed`) can never use the API
 
 ## Optional scale-out
 
-Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is not closed, gate G4 failed and every profile serves RRF. GPU acceptance of MJX was dropped (no CUDA host), so it has never run on a GPU. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
+Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is closed (2026-12-04), gate G4 is passed (2026-12-04), and `sensor_anomaly_debug` serves a model while the other profiles serve RRF. GPU acceptance of MJX was dropped (no CUDA host), so it has never run on a GPU. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
 
 ## Documentation map
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +39,20 @@ PINNED: dict[str, Any] = {
         "n5_max_corrupted": 0,
     },
     "bootstrap": {"B": 10000, "ci": 0.95, "seed_prefix_rrf": 0, "seed_prefix_incumbent": 1},
-    "looks": {"max_per_set_and_profile": 3},
+    "looks": {"max_per_set_and_profile": 1},  # ADR-0019 D-3 (ADR-0013: 3)
+    "null_models": {  # ADR-0019 D-3: condition Z
+        "n_shuffled": 99,
+        "shuffled_seed_base": 20000,
+        "n_random": 99,
+        "random_seed_base": 30000,
+        "ci_lower_bound_gt": 0.0,
+        "bootstrap_seed_prefix": 2,
+    },
     "gate_set": {
         "min_episodes": 400,
         "min_tier2_queries_per_profile": 40,
         "min_tier2_twin_pairs_per_profile": 20,
-        "burned_corpora": ["bench-medium"],
+        "burned_corpora": ["bench-medium", "bench-gate"],  # ADR-0019 D-10
         "training_run_seeds": [1003],
         "collection_seed": 42,
         "judge_partition_id": (
@@ -103,6 +112,15 @@ def test_the_values_shared_with_other_configs_agree() -> None:
         ("bootstrap", "ci", 0.9),
         ("bootstrap", "seed_prefix_incumbent", 0),
         ("looks", "max_per_set_and_profile", 4),
+        ("looks", "max_per_set_and_profile", 3),  # ADR-0019 D-3: one counted look, not three
+        ("looks", "max_per_set_and_profile", 2),
+        ("null_models", "n_shuffled", 98),
+        ("null_models", "n_random", 98),
+        ("null_models", "shuffled_seed_base", 20001),  # literal seeds: the ensemble is verified
+        ("null_models", "random_seed_base", 30001),
+        ("null_models", "bootstrap_seed_prefix", 3),
+        ("null_models", "bootstrap_seed_prefix", 1),
+        ("null_models", "ci_lower_bound_gt", -0.001),
         ("gate_set", "min_episodes", 399),
         ("gate_set", "min_tier2_queries_per_profile", 39),
         ("gate_set", "min_tier2_twin_pairs_per_profile", 19),
@@ -139,6 +157,57 @@ def test_the_hash_follows_the_content_not_the_formatting(tmp_path: Path) -> None
     path = tmp_path / "promotion.yaml"
     path.write_text(_dump(raw, sort_keys=True), encoding="utf-8")
     assert promotion_config_sha256(load_promotion_config(path)) == promotion_config_sha256(cfg)
-    raw["looks"]["max_per_set_and_profile"] = 2  # stricter: allowed, but another rule config
+    raw["null_models"]["ci_lower_bound_gt"] = 0.001  # stricter: allowed, but another rule config
     path.write_text(_dump(raw), encoding="utf-8")
     assert promotion_config_sha256(load_promotion_config(path)) != promotion_config_sha256(cfg)
+
+
+def test_the_condition_z_values_are_pinned_and_only_the_sizes_and_the_bound_may_grow(
+    tmp_path: Path,
+) -> None:
+    cfg = load_promotion_config()
+    assert cfg.null_models.model_dump() == PINNED["null_models"]
+    assert cfg.looks.max_per_set_and_profile == 1
+    raw = yaml.safe_load(default_promotion_config_path().read_text(encoding="utf-8"))
+    raw["null_models"].update({"n_shuffled": 199, "n_random": 150, "ci_lower_bound_gt": 0.01})
+    path = tmp_path / "promotion.yaml"
+    path.write_text(_dump(raw), encoding="utf-8")
+    stricter = load_promotion_config(path)  # stricter values load and are another rule config
+    assert (stricter.null_models.n_shuffled, stricter.null_models.n_random) == (199, 150)
+    assert promotion_config_sha256(stricter) != promotion_config_sha256(cfg)
+
+
+_DROPS: list[tuple[Callable[[dict[str, Any]], object], str]] = [
+    (lambda raw: raw["gate_set"].update({"burned_corpora": ["bench-medium"]}), "bench-gate"),
+    (lambda raw: raw["gate_set"].update({"burned_corpora": ["bench-gate"]}), "bench-medium"),
+    (lambda raw: raw.pop("null_models"), "null_models"),
+    (lambda raw: raw["null_models"].pop("n_random"), "n_random"),
+    (lambda raw: raw["null_models"].update({"extra": 1}), "extra"),
+]
+
+
+@pytest.mark.parametrize(("edit", "needle"), _DROPS)
+def test_condition_z_and_the_burned_corpora_cannot_be_dropped(
+    tmp_path: Path, edit: Callable[[dict[str, Any]], object], needle: str
+) -> None:
+    raw = yaml.safe_load(default_promotion_config_path().read_text(encoding="utf-8"))
+    edit(raw)
+    path = tmp_path / "promotion.yaml"
+    path.write_text(_dump(raw), encoding="utf-8")
+    with pytest.raises(PromotionConfigError, match=needle):
+        load_promotion_config(path)
+
+
+def test_the_literal_values_agree_with_the_null_modules() -> None:
+    from robosearch.ltr._nulls import (
+        BOOTSTRAP_SEED_PREFIX,
+        N_RANDOM,
+        N_SHUFFLED,
+        RANDOM_SEED_BASE,
+        SHUFFLED_SEED_BASE,
+    )
+
+    cfg = load_promotion_config().null_models
+    assert (cfg.n_shuffled, cfg.shuffled_seed_base) == (N_SHUFFLED, SHUFFLED_SEED_BASE)
+    assert (cfg.n_random, cfg.random_seed_base) == (N_RANDOM, RANDOM_SEED_BASE)
+    assert cfg.bootstrap_seed_prefix == BOOTSTRAP_SEED_PREFIX

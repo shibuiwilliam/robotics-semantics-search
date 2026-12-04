@@ -105,6 +105,21 @@ monotone_constraints:
     delta_mass_abs: -1
     delta_friction_abs: -1
 
+# Training exclusion (ADR-0019 D-7): per profile, features removed from EVERY model of that profile
+# (the full model, the masked twin and the null models). It is NOT the leakage ablation mask
+# (`ablation_feature_mask`, which only shapes the twin and is unchanged): the twin's mask is the
+# exclusion UNION the ablation mask. Names are validated against FEATURE_SPEC (an unknown name is
+# refused); every feature is still computed and logged (invariant 6). Empty lists are normalised
+# away, and an empty field is left out of `config_sha256` and of the model sidecar, so models
+# trained without an exclusion keep their bytes. The gate compares a candidate's trainer config
+# hash AND its exclusion with THIS committed file; a development run may use a scratch copy (`retrain` trainer_config_path).
+feature_exclusions:
+  scene_discovery: []
+  # ADR-0019 D-7 variant R2, selected on 2026-12-03 (P4-15, D-057): the first variant meeting S1 to S3
+  sensor_anomaly_debug: [has_robot_emb, has_video_emb, physics_stability_score, segment_entropy, sensor_snr_db, task_success_flag]
+  training_data_mining: []
+  sim_config_match: []
+
 # Local MLflow tracking (no server). `tracking_uri: null` = `file://<data_dir>/mlruns`
 # (Settings.mlflow_dir); a `sqlite:///<file>` URI is also accepted. Experiment name =
 # `<experiment_prefix>-<profile>`; `stage` is recorded as a tag only (no registry features).

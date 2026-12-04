@@ -3,9 +3,14 @@
 The report is written BEFORE the pointer (the pointer and the ledger pin its sha256). Its
 ``quality_digest`` covers what a replay must reproduce: the per-ranker quality blocks, the deltas
 against the incumbent, every condition, the decisions and the hash of the displayed lists; run id,
-times, look number and host facts are outside it. ``ledger_end`` holds the ``look_end`` entry the
-run intends to append, so that a crash between the pointer write and that append can be repaired
-from the hash-verified report (D-13.6). Reports hold no absolute path.
+times, look number and host facts are outside it. A report written under ADR-0019 also covers the
+``null_models`` section (condition Z: per-ranker means of every null ranker and the four
+comparisons); a report without that section keeps its original digest. The ``diagnostics`` block
+(report-only, D-4) is deliberately NOT covered and is never an input of a decision.
+
+``ledger_end`` holds the ``look_end`` entry the run intends to append, so that a crash between the
+pointer write and that append can be repaired from the hash-verified report (D-13.6). Reports hold
+no absolute path.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from robosearch.ltr._promotion.errors import PromotionError
 
 __all__ = [
     "DIGEST_KEYS",
+    "OPTIONAL_DIGEST_KEYS",
     "REPORT_FILE",
     "REPORT_SCHEMA",
     "promotion_digest",
@@ -38,11 +44,16 @@ DIGEST_KEYS: Final[tuple[str, ...]] = (
     "decisions",
     "lists_sha256",
 )
+OPTIONAL_DIGEST_KEYS: Final[tuple[str, ...]] = ("null_models",)
+"""Covered when present (ADR-0019 D-3), so that the digest of an older report is unchanged."""
 
 
 def promotion_digest(report: Mapping[str, Any]) -> str:
-    """sha256 of the canonical JSON of the :data:`DIGEST_KEYS` sections."""
-    blob = canonical_json({key: report[key] for key in DIGEST_KEYS})
+    """sha256 of the canonical JSON of the :data:`DIGEST_KEYS` sections (plus the
+    :data:`OPTIONAL_DIGEST_KEYS` that the report has)."""
+    covered = {key: report[key] for key in DIGEST_KEYS}
+    covered.update({key: report[key] for key in OPTIONAL_DIGEST_KEYS if key in report})
+    blob = canonical_json(covered)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 

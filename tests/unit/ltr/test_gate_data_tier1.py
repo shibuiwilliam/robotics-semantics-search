@@ -98,27 +98,30 @@ def _snapshot(root: Path) -> dict[str, str]:
 def test_the_committed_config_is_pinned() -> None:
     cfg = load_gate_data_config()
     rules = load_promotion_config().gate_set
-    assert (cfg.corpus, cfg.index_name) == ("bench-gate", "bench-gate")
+    # ADR-0019 D-10: the second fresh set; bench-gate (set 96a199396138c6d9) is burned
+    assert (cfg.corpus, cfg.index_name) == ("bench-gate2", "bench-gate2")
     assert cfg.corpus not in rules.burned_corpora
-    assert cfg.tier1.seed == 4101 != rules.collection_seed
+    assert "bench-gate" in rules.burned_corpora
+    assert cfg.tier1.seed == 5101 != rules.collection_seed
     assert cfg.tier1.queries_per_profile == {p: 300 for p in RankingProfile}
     # ADR-0013 Consequences: at least the Phase 3 test sets for the shipped profiles
     assert cfg.tier1.required_with_positive[ANOMALY] == 163
     assert cfg.tier1.required_with_positive[MINING] == 199
     assert all(v >= 50 for v in cfg.tier1.required_with_positive.values())
-    assert cfg.tier2.queries == "labels/tier2/queries/gate-v1/queries.yaml"
+    assert cfg.tier2.queries == "labels/tier2/queries/gate-v2/queries.yaml"
     assert cfg.tier2.queries != rules.tier2_v1_queries
-    # the runtime smoke test runs on burned data only
-    assert (cfg.smoke.corpus, cfg.smoke.index_name) == ("bench-medium", "bench-medium")
+    # the runtime smoke test runs on burned data only, through the CLONE of the frozen index
+    assert (cfg.smoke.corpus, cfg.smoke.index_name) == ("bench-medium", "bench-medium-i2")
+    assert cfg.smoke.index_name != "bench-medium"
     assert cfg.smoke.corpus in rules.burned_corpora
     assert (
         cfg.smoke.tier1_queries_per_profile,
         cfg.smoke.tier2_queries_per_profile,
         cfg.smoke.judge_pairs,
     ) == (2, 2, 2)
-    corpus = yaml.safe_load((repo_root() / "configs/sim/bench-gate.yaml").read_text())
+    corpus = yaml.safe_load((repo_root() / "configs/sim/bench-gate2.yaml").read_text())
     assert corpus["name"] == cfg.corpus
-    assert corpus["pass1"]["run_seed"] == 4001 not in rules.training_run_seeds
+    assert corpus["pass1"]["run_seed"] == 5001 not in rules.training_run_seeds
     assert corpus["pass1"]["n_episodes"] >= rules.min_episodes
 
 
@@ -130,8 +133,8 @@ _CONFIG_EDITS: list[tuple[Callable[[dict[str, Any]], object], str]] = [
     (lambda d: d["tier2"].update({"queries": "/abs/queries.yaml"}), "relative"),
     (lambda d: d["tier2"].update({"queries": "../x.yaml"}), "relative"),
     (lambda d: d.update({"corpus": "a/b"}), "corpus"),
-    (lambda d: d["smoke"].update({"corpus": "bench-gate"}), "neither the gate corpus"),
-    (lambda d: d["smoke"].update({"index_name": "bench-gate"}), "neither the gate corpus"),
+    (lambda d: d["smoke"].update({"corpus": "bench-gate2"}), "neither the gate corpus"),
+    (lambda d: d["smoke"].update({"index_name": "bench-gate2"}), "neither the gate corpus"),
     (lambda d: d["smoke"].update({"judge_pairs": 11}), "judge_pairs"),
     (lambda d: d.pop("smoke"), "smoke"),
 ]
@@ -157,7 +160,8 @@ def test_config_rules(
         (lambda: _config("bench-medium"), None, "burned"),
         (lambda: _config(seed=42), None, "collection seed"),
         (lambda: _config(), lambda: _table(399), "399 episodes"),
-        (lambda: _config("bench-gate"), lambda: _table(400, "bench-gate"), "asks for 600"),
+        (lambda: _config("bench-gate"), None, "burned"),  # ADR-0019 D-10: the closed first set
+        (lambda: _config("bench-gate2"), lambda: _table(400, "bench-gate2"), "asks for 600"),
         (lambda: _config(), lambda: _table(400, "other"), "belongs to corpus"),
     ],
 )
@@ -185,10 +189,10 @@ def test_build_holds_out_the_whole_corpus_and_keeps_other_versions(tmp_path: Pat
 
     result = build_gate_tier1(settings, _config(), table=table)
     assert result.ok and result.created and result.problems == ()
-    assert result.seed == 4101 and result.n_episodes == 400
+    assert result.seed == 5101 and result.n_episodes == 400  # gate_data.yaml (ADR-0019 D-10)
     assert result.config_sha256 == config_sha256(gate_labels_config())
     assert result.config_sha256 != config_sha256(load_tier1_config())
-    assert result.version.startswith("g") and "-s4101-" in result.version
+    assert result.version.startswith("g") and "-s5101-" in result.version
     assert result.location == f"labels/tier1/{GATE}/{result.version}"
     after = _snapshot(root)
     assert {k: after[k] for k in before} == before  # nothing existing changed
@@ -197,7 +201,7 @@ def test_build_holds_out_the_whole_corpus_and_keeps_other_versions(tmp_path: Pat
     location = settings.data_dir / result.location
     qrels = read_tier1_qrels(str(location))
     assert qrels.pool_scope == "corpus" and qrels.exclude_seed_episode
-    assert qrels.seed == 4101 and qrels.fingerprint == table.fingerprint
+    assert qrels.seed == 5101 and qrels.fingerprint == table.fingerprint
     splits = {q.split for q in qrels.queries}
     assert splits == {"train", "val", "test"}  # no query is dropped for its split
     for profile in RankingProfile:
@@ -238,6 +242,8 @@ def test_the_built_version_passes_registration_over_a_real_lake(tmp_path: Path) 
     lake = _anomalous_lake(tmp_path, n=30)
     settings = Settings(data_dir=tmp_path / "data")
     burned = [_episode(lake, 500 + i, "bench-medium", _none(), 0.5) for i in range(3)]
+    # bench-gate is burned too (ADR-0019 D-10): its catalog rows must be readable
+    burned += [_episode(lake, 600 + i, "bench-gate", _none(), 0.5) for i in range(3)]
     Catalog(lake).append_episodes(burned)
     for episode in burned:
         AnnotationStore(lake).write(_annotation(episode))
@@ -247,13 +253,13 @@ def test_the_built_version_passes_registration_over_a_real_lake(tmp_path: Path) 
     result = build_gate_tier1(settings, cfg, promotion=rules)
     sources = LakeGateSources(settings)
     info = sources.tier1(CORPUS, result.version)
-    assert (info.seed, info.pool_scope, info.corpus) == (4101, "corpus", CORPUS)
+    assert (info.seed, info.pool_scope, info.corpus) == (5101, "corpus", CORPUS)
     assert info.config_sha256 == sources.expected_tier1_config_sha256()
     assert info.corpus_fingerprint == sources.corpus_fingerprint(CORPUS)
     assert info.manifest_sha256 == result.manifest_sha256
 
     v1 = _queries(settings.data_dir / "labels/tier2/queries/v1/queries.yaml", "old", 1)
-    new = "labels/tier2/queries/gate-v1/queries.yaml"
+    new = "labels/tier2/queries/gate-v2/queries.yaml"
     _queries(settings.data_dir / new, "new", 20)
     index = settings.index_dir / CORPUS
     index.mkdir(parents=True)
@@ -277,7 +283,7 @@ def test_the_built_version_passes_registration_over_a_real_lake(tmp_path: Path) 
         sources=sources,
         config=rules,
     )
-    assert record.identity.tier1_seed == 4101
+    assert record.identity.tier1_seed == 5101
     assert record.identity.tier1_manifest_sha256 == result.manifest_sha256
 
 

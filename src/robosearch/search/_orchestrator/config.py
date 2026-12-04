@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator,
 from robosearch.schemas.channels import QueryVectorKey, RecallChannel
 from robosearch.schemas.ltr import RankingProfile
 from robosearch.schemas.search import RangeFilter
+from robosearch.search._router.embed_text import has_cjk
 
 __all__ = [
     "ExampleConfig",
@@ -46,6 +47,14 @@ class ProfileSettings(_Frozen):
     rrf_weights: Mapping[RecallChannel, Annotated[FiniteFloat, Field(gt=0.0)]] = Field(
         default_factory=lambda: {}
     )
+    cjk_rrf_weights: Mapping[RecallChannel, Annotated[FiniteFloat, Field(gt=0.0)]] = Field(
+        default_factory=lambda: {}
+    )
+    """Per-channel RRF multipliers applied ONLY to queries whose text contains Japanese (the
+    router's CJK pattern, ``search/_router/embed_text.has_cjk``); they replace ``rrf_weights``
+    for the channels they name. Empty by default: no change (ADR-0019 D-5, candidate J3 is
+    ``{ann_text: 0.5}`` for every profile). Queries without text, with blank text or with
+    non-CJK text never see them."""
     nms_iou_threshold: FiniteFloat = Field(ge=0.0, lt=1.0)  # 1.0 would disable NMS (IoU <= 1)
     nms_interval: Literal["segment", "matched"] = "segment"
     mmr_lambda: FiniteFloat = Field(ge=0.0, le=1.0)
@@ -76,6 +85,17 @@ class ProfileSettings(_Frozen):
     def weight_of(self, channel: RecallChannel) -> float:
         """RRF weight of ``channel`` (1.0 unless configured)."""
         return float(self.rrf_weights.get(channel, 1.0))
+
+    def weights_for_text(self, text: str | None) -> dict[RecallChannel, float]:
+        """The per-channel RRF weights of a query with natural-language ``text``.
+
+        ``rrf_weights``, overridden channel by channel with ``cjk_rrf_weights`` when ``text``
+        contains Japanese; otherwise exactly ``rrf_weights``.
+        """
+        weights = dict(self.rrf_weights)
+        if text is not None and self.cjk_rrf_weights and has_cjk(text):
+            weights.update(self.cjk_rrf_weights)
+        return weights
 
 
 class ExecutorConfig(_Frozen):

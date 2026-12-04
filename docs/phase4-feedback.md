@@ -1,6 +1,6 @@
 # Phase 4: feedback loop, promotion gate and A/B serving (how-to and design note)
 
-Status (2026-11-29, from [tasks-phase-4.md](plans/tasks-phase-4.md)): the Phase 4 code is in place (P4-01 to P4-10 are DONE). The first end-to-end run (P4-11) ran on 2026-11-29 and gate G4 was evaluated: **G4 = FAIL** (D-041; ADR-0013 D-10 item 3: the mining candidate is CONDITIONAL). Results are in [benchmarks.md](benchmarks.md). G3 is not closed either: its latency items are pending (D-039), and G3 must be closed before G4. The task-board statuses of P4-00, P4-11 and RV-4 are the orchestrator's and were not changed here. Decisions: [ADR-0008](decisions/0008-position-bias-ipw.md) (position bias, Tier 3 labels, IPW; addendum A1 holds the E-B26 result) and [ADR-0013](decisions/0013-feedback-loop-and-promotion.md) (feedback contract, pointer, promotion gate, demotion, A/B). The user's answers are in ADR-0013 "Decided by the user" and in PLAN D-038. Open items: section 10 and [backlog.md](plans/backlog.md) B-34 to B-43.
+Status (2026-11-29, from [tasks-phase-4.md](plans/tasks-phase-4.md)): the Phase 4 code is in place (P4-01 to P4-10 are DONE). The first end-to-end run (P4-11) ran on 2026-11-29 and gate G4 was evaluated: **G4 = FAIL** (D-041; ADR-0013 D-10 item 3: the mining candidate is CONDITIONAL). Results are in [benchmarks.md](benchmarks.md). A second iteration ran on 2026-12-04 (section "Results of the second iteration (2026-12-04)"); after it, and after G3 was closed, **G4 passed on 2026-12-04**. G3 was closed on 2026-12-04 (validity rule `adr-0020-v1`, [phase3-ltr.md](phase3-ltr.md)). The task-board statuses of P4-00, P4-11 and RV-4 are the orchestrator's and were not changed here. Decisions: [ADR-0008](decisions/0008-position-bias-ipw.md) (position bias, Tier 3 labels, IPW; addendum A1 holds the E-B26 result) and [ADR-0013](decisions/0013-feedback-loop-and-promotion.md) (feedback contract, pointer, promotion gate, demotion, A/B). The user's answers are in ADR-0013 "Decided by the user" and in PLAN D-038. Open items: section 10 and [backlog.md](plans/backlog.md) B-34 to B-43.
 
 Sections 1 to 10 were written from the repository on 2026-11-29, before the end-to-end run; no command was run to write them. The results section records that run. Where a fact is a backlog or ADR statement and not a code check, the text says so.
 
@@ -13,6 +13,77 @@ Every number, interval, look and negative-control verdict, and the source of eac
 - The simulated session joined 4,580 of 4,580 feedback events with no orphans. The eta fit gives 1.0317 (standard error 0.0171) against the simulated true value 1.0.
 - This is plumbing evidence only. Simulated clicks derive from the Tier 1 label rules, and the gate's Tier 1 uses the same generator (B-43), so the Tier 1 deltas do not show real relevance gain. The Tier 2 judge is text-only (ADR-0011), and the Tier 2 query author read the ADRs, the router glossary and the caption templates.
 - Both (eval set, profile) pairs are closed. Further looks need a user decision (D-041).
+
+## Results of the second iteration (2026-12-04)
+
+Decided under [ADR-0019](decisions/0019-phase4-iteration-2.md) (accepted 2026-12-02; addenda 2026-12-03 and 2026-12-04). The user's decisions are D-048 to D-060 in [decisions.md](plans/decisions.md) and [decisions-2.md](plans/decisions-2.md). Every figure below is from the progress log [log-phase-5.md](plans/log-phase-5.md) (entries 2026-12-02 to 2026-12-04, P4-13 to P4-17, RV-5). The report files were not opened for this note.
+
+**Scope**
+
+- G4 is decided on `sensor_anomaly_debug` only (`G4_PROFILES`, `schemas/scope.py`; D-050).
+- `training_data_mining` is served by the default quality filter plus RRF (`RRF_ONLY_PROFILES`; ADR-0019 D-2). `retrain` and `promote run` refuse it with exit 2 and write nothing.
+- `scene_discovery` and `sim_config_match` serve RRF.
+
+**Development (ADR-0019 D-9; each decision taken once, on bench-medium train and val only, on the index clone `bench-medium-i2`)**
+
+- **D-5, Japanese query text: no fix.** No candidate passed the pre-registered selection rule on the train fold. The current baseline (C0) is unchanged.
+- **D-6, description queries: no augmentation.** The paired NDCG@10 on the val description queries was +0.055 with interval [-0.026, +0.136]. The lower bound is not above 0.
+- **D-7, training exclusion (anomaly only): variant R2 selected.** The excluded features are `has_video_emb`, `has_robot_emb`, `sensor_snr_db`, `segment_entropy`, `task_success_flag` and `physics_stability_score` (ADR-0019 D-7). The exclusion is written into the committed `configs/ltr/trainer.yaml`.
+- **Final candidate:** `2ee6fc06719d`, model sha256 `2ee6fc06719d8e0520c09d617d53f5fac87b02c11c931c5561b9d1b05b5b8c1c`. It was retrained under the code freeze with the same hash as the development candidate (ADR-0019 D-10 step 2). The candidate was fixed before the fresh data existed.
+- Counted val evaluations: two were in the dev ledger on 2026-12-03 (0 failed, 0 defects); a third, the report-only `null-pass-share`, was counted on 2026-12-04 (log P4-16 prep). Val was also used inside training (alpha, early stopping), so the val figures are optimistic (ADR-0019 Addendum 2026-12-03, item 5).
+
+**Fresh set `bench-gate2` (ADR-0019 D-10; `bench-gate` stays as history)**
+
+| Item | Value | Source |
+| :--- | :--- | :--- |
+| Corpus | `bench-gate2`, run seed 5001, 600 episodes, 60 rendered, index `bench-gate2` | log P4-16; `configs/sim/bench-gate2.yaml` |
+| Tier 1 | `g2-s5101-c2a8d841d-f4d28aaad-q300` (seed 5101; 300 queries per profile, all with a positive; manifest `ae72c78118b3`) | log P4-16 |
+| Tier 2 | gate-v2, 220 queries: 100 `sensor_anomaly_debug`, 40 each for the other three profiles; sha256 `0f73d32c49d0` | log P4-16; register log |
+| Eval set | `b4584d01a1d85edc` | log P4-16 |
+
+One Tier 2 pair (`gv2-pa-042`) was replaced after `check-tier2` reported a hash collision with training, lineage and search-log queries. The writer was not told the colliding text (log 2026-12-04).
+
+**The single counted look (run `p4-gate-a2284f834012`, look 1 of 1, 22 min, 2,176 local judge calls, cost 0)**
+
+| Condition | Measure | Result |
+| :--- | :--- | :--- |
+| A, Tier 1 vs RRF | NDCG@10 | +0.074, 95 % interval [+0.045, +0.105] (259 queries) |
+| A, Tier 1 vs RRF | MRR | +0.092, interval [+0.039, +0.146] (201 queries) |
+| A, Tier 2 no-harm vs RRF | NDCG@10 and MRR | -0.030 and -0.042; no interval entirely below 0, so no-harm holds. The verdict records `all conditions met (rev1)` and `Tier 2 not positive (a mean <= 0; no CI entirely below 0)`: rule adr-0012-rev1 requires only no harm on Tier 2, so the second reason is informational |
+| Z.shuffled.ndcg@10 | candidate 0.391 vs null maximum 0.272 | gain +0.162, lower bound +0.130 |
+| Z.shuffled.mrr | candidate 0.453 vs null maximum 0.337 | gain +0.199, lower bound +0.151 |
+| Z.random.ndcg@10 | candidate 0.391 vs null maximum 0.235 | gain +0.181, lower bound +0.144 |
+| Z.random.mrr | candidate 0.453 vs null maximum 0.281 | gain +0.205, lower bound +0.154 |
+
+- Z: 0 of 99 nulls reached the candidate in all four comparisons (ADR-0019 D-3). Candidate values are from `data/reports/p4-gate/p4-gate-a2284f834012/report.json` (`null_models`).
+- Result: the candidate was **PASS** under rule adr-0012-rev1 plus Z and was promoted, with A/B share 10000 (no experiment).
+- Reported, not gating: the CLAUDE.md 1.3 targets are not met. MRR is 0.453 against 0.75. Recall@50 cannot be met on this corpus (oracle 0.455, as logged).
+
+**Negative control (run `p4-gate-6f025607301c`, model `3aee7c1ccf87`, 1,044 local judge calls, cost 0)**
+
+The control was refused and the pointer did not change. Its condition A is FAIL. Against the served model, Tier 1 NDCG@10 is -0.169 (interval [-0.206, -0.132]) and MRR is -0.217 (interval [-0.278, -0.156]). Under G4 item 5 (ADR-0019 D-2, judged without Z), the control did not satisfy the rule.
+
+**Replay**
+
+`promote replay` of `p4-gate-a2284f834012` reproduced the digest and wrote nothing (log P4-17).
+
+**What is served now**
+
+- `sensor_anomaly_debug` serves `robosearch-ltr-sensor_anomaly_debug:2ee6fc06719d`, with the pointer checked ok by `promote status`. A running server keeps the previous model until it is restarted.
+- `training_data_mining`, `scene_discovery` and `sim_config_match` serve RRF.
+
+**G4 status**
+
+The look passed conditions A and Z for `sensor_anomaly_debug`. G4 could be declared only after G3 was closed (ADR-0019 D-2; D-039). G3 was closed on 2026-12-04 (rule adr-0020-v1, see [phase3-ltr.md](phase3-ltr.md)), and after the final full gate run of the same day (all suites green) **G4 is passed** (2026-12-04).
+
+**Notes on this run**
+
+- Five Tier 1 queries of `sensor_anomaly_debug` were dropped with `plan_error` (no text and no usable waveform). Backlog B-63.
+- The report field `tier1_query_overlap` is 70 on this set. See section 10.2, B-61.
+- The MLflow promotion tag was not written, because two runs share the model hash `2ee6fc06719d` (development and final retrain). Backlog B-62.
+- The freeze and frozen-input checks were clean before and after the build, and before the look and after the negative control (log 2026-12-04).
+
+This is simulated data and a single look on one set. The limits of section 10.1 apply, in particular the shared Tier 1 generator (B-43) and the text-only Tier 2 judge (ADR-0011).
 
 ## 1. What Phase 4 adds
 
@@ -225,13 +296,14 @@ Plain-language promotion rule (ADR-0013 D-8, thresholds in `configs/ltr/promotio
 | :--- | :--- |
 | P (else `not_evaluable`) | enough queries: at least 50 Tier 1 queries with a defined NDCG@10, at least 30 evaluable Tier 2 queries, empty-pool share at most 0.15, Tier 2 top-10 coverage at least 0.95 for each compared ranker; freshness, look budget and candidate verification hold |
 | A (always) | the candidate passes the rev1 rule against RRF: `T1_strict`, `T2_no_harm` (margin 0), no relearning flag |
+| Z (from the second iteration; ADR-0019 D-3) | on Tier 1, the candidate's NDCG@10 and MRR means are above the highest mean of 99 label-shuffled models and of 99 random orderings, and the 95 % lower bound of its gain over the family mean is above 0. Not applied when an older report is replayed |
 | N1 (if `I` is a model) | Tier 1 NDCG@10 gain over the incumbent: mean above 0 and the 95 % lower bound above 0 |
 | N2 (if `I` is a model) | Tier 1 MRR: mean at least -0.01 and the upper bound at least 0 |
 | N3 (if `I` is a model) | Tier 2 NDCG@10 and MRR: each mean at least -0.02 and the upper bound at least 0 |
 | N4 (if `I` is a model) | every CLAUDE.md 1.3 target that the incumbent meets is also met by the candidate |
 | N5 (`training_data_mining`) | the candidate shows 0 corrupted segments |
 
-`promote` requires P, A, N5 and, when there is a model incumbent, N1 to N4. A conditional result under A is `refuse`; there is no acceptance flag. The incumbent is always measured in the same run, also when it fails. Latency is not an input of the decision. Bootstrap: B = 10,000, 95 % percentile intervals, clusters are the seed episode (Tier 1) and the EN/JA twin pair (Tier 2).
+`promote` requires P, A, Z, N5 and, when there is a model incumbent, N1 to N4. A conditional result under A is `refuse`; there is no acceptance flag. The incumbent is always measured in the same run, also when it fails. Latency is not an input of the decision. Bootstrap: B = 10,000, 95 % percentile intervals, clusters are the seed episode (Tier 1) and the EN/JA twin pair (Tier 2).
 
 ### 4.4 Served verdict, demotion and what it means
 
@@ -265,6 +337,8 @@ G4 passes only if all of the following hold:
 6. Tests cover the boundaries, the refusals, pointer atomicity under SIGKILL, demotion, rollback and health (listed in ADR-0013 D-10.6).
 7. The A/B tests and all quality gates are green.
 
+Amended by ADR-0019 (second iteration): items 2 and 3 apply to `sensor_anomaly_debug` only (`G4_PROFILES`, D-2), and the candidate must also pass condition Z (D-3). The negative control of item 5 is judged by the rule without Z (P, A, N5, N1 to N4). The result is in section "Results of the second iteration (2026-12-04)".
+
 ### 4.6 Rollback and restoration (ADR-0013 D-7, D-13.7)
 
 `robosearch promote rollback --profile p` restores `previous` (version, evidence and experiment). `--to-rrf` serves no version and no experiment. No gate runs and nothing is deleted. If the restored model's latest verdict of record is FAIL or CONDITIONAL, `--restore-demoted` is required. That flag is the user's decision; automation and subagents must never pass it. A restored failed model is shown as `restored_failed` in health and is judged again only on another fresh set.
@@ -285,11 +359,13 @@ Rules (ADR-0013 D-9; values in `configs/ltr/promotion.yaml`):
 
 The first fresh corpus is `bench-gate` (`configs/sim/bench-gate.yaml`: 600 episodes, 60 rendered, run seed 4001, robot models `franka_panda` and `ur5e_2f85`). Its Tier 1 data is set in `configs/ltr/gate_data.yaml` (seed 4101, 300 queries per profile). The build fails below these counts of queries with a positive: `scene_discovery` 50, `sensor_anomaly_debug` 163, `training_data_mining` 199, `sim_config_match` 50. The 163 and 199 are the Phase 3 test counts that ADR-0013 Consequences recommends at least.
 
+The second fresh set is `bench-gate2` (`configs/sim/bench-gate2.yaml`: 600 episodes, 60 rendered, run seed 5001; Tier 1 seed 5101; Tier 2 file `labels/tier2/queries/gate-v2/queries.yaml`). Its registration is eval set `b4584d01a1d85edc`. The Tier 2 queries are the `gate-v2` file (ADR-0019 D-10). `bench-gate` stays as history and is listed in `promotion.yaml` among the burned corpora (`burned_corpora`, ADR-0019 D-3).
+
 Steps before registration, in the order of the file headers: build the Tier 1 data and check the Tier 2 file (section 8, step 9), run the smoke test before any counted look (step 10), then register (step 11).
 
 ### 5.2 Looks
 
-A **look** is a distinct combination of `(candidate hash, served hashes: incumbent and experiment control or none, rule-config hash)` for one `(eval_set_id, profile)`. **At most 3 looks** per set and profile (`max_per_set_and_profile: 3`). An exhausted set needs a new fresh set. Every report prints its look number.
+A **look** is a distinct combination of `(candidate hash, served hashes: incumbent and experiment control or none, rule-config hash)` for one `(eval_set_id, profile)`. **At most 1 look** per set and profile (`max_per_set_and_profile: 1`, ADR-0019 D-10; the first iteration allowed 3). An exhausted set needs a new fresh set. Every report prints its look number.
 
 - **Incomplete look:** `look_start` without `look_end`. It has no verdict, and no other look starts on that set and profile until it is resumed to completion.
 - **Resume:** running the identical command again while the look is incomplete. It is the same look (no new count) and judges only pairs without a stored grade. Stored grades never change.
@@ -303,7 +379,7 @@ A **look** is a distinct combination of `(candidate hash, served hashes: incumbe
 
 ### 5.4 Power and multiplicity
 
-Three looks on one set are not corrected for multiplicity. N1 needs a clear Tier 1 gain. The Tier 2 conditions detect only large harm (about -0.05 for NDCG@10 or -0.10 for MRR, per ADR-0012 D-2 as summarised in `phase3-ltr.md`).
+The first iteration allowed three looks on one set, not corrected for multiplicity; the second iteration allows one (ADR-0019 D-10). N1 needs a clear Tier 1 gain. The Tier 2 conditions detect only large harm (about -0.05 for NDCG@10 or -0.10 for MRR, per ADR-0012 D-2 as summarised in `phase3-ltr.md`).
 
 ## 6. A/B split
 
@@ -368,16 +444,16 @@ Steps, in order:
 
 5. **Refit `eta` if needed**: `robosearch simulate fit-eta --run-id <run-id>`. Exit code 3 means no usable `eta`, or one outside the 0.10 tolerance of the run's `eta_true`.
 
-6. **Retrain one candidate per shipped profile**: 
+6. **Retrain one candidate for each G4 profile** (`sensor_anomaly_debug` only; ADR-0019 D-2). `training_data_mining` is refused by `retrain` with exit 2 and nothing is written (`RRF_ONLY_PROFILES`, `schemas/scope.py`): 
 
    ```bash
    uv run python scripts/heavy_lock.py -- robosearch retrain --profile sensor_anomaly_debug \
        --session-dir <data dir>/reports/p4/sim/<run-id> --eta-report <data dir>/reports/p4/eta/<run-id>.json
-   uv run python scripts/heavy_lock.py -- robosearch retrain --profile training_data_mining \
-       --session-dir <data dir>/reports/p4/sim/<run-id> --eta-report <data dir>/reports/p4/eta/<run-id>.json
    ```
 
-   Give `--session-dir` once for **every** simulator run whose queries are in the logs, or `--real-traffic`. Without `--eta-report` the candidate is recorded with `eta_source: assumed`. `--cutoff` takes an ISO 8601 time with a UTC offset. The command prints the version of the candidate (use it in step 9) and exits 1 when no candidate was produced. `--negative-control` also exports a degraded candidate (use it only as in section 4.5, item 5).
+   The second iteration's inputs (`--only-sessions`, `--leave-out-description`, an explicit Tier 1 frames version, and the null ensemble) are described in ADR-0019 (Addendum 2026-12-03, items 1 and 2). `--no-null-ensemble` and `--trainer-config` are for development only: a candidate built with either cannot pass the promotion gate (`robosearch retrain --help`, `cli.py`).
+
+   Give `--session-dir` once for **every** simulator run whose queries are in the logs, or `--real-traffic`. Without `--eta-report` the candidate is recorded with `eta_source: assumed`. `--cutoff` takes an ISO 8601 time with a UTC offset. The command prints the version of the candidate (use it in step 12) and exits 1 when no candidate was produced. `--negative-control` also exports a degraded candidate (use it only as in section 4.5, item 5).
 
 7. **Replay the features** of a candidate's training rows (tolerance `1e-6`):
 
@@ -385,19 +461,19 @@ Steps, in order:
    uv run --no-sync python -m robosearch.ltr.retrain verify-features --profile <profile> --candidate <version>
    ```
 
-   Options: `--index-name`, `--data-dir`, `--json`. Exit 1 when the check fails.
+   `--index-name` is **required** and must hold the candidate's training corpus. `bench-medium` and its case variants are refused (introduced while gate G3 was open; G3 closed on 2026-12-04, and lifting the refusal is backlog B-64) with exit 2 before the index is opened; use the clone `bench-medium-i2` (ADR-0019 D-1; `FROZEN_INDEX_NAMES`, `ltr/retrain.py`). A symlinked alias of the frozen index exits 1, not 2 (backlog B-60). Other options: `--data-dir`, `--json`. Exit 0 when every row is reproduced, 1 on a deviation or any other failure, 2 on usage.
 
-8. **Build the fresh gate corpus** (once per set; the first set is `bench-gate`): `robosearch corpus build bench-gate`, then `robosearch annotate --run-id bench-gate` and `robosearch index --run-id bench-gate --index-name bench-gate`. The catalog run id is the corpus name (`bench-gate`), as the 2026-11-29 build, annotate and index run used it.
+8. **Build the fresh gate corpus** (once per set; the second set is `bench-gate2`, the first was `bench-gate`, kept as history). For `bench-gate2`: `robosearch corpus build bench-gate2`, then `robosearch annotate --run-id bench-gate2` and `robosearch index --run-id bench-gate2 --index-name bench-gate2`. The catalog run id is the corpus name. On 2026-12-04 the three commands ran in this order under one heavy lock with `HF_HUB_OFFLINE=1`, between a freeze check and a frozen-input check (script `data/reports/p4-iter2/p4_16_build.sh`, log `data/reports/p4-iter2/logs/p4-16-build.log`). The first set's build used the same pattern, as the 2026-11-29 run did.
 
 9. **Build the Tier 1 data and check the Tier 2 file** (before the smoke test):
 
    ```bash
    uv run python scripts/heavy_lock.py --label p4-10-tier1 -- env HF_HUB_OFFLINE=1 \
        uv run --no-sync python -m robosearch.ltr.gate_data tier1
-   uv run --no-sync python -m robosearch.ltr.gate_data check-tier2 --queries labels/tier2/queries/gate-v1/queries.yaml
+   uv run --no-sync python -m robosearch.ltr.gate_data check-tier2 --queries labels/tier2/queries/gate-v2/queries.yaml
    ```
 
-   `tier1` creates the queries and qrels under `<data dir>/labels/tier1/<corpus>/<version>/` (create only). `check-tier2` is read-only. Options: `--config`, `--data-dir`, `--json`. Exit codes: 0 ok, 1 refused or problems, 2 usage or a native crash.
+   `tier1` creates the queries and qrels under `<data dir>/labels/tier1/<corpus>/<version>/` (create only). `check-tier2` is read-only. The command above is the `bench-gate2` form (gate-v2 file, 220 queries); the first set used `gate-v1`. The Tier 1 version of `bench-gate2` is `g2-s5101-c2a8d841d-f4d28aaad-q300`. Options: `--config`, `--data-dir`, `--json`. Exit codes: 0 ok, 1 refused or problems, 2 usage or a native crash.
 
 10. **Runtime smoke test** (heavy; before any counted look; it reads a burned corpus and writes no gate state):
 
@@ -406,7 +482,7 @@ Steps, in order:
         uv run --no-sync python -m robosearch.ltr.gate_data smoke-runtime
     ```
 
-11. **Register the set**: `robosearch eval gate-set register --corpus-name bench-gate --run-seed 4001 --index-name bench-gate --tier1-version <version from step 9> --tier2-queries labels/tier2/queries/gate-v1/queries.yaml`. Keep the printed eval set id.
+11. **Register the set**: `robosearch eval gate-set register --corpus-name bench-gate2 --run-seed 5001 --index-name bench-gate2 --tier1-version g2-s5101-c2a8d841d-f4d28aaad-q300 --tier2-queries labels/tier2/queries/gate-v2/queries.yaml`. Keep the printed eval set id (`bench-gate2` gave `b4584d01a1d85edc`). The first set was registered with `--corpus-name bench-gate --run-seed 4001 --index-name bench-gate` and the gate-v1 file. On 2026-12-04 it ran with exactly these flags after a freeze check (log `data/reports/p4-iter2/logs/p4-16-register.log`).
 
 12. **Run the gate** (heavy; one at a time):
 
@@ -415,7 +491,7 @@ Steps, in order:
         --candidate <version> --eval-set <eval set id> [--ab-share-bp N] [--negative-control]
     ```
 
-    Exit codes: 0 done (promote or refuse); 3 a served model was demoted to RRF; 4 the run was rejected or incomplete, or a served model ended `not_evaluable`. A refusal raised by a pre-check of another `promote` command prints one `error: refused:` line per reason and exits 1.
+    Exit codes: 0 done (promote or refuse); 3 a served model was demoted to RRF; 4 the run was rejected or incomplete, or a served model ended `not_evaluable`. Since ADR-0019 D-2, `promote run` for `training_data_mining`, `promote share`, and a `rollback` that could restore a model are refused with exit 2 and write nothing (`RRF_ONLY_PROFILES`; `rollback --to-rrf` stays allowed). The look budget is 1 per set and profile (section 5.2). A refusal raised by a pre-check of another `promote` command prints one `error: refused:` line per reason and exits 1.
 
 13. **Check the state** (read only; exits 1 when the ledger cannot be read): `robosearch promote status [--profile <profile>]`.
 
@@ -444,7 +520,7 @@ Other commands in this area: `robosearch train --profile all` (Phase 3 training,
 ### 10.1 Evidence limits
 
 - **Simulated data only.** No real users have produced feedback. G4 is evidence that the plumbing works and that the gate behaves as specified, not evidence of real relevance gain (B-43). Simulated clicks derive from the Tier 1 label rules, and the gate's Tier 1 uses the same generator (query-text overlap of 134 to 255 of 200 to 300 queries per profile, as recorded in B-43). The G4 report must state per-query overlap, candidate-minus-incumbent deltas, and the judge's limit (ADR-0011).
-- **Power.** The Tier 2 conditions detect large harm only. N1 needs a clear Tier 1 gain. Three looks are not corrected for multiplicity (ADR-0013 Consequences).
+- **Power.** The Tier 2 conditions detect large harm only. N1 needs a clear Tier 1 gain. The first iteration allowed three looks per set and profile, not corrected for multiplicity (ADR-0013 Consequences); the second allows one (ADR-0019 D-10).
 - **A promotion needs fresh data.** Each new candidate needs a new fresh set, new Tier 2 queries and judge time (ADR-0013 Consequences; estimates for the judge run are in D-040).
 - **E-B26 was synthetic** and its floor was not tested (ADR-0008 A1.5, A1.7).
 
@@ -462,12 +538,13 @@ Other commands in this area: `robosearch train --profile all` (Phase 3 training,
 | B-43 | open, G4 report | Simulated clicks and the gate's Tier 1 share one generator (section 10.1) |
 | B-32 | open, Phase 4 or next iteration | Logged `rank_pre_postprocess` in model mode is the previous model's rank (not used for IPW); early stopping uses LightGBM's gain and skip rules, not the harness's |
 | B-26 | answered for weights; MLflow default open | E-B26 chose S2. The MLflow file store still needs `MLFLOW_ALLOW_FILE_STORE` (see `phase3-ltr.md`) |
+| B-61 | open, after G4 (noted 2026-12-04) | Meaning of the gate report field `tier1_query_overlap`: the number of Tier 1 gate query hashes that also occur in the candidate's lineage query hashes (`ltr/_promotion/run.py`). It is report-only and was undocumented until this note. Templated Tier 1 texts repeat across corpora while the targets are fresh episodes. Open: whether registration should bound it. Values: 70 on `b4584d01a1d85edc`, 63 on `96a199396138c6d9` |
 
 Closed in Phase 4: B-29 (per-query `model_version`), B-33 (pointer resolves serving), B-37 (feature logger flush at exit, closed by P4-08), B-39 (`simulate verify` exits 1 for an unknown run id).
 
 ### 10.3 Other open points
 
-- **G3 first.** G3 is not closed: the latency and DTW items need one valid latency measurement (ADR-0012; `phase3-ltr.md` section 10). D-039 allows Phase 4 development to run first, from a frozen snapshot of the G3 evidence.
+- **G3 first.** G3 was closed on 2026-12-04 by one valid latency measurement under rule `adr-0020-v1` (ADR-0020; `phase3-ltr.md`). Until then D-039 let Phase 4 development run first, from a frozen snapshot of the G3 evidence.
 - **Ship scope.** `configs/ltr/ship.yaml` is not edited by any program. It remains the G3 record. A demotion does not change it; moving a demoted profile to `rrf_fallback_profiles` is a manual, user-approved edit with an ADR addendum (ADR-0013 D-13.9).
 - **Running servers.** A promotion, demotion or rollback takes effect at the next start (ADR-0013 D-7).
 - **Documents not in this change.** `CLAUDE.md` sections 3.2 (step 6), 4.6 and 7, and `PLAN.md` are not edited for Phase 4 (ADR-0013 Consequences). The registry status lines of ADR-0008 and ADR-0013 are for the orchestrator.

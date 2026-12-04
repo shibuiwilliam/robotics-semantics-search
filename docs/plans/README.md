@@ -11,6 +11,7 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-5.md](tasks-phase-5.md) | Task board per phase: rows and gate checklist | orchestrator |
 | [backlog.md](backlog.md) | Unscheduled ideas | orchestrator |
 | [decisions.md](decisions.md) | Decisions and spec issues found during planning | orchestrator |
+| [decisions-2.md](decisions-2.md) | Decisions continued (D-058 onwards; decisions.md is full) | orchestrator |
 | [risks.md](risks.md) | Risk register, blockers, decisions requested from the user | orchestrator |
 | [log-phase-0.md](log-phase-0.md) | Progress log of Phase 0, append-only | orchestrator |
 | [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only | orchestrator |
@@ -18,6 +19,7 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [log-phase-3.md](log-phase-3.md) | Progress log of Phase 3, append-only | orchestrator |
 | [log-phase-4.md](log-phase-4.md) | Progress log of Phase 4, append-only | orchestrator |
 | [log-phase-5.md](log-phase-5.md) | Progress log of Phase 5, append-only; later phases get `log-phase-N.md` | orchestrator |
+| [log-phase-6.md](log-phase-6.md) | Progress log continued (2026-12-04 onwards; log-phase-5.md is full) | orchestrator |
 
 ## Rules
 

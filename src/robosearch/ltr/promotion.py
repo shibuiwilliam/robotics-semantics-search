@@ -17,6 +17,18 @@ Commands (all take ``Settings``; everything lives under its data directory):
 * :func:`run_promotion` (``promote run``; heavy: heavy lock) and :func:`replay_run`;
 * :func:`promotion_status` / :func:`status_lines` (``promote status``), :func:`looks_summary`.
 
+Scope (ADR-0019 D-2): a profile in ``schemas.RRF_ONLY_PROFILES`` (``training_data_mining``) serves
+RRF whatever the ship config and the pointer say (skip code ``rrf_only``, reason
+:data:`RRF_ONLY_REASON`); ``run_promotion`` (also ``--negative-control``), ``set_share`` and every
+``rollback`` but ``to_rrf`` refuse it with :class:`PromotionUsageError` before writing anything;
+``init_pointers`` skips it with a notice; ``replay_run`` and ``promotion_status`` are unchanged.
+Each of these functions takes ``rrf_only=`` (default: the constant); the CLI never overrides it.
+
+Condition Z (ADR-0019 D-3): ``run_promotion`` needs a candidate with a verified null ensemble
+(``models-candidates-null/``), evaluates 99 label-shuffled models and 99 random orderings on the
+candidate's pools and requires the candidate to beat both families on Tier 1; the report holds a
+``null_models`` section (inside ``quality_digest``) and a report-only ``diagnostics`` block.
+
 Refusals of ``init`` / ``rollback`` / ``share`` / ``register`` raise
 :class:`PromotionRefusedError`; bad arguments raise :class:`PromotionUsageError`; a ``promote
 run`` always returns a :class:`PromoteOutcome` whose ``exit_code`` is that of D-14 (3 demoted,
@@ -74,6 +86,7 @@ from robosearch.ltr._promotion.ledger import Ledger, LedgerView
 from robosearch.ltr._promotion.paths import PromotionPaths, masked_root_of
 from robosearch.ltr._promotion.pointer import Pointer, PointerRead, read_pointer
 from robosearch.ltr._promotion.resolve import (
+    RRF_ONLY_REASON,
     ArmResolution,
     ArmStatus,
     DemotionStatus,
@@ -107,6 +120,7 @@ from robosearch.settings import Settings
 __all__ = [
     "EXIT_DEMOTED",
     "EXIT_REJECTED",
+    "RRF_ONLY_REASON",
     "ArmResolution",
     "ArmStatus",
     "CandidateError",

@@ -6,9 +6,15 @@ position), joins the logged features with the Tier 1 grades and writes one ``Tra
 profile::
 
     prepare_tier1(settings, cfg)            -> Tier 1 queries + qrels of the corpus (created once)
-    collect_frames(cfg=..., ...)            -> collect (resumable) -> join -> verify -> write
+    load_pinned_tier1(settings, cfg, ver)   -> ONE existing Tier 1 version (never created)
+    collect_frames(cfg=..., tier1_version=ver) -> collect (resumable) -> join -> verify -> write
     verify_frames(...)                      -> parity replay + join / coverage / leak checks
     load_frames(directory)                  -> the written sets, sha256 and fingerprint verified
+
+A collection run takes an EXPLICIT Tier 1 version (``tier1_version=`` / ``--tier1-version``;
+ADR-0019 D-6, D-8): an unpinned, floating ("latest") or missing version is refused before any stack
+is opened, and the run never lists the labels directory, never picks the newest version and never
+creates one (``tier1`` is the separate, explicit creation command).
 
 Orchestrator call per query kind, join semantics (seed episode and foreign split DROPPED and
 counted,
@@ -19,7 +25,8 @@ lock::
 
     uv run --no-sync python scripts/heavy_lock.py --timeout 1800 --label p3-16-collect -- \\
         env ROBOSEARCH_WORKERS=2 HF_HUB_OFFLINE=1 \\
-        uv run --no-sync python -m robosearch.ltr.collect run [--limit-per-profile 5]
+        uv run --no-sync python -m robosearch.ltr.collect run --tier1-version <version> \\
+        [--limit-per-profile 5]
 
 Layering: imports L1, L2, L4 and L5 siblings; never ``api``.
 """
@@ -65,6 +72,8 @@ from robosearch.ltr._collect.journal import (
     RunDescriptor,
     RunMismatchError,
 )
+from robosearch.ltr._collect.pin import Tier1PinError, validate_pin
+from robosearch.ltr._collect.pin import load_pinned_tier1 as _read_pinned_tier1
 from robosearch.ltr._collect.run import (
     CollectError,
     CollectReport,
@@ -106,6 +115,7 @@ __all__ = [
     "Stack",
     "StackLike",
     "Tier1Dir",
+    "Tier1PinError",
     "UnknownQueryError",
     "VerificationError",
     "VerifyReport",
@@ -119,6 +129,7 @@ __all__ = [
     "join_frame",
     "load_collect_config",
     "load_frames",
+    "load_pinned_tier1",
     "logged_row_counts",
     "main",
     "open_stack",
@@ -126,6 +137,7 @@ __all__ = [
     "prepare_tier1",
     "select_queries",
     "tier1_version",
+    "validate_pin",
     "verify_frames",
     "write_frames",
 ]
@@ -166,6 +178,29 @@ def prepare_tier1(
     return tier1, tuple(table.episodes)
 
 
+def load_pinned_tier1(settings: Settings, cfg: CollectConfig, version: str) -> Tier1Dir:
+    """The existing Tier 1 version ``version`` of ``cfg.corpus`` (read only, see ``pin``)."""
+    return _read_pinned_tier1(settings.data_dir / cfg.labels_root, cfg.corpus, version)
+
+
+def _pinned_episode_ids(
+    settings: Settings, cfg: CollectConfig, tier1: Tier1Dir, t1cfg: Tier1Config | None = None
+) -> tuple[str, ...]:
+    """Episode ids of the corpus (DTW prewarm); the lake must be the one the version labelled."""
+    t1 = t1cfg or load_tier1_config()
+    table = load_corpus_table(
+        LakePaths.from_settings(settings),
+        cfg.corpus,
+        phase_min_overlap_frac=t1.phase_min_overlap_frac,
+    )
+    if table.fingerprint != tier1.qrels.fingerprint:
+        raise Tier1PinError(
+            f"Tier 1 version {tier1.version} was labelled on another state of corpus "
+            f"{cfg.corpus!r} (fingerprint differs from the annotated lake)"
+        )
+    return tuple(table.episodes)
+
+
 def select_queries(qrels: Qrels, limit_per_profile: int | None = None) -> list[LabeledQuery]:
     """The queries to collect: all, or the first ``limit_per_profile`` (by ordinal) of each
     profile."""
@@ -200,6 +235,7 @@ def collect_frames(
     run_id: str | None = None,
     limit_per_profile: int | None = None,
     version: str | None = None,
+    tier1_version: str | None = None,
     tier1: Tier1Dir | None = None,
     stack: StackLike | None = None,
     episode_ids: Sequence[str] = (),
@@ -215,11 +251,15 @@ def collect_frames(
     run id and the frames version carry its hash, a resume with other legs is refused, and the
     manifest records it.
 
+    ``tier1_version`` PINS the Tier 1 version (an existing directory under
+    ``<labels_root>/<corpus>/``; read back, never created, never "the newest"). Without it (and
+    without an injected ``tier1``) the run is refused with :class:`Tier1PinError` before anything is
+    opened or written.
+
     ``limit_per_profile`` collects only the first N queries of each profile (a pilot). ``version``
     overrides the frames version (default: a function of the qrels, the selected queries and the
     config). ``tier1`` / ``stack`` / ``frames_root`` / ``logs_root`` are injection points for
-    tests; by default the Tier 1 qrels are created or read under ``data/labels/tier1`` and the
-    real stack is opened.
+    tests; the real stack is opened by default.
     Raises :class:`VerificationError` (nothing is written) when a check fails and
     :class:`CollectError` when rows are not durable or too many queries had to be excluded.
     """
@@ -228,9 +268,18 @@ def collect_frames(
     t_total = time.perf_counter()
     timings: dict[str, float] = {}
     if tier1 is None:
+        if tier1_version is None:
+            raise Tier1PinError(
+                "the Tier 1 version is not pinned: pass tier1_version / --tier1-version "
+                "(a collection run never follows the newest version)"
+            )
         t0 = time.perf_counter()
-        tier1, episode_ids = prepare_tier1(settings, cfg)
+        tier1 = load_pinned_tier1(settings, cfg, tier1_version)
+        if stack is None and not episode_ids:
+            episode_ids = _pinned_episode_ids(settings, cfg, tier1)
         timings["tier1_sec"] = time.perf_counter() - t0
+    elif tier1_version is not None and tier1.version != validate_pin(tier1_version):
+        raise Tier1PinError("tier1_version differs from the Tier 1 directory that was passed")
     qrels = tier1.qrels
     queries = select_queries(qrels, limit_per_profile)
     if not queries:
@@ -390,6 +439,12 @@ def _run(
             "tier1_config_sha256": qrels.config_sha256,
             "corpus_fingerprint": qrels.fingerprint,
             "per_profile_queries": {p: s.n_queries for p, s in sorted(qrels.stats.items())},
+            "pinned": True,
+            **(
+                {"augmentation": tier1.manifest["augmentation"]}
+                if "augmentation" in tier1.manifest
+                else {}
+            ),
         },
         "collect_config_sha256": config_sha256(cfg),
         "video_legs": {
@@ -501,8 +556,12 @@ def _print_result(result: CollectResult) -> None:
     print("excluded:", json.dumps(m["queries"]["excluded"])[:2000])
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """``python -m robosearch.ltr.collect {tier1|run} ...`` (see the module docstring)."""
+def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+    """``python -m robosearch.ltr.collect {tier1|run} ...`` (see the module docstring).
+
+    ``run`` needs ``--tier1-version``; a floating, empty or missing version is refused (exit 2)
+    before anything is opened. ``settings`` is an injection point for tests.
+    """
     parser = argparse.ArgumentParser(prog="robosearch.ltr.collect")
     parser.add_argument("--config", type=Path, default=None, help="collect.yaml override")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -513,9 +572,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     run.add_argument("--run-id", default=None)
     run.add_argument("--version", default=None, help="frames version override")
+    run.add_argument(
+        "--tier1-version",
+        required=True,
+        help="the EXISTING Tier 1 version to collect (explicit; never the newest)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
     cfg = load_collect_config(args.config)
-    settings = get_settings()
+    settings = settings or get_settings()
     if args.command == "tier1":
         tier1, _ = prepare_tier1(settings, cfg)
         print(f"tier1 version: {tier1.version} created={tier1.created}")
@@ -531,14 +595,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 flush=True,
             )
 
-    result = collect_frames(
-        cfg=cfg,
-        settings=settings,
-        run_id=args.run_id,
-        limit_per_profile=args.limit_per_profile,
-        version=args.version,
-        progress=show,
-    )
+    try:
+        result = collect_frames(
+            cfg=cfg,
+            settings=settings,
+            run_id=args.run_id,
+            limit_per_profile=args.limit_per_profile,
+            version=args.version,
+            tier1_version=args.tier1_version,
+            progress=show,
+        )
+    except Tier1PinError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
     _print_result(result)
     return 0
 

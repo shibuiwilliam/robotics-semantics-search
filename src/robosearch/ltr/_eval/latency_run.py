@@ -16,10 +16,15 @@ fresh promotion lets one serve its model (ADR-0013 D-7): they are timed on the R
 actually serve, with feature logging unchanged, and their block says
 ``reranker: "rrf (fallback: not served)"``.
 
-Before each profile the run waits a bounded time for the 1-minute load average to settle
-(``latency.settle_max_wait_sec``; its own work on the previous profile raises it), then samples
-``load_avg_start``; the block records the wait. Each block also records what it measured: the served
-model sha256 (``None`` for a fallback profile), the ship config sha256 and any query limit.
+Before each profile the run waits, at most ``latency.settle_max_wait_sec``, for the preconditions
+of the validity rule in force (``latency.validity_rule``). Under ``adr-0020-v1`` (ADR-0020): the
+heavy lock is held by this process's parent (checked at the start of the run and before each
+profile), no ``pytest`` process runs and the whole-host CPU busy mean of the last 60 s is within the
+limit; the sampler stops before the warm-up pass and nothing is checked during the passes. Under
+``adr-0009-load``: the 1-minute load average settles. ``load_avg_start`` / ``load_avg_end`` are
+always recorded. ``latency_valid`` is computed with the gate's ``latency_gate.validity_problems``.
+Each block also records what it measured: the served model sha256 (``None`` for a fallback
+profile), the ship config sha256 and any query limit.
 
 The blocks are ATTACHED to ``<out-dir>/report.json`` (and written as ``latency.json``, which a later
 ``eval run`` of that directory picks up) only when the gate could accept them as evidence
@@ -27,15 +32,40 @@ The blocks are ATTACHED to ``<out-dir>/report.json`` (and written as ``latency.j
 ``--limit-per-profile`` run, an invalid (busy host) measurement or a run that timed other queries,
 models or budgets than the report's. A refused run writes ``latency.limited.json`` /
 ``latency.unfit.json`` only, states why, and leaves ``report.json``, ``report.md`` and
-``latency.json`` unchanged (exit 0 for a limited smoke run, 1 otherwise).
+``latency.json`` unchanged.
+
+A non-limited run must use the committed ``latency`` settings: a ``--config`` whose ``latency``
+block differs from the committed one is refused before anything is measured (the gate also
+requires the stamped window settings to equal the committed ones).
+
+Exit codes (``python -m robosearch.ltr.evaluation latency``; ``robosearch eval latency`` passes
+them through):
+
+* ``0`` (:data:`EXIT_ATTACHED`): attached, or a limited smoke run that wrote its own file;
+* ``2`` (:data:`EXIT_REFUSED`): a valid block is attached and no ``--supersede-reason`` was given
+  (argparse usage errors also exit 2);
+* ``10`` (:data:`EXIT_INVALID`): not attached ONLY because of validity problems (busy host, a
+  ``pytest`` process, the lock, a wait that ran out): repeating the run may succeed;
+* ``11`` (:data:`EXIT_UNFIT`): not attachable for another reason (provenance or consistency
+  mismatch, an unreadable report, a ``--config`` latency override): repeating will not help;
+* ``1``: an uncaught error (Python's own code).
+
+Replacing an attached block (ADR-0020 item 6): a VALID block already attached to the report (one
+that passes ``validity_problems``) is never replaced silently. Without ``--supersede-reason`` the
+run is refused before anything is measured, and again before anything is written (exit 2, nothing
+changes). With a reason the old ``latency`` section is kept as ``latency.superseded.<n>.json`` and
+every new block records ``supersedes`` (that file name) and ``supersede_reason``. An attached
+INVALID section is replaced without a reason and kept as ``latency.replaced.<UTC>.json``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -53,18 +83,26 @@ from robosearch.ltr._eval.data import (
     resolve_settings,
 )
 from robosearch.ltr._eval.fsio import atomic_write_bytes, canonical_json
+from robosearch.ltr._eval.hostcpu import TickSource, default_tick_source
 from robosearch.ltr._eval.latency import (
     STAGES,
     TimedQuery,
+    heavy_lock_held_by_parent,
     load_avg_1min,
     measure_profile,
     p95,
+    precondition_fields,
+    process_seen,
+    wait_for_preconditions,
     wait_for_settle,
 )
 from robosearch.ltr._eval.latency_gate import (
     FALLBACK_RERANKER_LABEL,
+    GATED_LATENCY_PROFILES,
+    VALIDITY_V1,
     attach_problems,
     reranker_label,
+    validity_problems,
 )
 from robosearch.ltr._eval.report import render_markdown, validate_report
 from robosearch.ltr._eval.runner import split_plannable
@@ -81,9 +119,14 @@ from robosearch.search.orchestrator import SearchOrchestrator, SearchResponse
 from robosearch.search.ranker import IdentityReranker
 
 __all__ = [
+    "EXIT_ATTACHED",
+    "EXIT_INVALID",
+    "EXIT_REFUSED",
+    "EXIT_UNFIT",
     "FALLBACK_RERANKER_LABEL",
     "LIMITED_FILE",
     "UNFIT_FILE",
+    "attached_valid_profiles",
     "block_provenance",
     "reranker_label",
     "run_latency",
@@ -96,6 +139,15 @@ LIMITED_FILE = "latency.limited.json"
 UNFIT_FILE = "latency.unfit.json"
 REPORT_FILE = "report.json"
 MD_FILE = "report.md"
+SUPERSEDED_PREFIX = "latency.superseded."
+REPLACED_PREFIX = "latency.replaced."
+EXIT_ATTACHED = 0
+EXIT_REFUSED = 2
+"""A valid block is attached and no ``--supersede-reason`` was given."""
+EXIT_INVALID = 10
+"""Not attached only because of validity problems (the only code a wrapper should retry)."""
+EXIT_UNFIT = 11
+"""Not attachable for a reason other than validity (repeating the run will not help)."""
 
 
 def served_models(
@@ -172,6 +224,73 @@ def _tier2_runner(
     return TimedQuery(query_id, run, lambda: cell[0])
 
 
+def _read_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
+
+
+def _attached_latency(out_dir: Path) -> dict[str, Any]:
+    """The latency section attached in ``out_dir``: the report's when it has a non-empty one,
+    else ``latency.json``'s (a later ``eval run`` of the directory attaches that file)."""
+    report = _read_json_object(out_dir / REPORT_FILE)
+    if report is not None:
+        section = report.get("latency")
+        if isinstance(section, dict) and section:
+            return cast("dict[str, Any]", section)
+    return _read_json_object(out_dir / LATENCY_FILE) or {}
+
+
+def attached_valid_profiles(attached: Mapping[str, Any], cfg: EvalConfig) -> list[str]:
+    """The gated profiles whose ATTACHED block is valid (``met`` / ``not_met`` evidence)."""
+    found: list[str] = []
+    for profile in GATED_LATENCY_PROFILES:
+        block = attached.get(profile)
+        if isinstance(block, Mapping) and not validity_problems(
+            cast("Mapping[str, Any]", block), cfg
+        ):
+            found.append(profile)
+    return found
+
+
+def _validity_messages(result: Mapping[str, Any], cfg: EvalConfig) -> list[str]:
+    """The validity problems of ``result`` as ``attach_problems`` words them."""
+    found: list[str] = []
+    for profile in GATED_LATENCY_PROFILES:
+        block = result.get(profile)
+        if isinstance(block, Mapping):
+            mapped = cast("Mapping[str, Any]", block)
+            found += [f"{profile}: {p}" for p in validity_problems(mapped, cfg)]
+    return found
+
+
+def _refusal(valid: list[str]) -> str:
+    return (
+        f"a VALID latency block is already attached ({', '.join(valid)}); it is never replaced "
+        "silently (ADR-0020 item 6): give --supersede-reason TEXT (defects only; the reason goes "
+        "to the progress log)"
+    )
+
+
+def _next_superseded(out_dir: Path) -> Path:
+    n = 1
+    while (out_dir / f"{SUPERSEDED_PREFIX}{n}.json").exists():
+        n += 1
+    return out_dir / f"{SUPERSEDED_PREFIX}{n}.json"
+
+
+def _replaced_path(out_dir: Path, now: datetime) -> Path:
+    stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = out_dir / f"{REPLACED_PREFIX}{stamp}.json"
+    n = 1
+    while path.exists():
+        n += 1
+        path = out_dir / f"{REPLACED_PREFIX}{stamp}.{n}.json"
+    return path
+
+
 def write_latency_outputs(
     out_dir: Path,
     result: Mapping[str, Any],
@@ -179,24 +298,23 @@ def write_latency_outputs(
     limit: int | None,
     cfg: EvalConfig | None = None,
     ship: ShipConfig | None = None,
+    supersede_reason: str | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     """Write the blocks of a run and attach them to ``out_dir/report.json`` when they are fit.
 
     ``cfg`` / ``ship`` default to the COMMITTED configs (never the ``--config`` override: the gate
-    judges against the committed ones). Returns the exit code (module docstring).
+    judges against the committed ones). An attached valid block is replaced only with
+    ``supersede_reason``; an attached invalid one is archived and replaced (module docstring).
+    Returns the exit code (module docstring).
     """
     committed = cfg if cfg is not None else load_eval_config()
     report_path = out_dir / REPORT_FILE
     report: dict[str, Any] | None = None
     problems: list[str] = []
     if report_path.is_file():
-        try:
-            loaded: object = json.loads(report_path.read_text(encoding="utf-8"))
-        except ValueError:
-            loaded = None
-        if isinstance(loaded, dict):
-            report = cast("dict[str, Any]", loaded)
-        else:
+        report = _read_json_object(report_path)
+        if report is None:
             problems.append("report.json of the output directory is not a readable report")
     rule = committed.g3_rule
     if report is not None and report.get("g3_rule") in RULES:
@@ -215,7 +333,39 @@ def write_latency_outputs(
               f"{LATENCY_FILE} are unchanged). Reasons:")  # fmt: skip
         for problem in problems:
             print(f"    - {problem}")
-        return 0 if limit is not None else 1
+        if limit is not None:
+            return EXIT_ATTACHED
+        other = set(problems) - set(_validity_messages(result, committed))
+        if other:
+            print(f"not attachable for reasons other than validity (exit {EXIT_UNFIT})")
+            return EXIT_UNFIT
+        print(f"invalid measurement only (exit {EXIT_INVALID}): the run may be repeated")
+        return EXIT_INVALID
+    attached = _attached_latency(out_dir)
+    valid_attached = attached_valid_profiles(attached, committed)
+    if valid_attached and supersede_reason is None:
+        print(f"latency NOT attached and nothing written: {_refusal(valid_attached)}")
+        return EXIT_REFUSED
+    if attached:
+        if valid_attached:
+            archive = _next_superseded(out_dir)
+            result = {
+                name: (
+                    {
+                        **cast("Mapping[str, Any]", block),
+                        "supersedes": archive.name,
+                        "supersede_reason": supersede_reason,
+                    }
+                    if isinstance(block, Mapping)
+                    else block
+                )
+                for name, block in result.items()
+            }
+            payload = (canonical_json(dict(result), indent=1) + "\n").encode()
+        else:
+            archive = _replaced_path(out_dir, now())
+        atomic_write_bytes(archive, (canonical_json(attached, indent=1) + "\n").encode())
+        print(f"the attached latency section is kept as {archive.name}")
     atomic_write_bytes(out_dir / LATENCY_FILE, payload)
     if report is not None:
         report["latency"] = dict(result)
@@ -223,7 +373,7 @@ def write_latency_outputs(
         atomic_write_bytes(report_path, (canonical_json(report, indent=1) + "\n").encode())
         atomic_write_bytes(out_dir / MD_FILE, render_markdown(report).encode("utf-8"))
         print("latency attached to report.json")
-    return 0
+    return EXIT_ATTACHED
 
 
 def run_latency(
@@ -232,8 +382,17 @@ def run_latency(
     load: Callable[[], float] = load_avg_1min,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    tick_source: Callable[[], TickSource | None] = default_tick_source,
+    process_check: Callable[[], bool] | None = None,
+    lock_check: Callable[[], bool] = heavy_lock_held_by_parent,
 ) -> int:
-    """The latency protocol; ``load`` / ``clock`` / ``sleep`` drive the settle wait (tests)."""
+    """The latency protocol.
+
+    ``load`` / ``clock`` / ``sleep`` drive the waits; ``tick_source`` (the host CPU sampler),
+    ``process_check`` (an excluded process runs; default ``pgrep -f`` over the committed patterns)
+    and ``lock_check`` (the run holds its own heavy lock) drive the ``adr-0020-v1`` preconditions.
+    All are injected by the tests.
+    """
     from robosearch.ltr._collect.config import load_collect_config
     from robosearch.ltr._eval.stack import open_eval_stack
     from robosearch.ltr._labels.tier1_config import load_tier1_config
@@ -271,6 +430,32 @@ def run_latency(
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     limit = args.limit_per_profile
+    reason = _supersede_reason(args)
+    if limit is None and args.config:
+        committed_lat = load_eval_config().latency
+        if cfg.latency != committed_lat:
+            print(
+                "latency run refused, nothing measured: --config changes the latency settings; "
+                "a run that may be attached uses the committed configs/ltr/eval.yaml latency block "
+                f"(exit {EXIT_UNFIT})"
+            )
+            return EXIT_UNFIT
+    # refuse before the stack opens: a valid attached block needs a reason (ADR-0020 item 6)
+    if limit is None and reason is None:
+        valid = attached_valid_profiles(_attached_latency(out_dir), load_eval_config())
+        if valid:
+            print(f"latency run refused, nothing measured: {_refusal(valid)}")
+            return EXIT_REFUSED
+    lat = cfg.latency
+    v1 = lat.validity_rule == VALIDITY_V1
+    patterns = tuple(lat.host_cpu.excluded_process_patterns)
+    seen = process_check if process_check is not None else (lambda: process_seen(patterns))
+    sampler = tick_source() if v1 else None
+    lock_at_start = lock_check() if v1 else False
+    if v1 and not lock_at_start:
+        print("the heavy lock is not held by this run's parent: every block will be invalid")
+    if v1 and sampler is None:
+        print("no host CPU sampler on this platform: every block will be invalid")
 
     stack = open_eval_stack(
         settings,
@@ -317,21 +502,48 @@ def run_latency(
                     _tier2_runner(o, stack.router, q.query_id, q.text, q.profile, top_k) for q in t2
                 ]
 
-            settle = wait_for_settle(
-                cfg.latency.max_load_avg_start,
-                cfg.latency.settle_max_wait_sec,
-                cfg.latency.settle_poll_sec,
-                load=load,
-                clock=clock,
-                sleep=sleep,
-            )
-            start = load()  # sampled after the wait; the validity rule reads this value only
-            if not settle.settled:
-                print(
-                    f"{profile.value}: the load did not settle within {settle.wait_sec:.0f} s "
-                    f"(now {start:.2f}, limit {cfg.latency.max_load_avg_start})",
-                    flush=True,
+            fields: dict[str, Any] | None = None
+            if v1:
+                pre = wait_for_preconditions(
+                    lat,
+                    sampler=sampler,
+                    clock=clock,
+                    sleep=sleep,
+                    process_check=seen,
+                    lock_check=(lambda: lock_at_start and lock_check()),
                 )
+                fields = precondition_fields(
+                    pre, lock_ok_at_start=lock_at_start, n_cpu=os.cpu_count(), host_cpu=lat.host_cpu
+                )
+                wait_sec, settled = pre.wait_sec, pre.settled
+                start = load()  # recorded only under adr-0020-v1
+                if not settled:
+                    mean = None if pre.stats is None else pre.stats.mean
+                    print(
+                        f"{profile.value}: the preconditions did not hold within "
+                        f"{wait_sec:.0f} s (lock ok {pre.heavy_lock_holder_ok}, pytest seen "
+                        f"{pre.pytest_seen}, host busy mean {mean}, limit "
+                        f"{lat.host_cpu.max_host_busy_mean})",
+                        flush=True,
+                    )
+            else:
+                settle = wait_for_settle(
+                    lat.max_load_avg_start,
+                    lat.settle_max_wait_sec,
+                    lat.settle_poll_sec,
+                    load=load,
+                    clock=clock,
+                    sleep=sleep,
+                )
+                wait_sec, settled = settle.wait_sec, settle.settled
+                start = load()  # sampled after the wait; the validity rule reads this value only
+                if not settled:
+                    print(
+                        f"{profile.value}: the load did not settle within {wait_sec:.0f} s "
+                        f"(now {start:.2f}, limit {lat.max_load_avg_start})",
+                        flush=True,
+                    )
+            # from here on nothing is sampled or checked until the next profile's wait
             block = measure_profile(
                 build(orch_ltr),
                 cfg,
@@ -339,6 +551,7 @@ def run_latency(
                 target_ms=target,
                 load_avg_start=start,
                 load_avg_end=load,
+                preconditions=fields,
             )
             ident = measure_profile(
                 build(orch_id),
@@ -347,12 +560,13 @@ def run_latency(
                 target_ms=None,
                 load_avg_start=start,
                 load_avg_end=load,
+                preconditions=fields,
             )
             block["identity_rerank_p95"] = ident.get("p95")
             block["identity_stages_p95"] = ident.get("stages_p95")
             block.update(block_provenance(profile, models, fallback, ship_sha, limit))
-            block["settle_wait_sec"] = settle.wait_sec
-            block["settled"] = settle.settled
+            block["settle_wait_sec"] = wait_sec
+            block["settled"] = settled
             block["device"] = str(settings.device)
             block["n_plan_error_skipped"] = n_plan_error
             if dtw_profile:
@@ -378,6 +592,17 @@ def run_latency(
         ltr.close()
         logger.close()
         stack.close()
-    code = write_latency_outputs(out_dir, result, limit=limit)
+    code = write_latency_outputs(out_dir, result, limit=limit, supersede_reason=reason)
     print(f"stage columns: {', '.join(STAGES)}")
     return code
+
+
+def _supersede_reason(args: argparse.Namespace) -> str | None:
+    """``--supersede-reason`` (absent in older callers); a blank reason is a usage error."""
+    raw: object = getattr(args, "supersede_reason", None)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        raise SystemExit("--supersede-reason needs a non-empty reason")
+    return text

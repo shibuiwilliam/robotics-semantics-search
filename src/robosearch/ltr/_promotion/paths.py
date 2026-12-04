@@ -8,6 +8,8 @@
     <data_dir>/models-masked/<profile>/<version>/      published masked twins
     <data_dir>/models-candidates/<profile>/<version>/  retrained candidates (never served)
     <data_dir>/models-candidates-masked/...            their masked twins
+    <data_dir>/models-candidates-null/<profile>/<version>/   their label-shuffled null ensembles
+                                                       (ADR-0019 D-3, written by ``retrain``)
     <data_dir>/reports/p4-gate/ledger.jsonl            the append-only ledger
     <data_dir>/reports/p4-gate/sets/<eval_set_id>/     registered gate sets
     <data_dir>/reports/p4-gate/<run-id>/report.json    one promotion report per run
@@ -19,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from robosearch.ltr._nulls.ensemble import null_root_of
 from robosearch.schemas import RankingProfile
 from robosearch.settings import Settings
 
@@ -30,6 +33,7 @@ __all__ = [
     "POINTER_FILE",
     "PromotionPaths",
     "masked_root_of",
+    "null_root_of",
 ]
 
 POINTER_FILE: Final[str] = "PROMOTED.json"
@@ -53,6 +57,7 @@ class PromotionPaths:
     candidates: Path
     candidates_masked: Path
     gate_reports: Path
+    candidates_null: Path
 
     @classmethod
     def from_settings(cls, settings: Settings) -> PromotionPaths:
@@ -62,6 +67,7 @@ class PromotionPaths:
             candidates=settings.candidate_models_dir,
             candidates_masked=Path(settings.data_dir) / MASKED_CANDIDATES_DIR,
             gate_reports=settings.gate_reports_dir,
+            candidates_null=null_root_of(settings.data_dir),
         )
 
     @property

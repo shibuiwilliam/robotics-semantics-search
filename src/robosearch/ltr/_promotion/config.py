@@ -27,6 +27,7 @@ __all__ = [
     "LooksConfig",
     "NegativeControlConfig",
     "NonRegressionConfig",
+    "NullModelsConfig",
     "PromotionConfig",
     "default_promotion_config_path",
     "load_promotion_config",
@@ -34,6 +35,8 @@ __all__ = [
 ]
 
 PROMOTION_FILE: Final[str] = "promotion.yaml"
+BURNED_CORPORA: Final[tuple[str, ...]] = ("bench-medium", "bench-gate")
+"""Corpora that can never be a gate set again (ADR-0013 D-9, ADR-0019 D-10)."""
 _Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -79,7 +82,9 @@ class GateBootstrapConfig(_Frozen):
 
 
 class LooksConfig(_Frozen):
-    max_per_set_and_profile: int = Field(ge=1, le=3)
+    """One counted look per set and profile (ADR-0019 D-3 lowers the ADR-0013 bound of 3 to 1)."""
+
+    max_per_set_and_profile: int = Field(ge=1, le=1)
 
 
 class GateSetConfig(_Frozen):
@@ -97,11 +102,27 @@ class GateSetConfig(_Frozen):
 
     @model_validator(mode="after")
     def _burned(self) -> GateSetConfig:
-        if "bench-medium" not in self.burned_corpora:
-            raise ValueError("bench-medium is burned and cannot be removed from burned_corpora")
+        for corpus in BURNED_CORPORA:
+            if corpus not in self.burned_corpora:
+                raise ValueError(
+                    f"{corpus} is burned and cannot be removed from burned_corpora (ADR-0019 D-10)"
+                )
         if 1003 not in self.training_run_seeds:
             raise ValueError("the bench-medium run seed 1003 cannot be removed")
         return self
+
+
+class NullModelsConfig(_Frozen):
+    """Condition Z of ADR-0019 D-3: sizes and seeds of the two null families and the interval
+    bound. The sizes may only grow, the seeds and the bootstrap prefix are literal, the bound may
+    only rise (stricter)."""
+
+    n_shuffled: int = Field(ge=99)
+    shuffled_seed_base: int = Field(ge=20000, le=20000)
+    n_random: int = Field(ge=99)
+    random_seed_base: int = Field(ge=30000, le=30000)
+    ci_lower_bound_gt: Annotated[FiniteFloat, Field(ge=0.0)]
+    bootstrap_seed_prefix: int = Field(ge=2, le=2)
 
 
 class AbConfig(_Frozen):
@@ -122,6 +143,7 @@ class PromotionConfig(_Frozen):
     non_regression: NonRegressionConfig
     bootstrap: GateBootstrapConfig
     looks: LooksConfig
+    null_models: NullModelsConfig
     gate_set: GateSetConfig
     ab: AbConfig
     negative_control: NegativeControlConfig

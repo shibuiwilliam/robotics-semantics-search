@@ -11,12 +11,15 @@ imports L5, so the L5 ``LTRReranker`` and the DTW hook meet the orchestrator her
 * **LTR** (``ltr.ranker.LTRReranker``): what is served is what the PROMOTED pointers name
   (ADR-0013 D-7; ``ltr.promotion.resolve_serving``, resolved ONCE at startup), never "the latest
   export". A profile whose served arm resolves to no model serves the RRF order with a skip code
-  (``ship_config | pointer_invalid | demoted | rrf_fallback | not_promoted``), shown by
-  ``/v1/health`` as ``SkippedModel``; one the reranker rejects is ``rejected``. A broken pointer
-  or model never stops startup; a broken reranker / logger configuration disables LTR (identity
-  order) with a note, it does not stop the app either. Candidate roots are never read. The
-  reranker is told the lexical scorer the backend declares (ADR-0014): a model trained on another
-  scorer's features is refused (``rejected``, RRF order).
+  (``ship_config | pointer_invalid | demoted | rrf_fallback | not_promoted | rrf_only``), shown
+  by ``/v1/health`` as ``SkippedModel``; one the reranker rejects is ``rejected``. A profile of
+  ``schemas.RRF_ONLY_PROFILES`` (ADR-0019 D-2: ``training_data_mining``) is ``rrf_only`` whatever
+  the ship config and its pointer say (also with an unreadable ship config or a broken LTR
+  wiring); it keeps its feature log, and a demotion its pointer records is still reported. A
+  broken pointer or model never stops startup; a broken reranker / logger configuration disables
+  LTR (identity order) with a note, it does not stop the app either. Candidate roots are never
+  read. The reranker is told the lexical scorer the backend declares (ADR-0014): a model trained
+  on another scorer's features is refused (``rejected``, RRF order).
 * **A/B split** (D-11): when a pointer carries an experiment, one ``LTRReranker`` per arm (both
   writing to the shared feature log) behind an ``api.ab.AbReranker``; profiles without an
   experiment use the base (treatment) reranker. Without an experiment the wired reranker is the
@@ -492,7 +495,11 @@ def _skipped_arms(resolution: ServingResolution, shipped: Sequence[str]) -> list
             reason = f"{reason} ({_NOT_PROMOTED_HINT})"
         reason = scrub(reason, limit=_MAX_REASON)
         skipped.append(SkippedModel(profile.value, code, reason))
-        if code in ("pointer_invalid", "demoted"):
+        if code == "rrf_only":
+            _log.info(
+                "the %s profile serves the RRF order only (%s): %s", profile.value, code, reason
+            )
+        elif code in ("pointer_invalid", "demoted"):
             _log.warning(
                 "skipping the %s model (%s): %s; it serves the RRF order",
                 profile.value,
@@ -502,6 +509,19 @@ def _skipped_arms(resolution: ServingResolution, shipped: Sequence[str]) -> list
         elif code != "ship_config":  # logged once by resolve_ship
             _log.info("not serving a %s model (%s): %s", profile.value, code, reason)
     return skipped
+
+
+def _rrf_only_arms(resolution: ServingResolution) -> list[SkippedModel]:
+    """The served arms the resolver put on the RRF order by scope (``rrf_only``, ADR-0019 D-2)."""
+    return [
+        SkippedModel(
+            profile.value,
+            "rrf_only",
+            scrub(resolved.served.reason or "rrf_only", limit=_MAX_REASON),
+        )
+        for profile, resolved in resolution.profiles.items()
+        if resolved.served.skip_code == "rrf_only"
+    ]
 
 
 class _RequestGatedFeatureLogger(FeatureLogger):
@@ -796,12 +816,15 @@ def wire_ltr(
         if status is None:
             return LtrWiring(note=note)
         affected = set(status.shipped)
+        rrf_only: dict[str, SkippedModel] = {}
         if resolution is not None:
             affected |= {p.value for p in resolution.served_models()}
+            # an rrf_only profile serves RRF whatever happened to the wiring (ADR-0019 D-2)
+            rrf_only = {s.profile: s for s in _rrf_only_arms(resolution)}
         unavailable_models = tuple(
-            SkippedModel(p.value, "ltr_unavailable", note)
+            rrf_only.get(p.value) or SkippedModel(p.value, "ltr_unavailable", note)
             for p in RankingProfile
-            if p.value in affected
+            if p.value in affected or p.value in rrf_only
         )
         loaded = None if resolution is None else _as_loaded(resolution, None, unavailable_models)
         return LtrWiring(

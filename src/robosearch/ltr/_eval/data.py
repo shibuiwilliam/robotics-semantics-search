@@ -18,6 +18,7 @@ from typing import Any, Literal, cast
 
 from robosearch.ltr._collect.tier1 import Tier1Dir
 from robosearch.ltr._eval.groundtruth import GroundTruth, GroundTruthIndex
+from robosearch.ltr._export.lineage import Lineage, LineageError, read_lineage
 from robosearch.ltr._labels.leakage import ablation_feature_mask
 from robosearch.ltr._labels.tier1_qrels import MANIFEST_FILE, read_tier1_qrels
 from robosearch.ltr._labels.tier1_splits import episode_split
@@ -157,18 +158,46 @@ class ResolvedModel:
     promoted_fallback: bool = False
 
 
+def _lineage_of(directory: Path) -> Lineage | None:
+    """The lineage of a model directory (``None``: none, or unreadable: treated as absent)."""
+    try:
+        return read_lineage(directory)
+    except (LineageError, OSError, ValueError):
+        return None
+
+
+def _exclusion_of(directory: Path) -> frozenset[str]:
+    """The training exclusion the lineage of ``directory`` records (ADR-0019 D-7; empty when
+    absent: every older model)."""
+    lineage = _lineage_of(directory)
+    return frozenset() if lineage is None else frozenset(lineage.training_exclusion)
+
+
+def _is_masked(directory: Path, profile: RankingProfile) -> bool:
+    """Whether ``directory`` is a masked twin. A full model's mask is its training exclusion, so
+    "a non-empty mask" no longer means masked: the lineage's variant decides and, without a
+    lineage, a mask that contains the whole (non-empty) ablation mask."""
+    lineage = _lineage_of(directory)
+    if lineage is not None:
+        return lineage.variant == "masked"
+    ablation = ablation_feature_mask(profile)
+    return bool(ablation) and ablation <= frozenset(load_manifest(directory).mask)
+
+
 def _latest(root: Path | None, profile: RankingProfile, *, masked: bool) -> Path | None:
     if root is None or not root.is_dir():
         return None
     refs = [r for r in list_models(root) if r.profile == profile.value]
-    pick = [r for r in refs if bool(load_manifest(r.path).mask) is masked]
+    pick = [r for r in refs if _is_masked(r.path, profile) is masked]
     return max(pick, key=lambda r: r.version).path if pick else None
 
 
 def _require_same_training(profile: RankingProfile, full: Any, masked: Any) -> None:
     """The ablation twin must come from the same data and trainer config as the full model.
 
-    Otherwise ``rule_relearning`` would compare models that differ in more than the mask.
+    Otherwise ``rule_relearning`` would compare models that differ in more than the mask (the
+    training exclusion is part of the config hash, so a twin trained without the full model's
+    exclusion fails here too).
     """
     for field_name in ("dataset_fingerprint", "trainer_config_sha256"):
         a, b = getattr(full, field_name), getattr(masked, field_name)
@@ -208,7 +237,12 @@ def _served_dirs(
     twins = masked_root if masked_root is not None else masked_root_of(model_root)
     out: dict[RankingProfile, tuple[Path | None, Path | None, str | None, bool]] = {}
     for profile in profiles:
-        resolved = resolve_profile(model_root, profile, ship=ship, ship_error=error)
+        # ADR-0019 D-2: "the evaluation harness is unchanged": it resolves what the pointer and
+        # the ship config serve, WITHOUT the rrf_only scope of serving (so the G3 latency run
+        # still times the mining model the ship config names)
+        resolved = resolve_profile(
+            model_root, profile, ship=ship, ship_error=error, rrf_only=frozenset()
+        )
         arm = resolved.served
         if arm.model is None and resolved.experiment is not None:
             control = resolved.experiment.control
@@ -239,10 +273,11 @@ def resolve_models(
     the models the promoted pointers under ``model_root`` serve, under ``ship`` (default: the
     repository's ship config; unusable means nothing is served); a profile served by RRF has no
     model. ``selection="latest"`` takes the newest exports; there ``masked_root`` defaults to
-    ``model_root``. A masked model whose mask differs from
-    ``ablation_feature_mask(profile)`` is refused, and so is a pair whose ``dataset_fingerprint``
-    or ``trainer_config_sha256`` differ (checked only when both exist: a missing twin stays
-    ``not_run``). Missing models are ``None`` (the model rows are
+    ``model_root``. A full model's mask must be its lineage's training exclusion (ADR-0019
+    D-7; empty without a lineage) and a masked model's mask that exclusion UNION
+    ``ablation_feature_mask(profile)``, else the model is refused, and so is a pair whose
+    ``dataset_fingerprint`` or ``trainer_config_sha256`` differ (checked only when both exist: a
+    missing twin stays ``not_run``). Missing models are ``None`` (the model rows are
     ``not_run``); an invalid / stale artifact raises.
     """
     out: dict[RankingProfile, ResolvedModel] = {}
@@ -261,11 +296,26 @@ def resolve_models(
             )
         model = load_model_dir(full_dir) if full_dir is not None else None
         masked = load_model_dir(mask_dir) if mask_dir is not None else None
-        expected = ablation_feature_mask(profile)
+        exclusion: frozenset[str] = (
+            _exclusion_of(full_dir) if full_dir is not None else frozenset[str]()
+        )
+        if full_dir is None and mask_dir is not None:
+            exclusion = _exclusion_of(mask_dir)
+        if model is not None and frozenset(model.mask) != exclusion:
+            raise ValueError(
+                f"full model of {profile.value}: mask {sorted(model.mask)} differs from the "
+                f"training exclusion of its lineage {sorted(exclusion)}"
+            )
+        expected = exclusion | ablation_feature_mask(profile)
         if masked is not None and frozenset(masked.mask) != expected:
             raise ValueError(
                 f"masked model of {profile.value}: mask {sorted(masked.mask)} differs from "
-                f"ablation_feature_mask {sorted(expected)}"
+                f"training exclusion union ablation_feature_mask {sorted(expected)}"
+            )
+        if masked is not None and mask_dir is not None and _exclusion_of(mask_dir) != exclusion:
+            raise ValueError(
+                f"masked model of {profile.value}: its lineage records another training "
+                "exclusion than the full model's"
             )
         info: dict[str, Any] = {
             "sha256": None,

@@ -2,7 +2,7 @@
 
 Measured numbers for RoboSearch. Targets come from CLAUDE.md section 1.3 and the gates in section 7; the capacity estimates in CLAUDE.md section 2.4 are replaced here by measured values at gate G1 (PLAN task P1-16).
 
-**Status: Phase 1 (G1) and Phase 2 (G2) measurements recorded. Phase 3: current final evaluation `p3-eval-cf330fdf543c` (the fifth test-split look), judged under the revised rule ADR-0012 rev1. Quality side: `sensor_anomaly_debug` and `training_data_mining` PASS(rev1) and shipped; `scene_discovery` and `sim_config_match` serve the RRF order (`rrf_fallback`). The rev1 G3 quality line is `pass`, but G3 is NOT closed: no latency or DTW measurement is valid (the recorded latency blocks have host load above 2.0). The previous final run `p3-eval-27ad7be18ac4` (G3 FAIL under ADR-0009) and the earlier runs are kept as history. See the section "Phase 3 exact TS reranking, features, labels and evaluation (bench-medium)".**
+**Status: Phase 1 (G1) and Phase 2 (G2) measurements recorded. Phase 3: current final evaluation `p3-eval-cf330fdf543c` (the fifth test-split look), judged under the revised rule ADR-0012 rev1. Quality side: `sensor_anomaly_debug` and `training_data_mining` PASS(rev1) and shipped; `scene_discovery` and `sim_config_match` serve the RRF order (`rrf_fallback`). The rev1 G3 quality line is `pass`. **G3 is closed on 2026-12-04**: the latency and DTW items are met by one valid measurement under rule `adr-0020-v1` (section "Latency, valid measurement (2026-12-04)"). The 2026-11-29 latency blocks were invalid (host load above 2.0) and are superseded. The previous final run `p3-eval-27ad7be18ac4` (G3 FAIL under ADR-0009) and the earlier runs are kept as history. See the section "Phase 3 exact TS reranking, features, labels and evaluation (bench-medium)".**
 
 Rules for filling this file:
 
@@ -113,19 +113,19 @@ Note: a real-model run takes the first-query cost once per process; the API serv
 
 Latency is measured on bench-medium (CLAUDE.md section 1.4) on the reference machine. Targets from CLAUDE.md section 1.3. `training_data_mining` has no latency target in section 1.3.
 
-The Phase 3 latency values of runs `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c` are **not valid** (`latency_valid: false`, host load above 2.0, ADR-0009 D3, ADR-0012 D-4). They are listed in the Phase 3 section below; the cells of this table stay `—`.
+The valid measurement of 2026-12-04 (run `p3-eval-cf330fdf543c`, `latency_valid: true`, rule `adr-0020-v1`) fills the cells below. The Phase 3 latency values of runs `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c` (2026-11-29 blocks) were **not valid** (`latency_valid: false`, host load above 2.0, ADR-0009 D3, ADR-0012 D-4); they are superseded and listed in the Phase 3 section below.
 
 | Profile | Percentile | Target | Measured | Date | Command | Task |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `scene_discovery` | p50 | none set | — | — | — | P3-12 |
-| `scene_discovery` | p95 | < 300 ms | — | — | — | P3-12 |
-| `sensor_anomaly_debug` (with DTW) | p50 | none set | — | — | — | P3-12 |
-| `sensor_anomaly_debug` (with DTW) | p95 | < 800 ms | — | — | — | P3-12 |
-| `training_data_mining` | p50 | none set | — | — | — | P3-12 |
-| `training_data_mining` | p95 | none set | — | — | — | P3-12 |
-| `sim_config_match` | p50 | none set | — | — | — | P3-12 |
-| `sim_config_match` | p95 | < 150 ms | — | — | — | P3-12 |
-| DTW reranking, 200 candidates (incl. slice reads) | total | < 250 ms | — | — | — | P3-01 |
+| `scene_discovery` | p50 | none set | 68.7 ms | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `scene_discovery` | p95 | < 300 ms | 155.1 ms (met) | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `sensor_anomaly_debug` (with DTW) | p50 | none set | 68.4 ms | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `sensor_anomaly_debug` (with DTW) | p95 | < 800 ms | 202.4 ms (met) | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `training_data_mining` | p50 | none set | 62.5 ms | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `training_data_mining` | p95 | none set | 107.2 ms (reported) | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `sim_config_match` | p50 | none set | 23.2 ms | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| `sim_config_match` | p95 | < 150 ms | 58.0 ms (met) | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
+| DTW reranking, 200 candidates (incl. slice reads) | warm p95 | < 250 ms | 136.4 ms (met); cold p95 270.2 ms (reported) | 2026-12-04 | `data/reports/p3-24/wait_latency_v3.sh evidence` | P4-00 (G3) |
 
 ## Ranking metrics per profile
 
@@ -151,7 +151,7 @@ Measured on the reference machine (table above) with the Phase 3 pins: `intfloat
 
 ### Gate status
 
-Current status (2026-11-29, user decision D-035, ADR-0012): G3 is judged under the rule `adr-0012-rev1` on the fifth test-split evaluation `p3-eval-cf330fdf543c`. Shipped profiles: `sensor_anomaly_debug` PASS(rev1), `training_data_mining` PASS(rev1). `scene_discovery` and `sim_config_match` are `rrf_fallback`. The rev1 G3 quality line is `pass`. **G3 is not closed:** no latency or DTW measurement is valid (ADR-0012 D-4, D-037), so the latency items stay open. The section "Iteration 3 and the current final run" below has the numbers. The table "G3 verdict (history)" keeps the ADR-0009 verdict of the earlier final run `p3-eval-27ad7be18ac4` (G3 FAIL, fourth look). All latency and DTW values below carry `latency_valid: false` and cannot close a latency item.
+Current status (2026-11-29, user decision D-035, ADR-0012): G3 is judged under the rule `adr-0012-rev1` on the fifth test-split evaluation `p3-eval-cf330fdf543c`. Shipped profiles: `sensor_anomaly_debug` PASS(rev1), `training_data_mining` PASS(rev1). `scene_discovery` and `sim_config_match` are `rrf_fallback`. The rev1 G3 quality line is `pass`. **G3 is closed on 2026-12-04:** quality under `adr-0012-rev1` (`pass`), and latency and DTW under `adr-0020-v1` (one valid measurement; section "Latency, valid measurement (2026-12-04)"). The 2026-11-29 latency values were invalid (ADR-0012 D-4, D-037) and are superseded. The section "Iteration 3 and the current final run" below has the numbers. The table "G3 verdict (history)" keeps the ADR-0009 verdict of the earlier final run `p3-eval-27ad7be18ac4` (G3 FAIL, fourth look). The latency and DTW values of the 2026-11-29 sections below carry `latency_valid: false`; they are superseded by the 2026-12-04 measurement.
 
 ### Iteration 3 and the current final run (`p3-eval-cf330fdf543c`)
 
@@ -222,7 +222,7 @@ Note on the mining diversity row: the value 0.1327 is the gain over the unranked
 
 Note on the latency block: the stored block of `p3-eval-cf330fdf543c` records `reranker: "ltr (model)"` for scene and sim. ADR-0012 D-7.7 says those two are timed on the RRF path. The block was produced before that change (see the open items).
 
-Latency is NOT yet validly measured. Every latency block read for this update has `latency_valid: false`: the blocks of `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c`; the earlier runs are recorded as invalid in `docs/plans/log-phase-3.md` (P3-14, P3-21, P3-23) and in D-034. The 1-minute load average at the start of the cf330 latency blocks was 14.66 (scene), 9.85 (anomaly), 14.43 (sim) and 8.57 (mining); the limit is 2.0 (ADR-0009 D3). A wait job (`data/reports/p3-24/wait_latency.log`) sampled the load every minute from 11:08 and found no quiet window in the lines it recorded (loads 5.16 to 18.65, `ok=0`, up to 11:24). **G3 is therefore not closed.** The quality side is done only as the rev1 verdicts above.
+At the time of this update (2026-11-29) latency was NOT yet validly measured; it was validly measured on 2026-12-04 (section "Latency, valid measurement (2026-12-04)"). Every latency block read for this update had `latency_valid: false`: the blocks of `p3-eval-27ad7be18ac4` and `p3-eval-cf330fdf543c`; the earlier runs are recorded as invalid in `docs/plans/log-phase-3.md` (P3-14, P3-21, P3-23) and in D-034. The 1-minute load average at the start of the cf330 latency blocks was 14.66 (scene), 9.85 (anomaly), 14.43 (sim) and 8.57 (mining); the limit is 2.0 (ADR-0009 D3). A wait job (`data/reports/p3-24/wait_latency.log`) sampled the load every minute from 11:08 and found no quiet window in the lines it recorded (loads 5.16 to 18.65, `ok=0`, up to 11:24). **G3 was therefore not closed at that time.** The quality side is done only as the rev1 verdicts above.
 
 Honesty clauses (ADR-0012 D-5). The revision was adopted **after five looks** at the test split (the verdict file records `evaluated_after_test_looks: 5`). It changes the verdict, not the data. The Tier 2 guard has margin zero, and with the observed CI widths it detects a harm only below about -0.05 (NDCG@10) or -0.10 (MRR). The PASS(rev1) results are a shipping decision for the current models, not an unbiased estimate of their gain. The three approvals were given after the results were known.
 
@@ -302,7 +302,7 @@ The masked twins of scene and mining were retrained after the proxy masks of P3-
 | `p3-eval-a56a100d9d42` | v1.1 full models; masked twins of mining and scene from before the P3-22 proxy masks; first final run; digest `fb0e8a11...` (deterministic across two runs) | G3 FAIL | 2026-11-29 | log, P3-21 |
 | `p3-eval-27ad7be18ac4` | v1.1 with the proxy-mask masked twins; Tier 2 qrels v4 (coverage 1.0 for every ranker) | G3 FAIL (history; ADR-0009 rule); `quality_digest` `6dc579b0c695b99d212718cb83dec66d7c78438cd398654141819f46cd14b757`; `generated_at` 2026-11-28T17:44:07+00:00 | 2026-11-29 | `data/reports/p3-eval/p3-eval-27ad7be18ac4/report.json` and `report.md`; log P3-23 |
 | `p3-eval-val-5371c3db4a2a` | iteration 3 models (B-30, B-31, B-32); `--split val` | Tier 1 validation deltas only; no verdict; `--split val` implies no Tier 2 | 2026-11-29 | `data/reports/p3-eval/p3-eval-val-5371c3db4a2a/report.json` and `report.md`; log P3-14 |
-| `p3-eval-cf330fdf543c` | iteration 3 models; fifth test-split look; Tier 2 qrels v5 (top-10 coverage 1.0 for rrf, model, masked) | G3 under `adr-0012-rev1`: quality line `pass` (shipped profiles PASS(rev1)); G3 not closed (latency invalid); `quality_digest` `b265651003721461a15829aea687fe28da8df4026fa99f2c6f22ccc31f805581`; ADR-0009 `decisions.g3` `fail` stored in `report.json` | 2026-11-29 | `data/reports/p3-eval/p3-eval-cf330fdf543c/report.json`, `report.md`, `verdict.adr-0012-rev1.json`; log P3-14 and D-035 |
+| `p3-eval-cf330fdf543c` | iteration 3 models; fifth test-split look; Tier 2 qrels v5 (top-10 coverage 1.0 for rrf, model, masked) | G3 under `adr-0012-rev1`: quality line `pass` (shipped profiles PASS(rev1)); G3 not closed on 2026-11-29 (latency invalid; closed 2026-12-04, see the section "Latency, valid measurement (2026-12-04)"); `quality_digest` `b265651003721461a15829aea687fe28da8df4026fa99f2c6f22ccc31f805581`; ADR-0009 `decisions.g3` `fail` stored in `report.json` | 2026-11-29 | `data/reports/p3-eval/p3-eval-cf330fdf543c/report.json`, `report.md`, `verdict.adr-0012-rev1.json`; log P3-14 and D-035 |
 
 The wall time of the final run is not recorded in its report; the 364 s latency run time of the brief is not in the repo (open items). Commands: not recorded; form `uv run --no-sync python scripts/heavy_lock.py -- uv run --no-sync robosearch eval run` (the CLI holds the exclusive index lock, `robosearch eval run --help`).
 
@@ -354,7 +354,41 @@ Empty held-out pools (Tier 1, ADR-0009 D1.7): scene 3 of 205, anomaly 11 of 258,
 
 Diversity: model 0.3454, rrf_nms_only 0.3050, rrf 0.3337, random pairs 0.5108 (Tier 1 test). Sim parameter error: share within tolerance 0.671, median relative mass error 0.057, median absolute friction error 0.053 (report).
 
-### Latency (ADR-0009 D3; `latency_valid: false`, host load 4 to 6)
+### Latency, valid measurement (2026-12-04)
+
+This measurement closes the G3 latency and DTW items under validity rule `adr-0020-v1` (ADR-0020, accepted 2026-12-04; user decision D-060, option B; threshold `max_host_busy_mean` 0.40 by D-061). It replaces the ADR-0009 check "1-minute load average at most 2.0 at the start", which was not met in about 11 hours of waiting. Under the new rule, before each profile the measurement holds its own heavy lock, no pytest process runs, and the whole-host CPU busy mean over the previous 60 s must be at most 0.40 (60 samples at 1 s). Nothing is checked during the timed passes, so contention can only slow the measurement.
+
+Source: `data/reports/p3-eval/p3-eval-cf330fdf543c/report.json`, `latency` block, and the console log `data/reports/p3-24/evidence_v3.log`. Command: `data/reports/p3-24/wait_latency_v3.sh evidence`; preflight exit 0, then evidence attempt 1 of 3, attached at 20:57 JST on 2026-12-04 (run 645.5 s). The previous invalid block is archived as `latency.replaced.20261204T115714Z.json`. Settings: `top_k` 20, LTR reranker, DTW cache prewarmed, whole query set (`limit_per_profile` null in every block). Task: P4-00 (G3).
+
+| Profile | Queries / samples | p50 ms | p95 ms | Identity p95 ms | Target ms (CLAUDE.md 1.3) | Status | `reranker` in block |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
+| `scene_discovery` | 265 / 530 | 68.7 | 155.1 | 100.5 | < 300 | met | `rrf (fallback: not served)` |
+| `sensor_anomaly_debug` | 289 / 578 | 68.4 | 202.4 | 144.0 | < 800 | met | `ltr (model)` |
+| `sim_config_match` | 215 / 430 | 23.2 | 58.0 | 39.4 | < 150 | met | `rrf (fallback: not served)` |
+| `training_data_mining` | 224 / 448 | 62.5 | 107.2 | 48.0 | none | reported | `ltr (model)` |
+
+Samples are two passes per query (`n_passes` 2). Identity p95 (`identity_rerank_p95`) is the same stack with the identity reranker.
+
+DTW over at least 200 candidates (`sensor_anomaly_debug` block, 292 DTW samples): warm p95 **136.4 ms** (budget 250 ms, status `met`); cold p95 **270.2 ms** (reported, no budget).
+
+Host figures (the block records them; only the busy mean is part of the rule):
+
+| Profile | Pre-window host CPU busy mean (60 samples, 1 s) | 1-minute load average at start (recorded only) |
+| :--- | ---: | ---: |
+| `scene_discovery` | 0.376 | 10.8 |
+| `sensor_anomaly_debug` | 0.277 | 11.6 |
+| `sim_config_match` | 0.281 | 7.6 |
+| `training_data_mining` | 0.212 | 6.1 |
+
+All four blocks: `latency_valid: true`, `heavy_lock_holder_ok: true`, `pytest_seen: false`, `settled: true`, `max_host_busy_mean` 0.40, `min_sample_coverage` 0.9, `n_cpu` 18.
+
+Notes:
+
+- `sensor_anomaly_debug`: 9 of 289 queries were skipped with a plan error (`n_plan_error_skipped` 9).
+- `training_data_mining` is timed on the model path, as the block records it. Since the second Phase 4 iteration this profile is served by RRF with the default quality filter (see [phase4-feedback.md](phase4-feedback.md)), so this number is not a latency of the current serving path. No target applies.
+- Scene and sim are timed on the RRF path (`rrf (fallback: not served)`). The 2026-11-29 block recorded `ltr (model)` for them.
+
+### Latency, 2026-11-29 blocks (ADR-0009 D3; `latency_valid: false`, host load 4 to 6; superseded 2026-12-04)
 
 Production settings (`top_k` 20), real LTR reranker with logging, DTW cache prewarmed. p95 = `np.percentile(x, 95, method="higher")`. Identity p95 is the same stack with `IdentityReranker`.
 
@@ -420,7 +454,7 @@ Further caveats the report states: (11) the Tier 1 test set is held out by episo
 1. **Five looks, revision after the looks.** The test fold was scored five times; the rev1 rule was adopted after them (ADR-0012 D-5). The shipped verdicts are a decision for the current models, not clean held-out evidence.
 2. **Tier 2 guard power.** The guard has margin zero and detects only large harm. Tier 2 cannot show a gain on these profiles (ADR-0011, ADR-0012 D-2).
 3. **Scene regression.** The absolute scene NDCG@10 fell (0.6829 to 0.6464 for the model; 0.5431 to 0.4932 for RRF); no ablation was run for the video legs (B-30).
-4. **Latency and G3.** No valid latency block exists; G3 is not closed (ADR-0012 D-4).
+4. **Latency and G3.** The 2026-11-29 latency blocks were invalid (ADR-0012 D-4). G3 was closed on 2026-12-04 with one valid block under `adr-0020-v1` (section "Latency, valid measurement (2026-12-04)").
 5. **Approvals.** The three approved targets were approved after the results were known (ADR-0012 addendum). They are not approved as unattainable: `not_met` is kept with its value.
 6. **Latency and DTW items are not approved.** An approval cannot accept an invalid latency block.
 7. The caveats of the previous run (decision D-032, listed under "Caveats (decision D-032...)" above) still apply to the current run, except where this list states a change.
@@ -428,7 +462,7 @@ Further caveats the report states: (11) the Tier 1 test set is held out by episo
 ### Open items (not verified or contradictory in the sources)
 
 - **Frames named by the report.** Collection `q1000-vl-b31` wrote version `...-q1000-kab7ce953`. The report's `inputs.models` names that version for scene and anomaly but `...-q1000-df1` for sim and mining, whose model files are byte-identical to the earlier exports (same sha and dataset fingerprint). Why the report names the older version for those two is not established.
-- **Latency model path.** The current latency block records `ltr (model)` for scene and sim, while ADR-0012 D-7.7 requires the RRF path for fallback profiles. The report was generated on 2026-11-28T23:17:39+00:00 (UTC), before ADR-0012 (dated 2026-11-29), so the block predates that rule.
+- **Latency model path.** The current latency block records `ltr (model)` for scene and sim, while ADR-0012 D-7.7 requires the RRF path for fallback profiles. The report was generated on 2026-11-28T23:17:39+00:00 (UTC), before ADR-0012 (dated 2026-11-29), so the block predates that rule. The valid block of 2026-12-04 records `rrf (fallback: not served)` for scene and sim.
 - **Tier 2 qrels version.** The current run is recorded with Tier 2 qrels v5 (log P3-14; ADR-0012 and this section). `configs/ltr/eval.yaml` sets `qrels_dir: labels/tier2/qrels/v4`, so a default `eval run` reads v4, not v5. The qrels path of the current run was not re-read from its manifest here.
 - **B-30 serving parity comment.** `configs/ltr/video_legs.yaml` says the serving side does not add the legs yet. `profiles.yaml` and `search/_orchestrator/video_legs.py` show that the orchestrator does. The `video_legs.yaml` comment looks stale; it is not edited here.
 
@@ -576,7 +610,7 @@ Targets are shown with the report's own status values. The `unattainable_on_corp
 | 6. Tests for boundaries, refusals, atomicity, demotion, rollback, health | holds | full gate before the run: unit 9,686 passed with 1 stale CLI expectation, fixed and rerun (903 api/CLI tests passed); code hashes unchanged after the freeze (`data/reports/p4/p4-11-code.sha256`) |
 | 7. A/B tests and quality gates green | holds | same run: ruff, format, pyright, lint-imports, integration 847, ranking_eval 56, ui 9, sim_smoke 85 passed, plus the unit result of item 6 (the full unit suite was not repeated after the one-test fix) |
 
-The design note states that G3 must be closed before G4. G3 is still open (its latency items are pending, D-039; [phase3-ltr.md](phase3-ltr.md)).
+The design note states that G3 must be closed before G4. G3 was closed on 2026-12-04 (rule `adr-0020-v1` for latency; [phase3-ltr.md](phase3-ltr.md)). G4 passed on 2026-12-04 after the final full gate run (all suites green).
 
 ### Caveats (the G4 report must carry these)
 
@@ -588,6 +622,24 @@ The design note states that G3 must be closed before G4. G3 is still open (its l
 6. **Multiplicity.** One look per profile. Three looks on one set are not corrected for multiplicity (ADR-0013 Consequences).
 7. **Feature parity** covers Tier 3 rows only (see above).
 8. **Scope.** `scene_discovery` and `sim_config_match` were not evaluated. No latency value comes from this run.
+
+### Second iteration: fresh set bench-gate2 (2026-12-04)
+
+Recorded 2026-12-04 from the progress log [log-phase-5.md](plans/log-phase-5.md) (entries P4-16 and P4-17). The figures are as logged; the report files were not opened for this section. The verdicts, intervals and negative-control results are in [phase4-feedback.md](phase4-feedback.md), section "Results of the second iteration (2026-12-04)". No latency value comes from this run.
+
+| Item | Value | Source |
+| :--- | :--- | :--- |
+| Fresh corpus | `bench-gate2`: 600 episodes, 60 rendered, run seed 5001, 319 successes (balance ok), fingerprint `b096be495dff`, 1.7 GB | log P4-16 |
+| Build, annotate and index chain | exit 0, 327 s | log P4-16 |
+| Index | 13,330 segments, 0 rejected, index 49.9 MB | log P4-16 |
+| Tier 1 | `g2-s5101-c2a8d841d-f4d28aaad-q300`: seed 5101, 300 queries per profile, all with a positive; manifest `ae72c78118b3` | log P4-16 |
+| Tier 2 | gate-v2, 220 queries (`scene_discovery` 40, `sensor_anomaly_debug` 100, `sim_config_match` 40, `training_data_mining` 40); sha256 `0f73d32c49d0`; `check-tier2` OK | log P4-16; `data/reports/p4-iter2/logs/p4-16-register.log` |
+| Runtime smoke test | PASS: 4 models, 16 queries, 8,600 candidates, 2 judged pairs | log P4-16 |
+| Eval set | `b4584d01a1d85edc` (corpus `bench-gate2`, run seed 5001), registered | log P4-16; `data/reports/p4-iter2/logs/p4-16-register.log` |
+| Counted look (`sensor_anomaly_debug`) | run `p4-gate-a2284f834012`: 22 min, 2,176 local judge calls, cost 0 | log P4-17 |
+| Negative control | run `p4-gate-6f025607301c`: 1,044 local judge calls, cost 0; its duration is not recorded in the log | log P4-17 |
+
+The G3 latency evidence run of 2026-12-04 waited from 00:31 to 05:43 and measured nothing (log 2026-12-04), so the figures above contain no latency.
 
 ## Phase 5 optional scale-out (measured 2026-12-01, orchestrator-checked against the raw JSON)
 
@@ -668,3 +720,5 @@ DTW matches and window checksums were equal in 12/12 trials. Cold DTW over S3 is
 | 2026-11-29 | Phase 3 current run recorded: iteration 3 (B-30, B-31, B-32), val run `p3-eval-val-5371c3db4a2a`, fifth test-split evaluation `p3-eval-cf330fdf543c` (quality digest b2656510...), ADR-0012 rev1 verdicts (shipped: anomaly, mining; fallback: scene, sim), absolute-target checklist with approvals (D-037); latency still not valid, G3 not closed; previous run kept as history | ADR-0012 / D-033..D-037; doc task id TODO(not in tasks-phase-3.md) |
 | 2026-11-29 | Phase 4 end-to-end run recorded: eval set 96a199396138c6d9 (bench-gate), simulator run g4-sim (bench-medium), retrain and feature parity for the two shipped profiles, look and negative-control verdicts; G4 FAIL (D-041, mining candidate CONDITIONAL); values from the report files, figures without a report field from log-phase-4.md | P4-11 |
 | 2026-12-01 | Phase 5 section added: Vespa against the local backend on bench-medium, native scoring parity, ClickHouse backfill and mirror latency, S3 read cost | P5-EV |
+| 2026-12-04 | Second Phase 4 iteration recorded: `bench-gate2` build, index and Tier 2 counts, counted look duration (22 min) and judge call counts of the look and the negative control; verdicts in phase4-feedback.md | P4-16, P4-17 |
+| 2026-12-04 | G3 closed: one valid latency block under rule `adr-0020-v1` attached to `p3-eval-cf330fdf543c` (four profiles; DTW warm and cold); the quality verdict `pass` under `adr-0012-rev1` re-derived; latency section, gate status, Phase 3 harness row and open items updated; the 2026-11-29 latency values marked superseded; G4 passed after the final full gate run | P4-00 (G3) |

@@ -25,9 +25,10 @@ from .test_tier3_support import logged_query, segment
 
 pytestmark = pytest.mark.unit
 
-CANDIDATE = "labels/tier2/queries/gate-v1/queries.yaml"
+CANDIDATE = "labels/tier2/queries/gate-v2/queries.yaml"  # gate_data.yaml: ADR-0019 D-10
 V1 = "labels/tier2/queries/v1/queries.yaml"
 TRAINING_TEXT = "a training query of bench-medium"
+BURNED_GATE_TEXT = "a query of the closed set bench-gate"
 Items = list[dict[str, Any]]
 
 
@@ -76,6 +77,8 @@ class World:
             }
         )
         self.tier1("bench-medium", [TRAINING_TEXT])
+        # bench-gate is burned too (ADR-0019 D-10): its Tier 1 queries are training-side now
+        self.tier1("bench-gate", [BURNED_GATE_TEXT])
 
     def tier1(self, corpus: str, texts: list[str]) -> Path:
         path = self.settings.labels_dir / "tier1" / corpus / "v" / "queries.jsonl"
@@ -120,7 +123,8 @@ def test_a_valid_file_passes_and_nothing_is_written(world: World) -> None:
         count = report.profiles[profile.value]
         assert (count.queries, count.en, count.ja, count.twin_pairs) == (40, 20, 20, 20)
     assert report.compared["the v1 Tier 2 file"] == 8
-    assert report.compared["the Tier 1 queries of the training corpora"] == 1
+    # bench-medium and (ADR-0019 D-10) bench-gate: one query each
+    assert report.compared["the Tier 1 queries of the training corpora"] == 2
     assert report.compared["the lineage of a candidate or published model"] == 0
     assert report.compared["the search log (feedback training queries)"] == 0
     assert any("model outputs" in n for n in report.notices)
@@ -140,7 +144,7 @@ def test_extra_unpaired_queries_are_allowed_and_noted(world: World) -> None:
 
 def test_the_gate_corpus_own_tier1_queries_are_not_training_queries(world: World) -> None:
     items = _items("new")
-    world.tier1("bench-gate", [items[0]["text"]])
+    world.tier1("bench-gate2", [items[0]["text"]])  # the gate corpus of gate_data.yaml
     assert world.check(items).ok
 
 
@@ -202,7 +206,7 @@ def test_item_problems(
 ) -> None:
     """``check-tier2`` finds it, and registration refuses the same file without writing."""
     gate = GateWorld(tmp_path)
-    World.tier1(_Holder(gate.settings), "bench-medium", [TRAINING_TEXT])  # type: ignore[arg-type]
+    _burned_tier1(gate.settings)
     request = replace(gate.request(1), tier2_queries=CANDIDATE)
     items = _items("new")
     edit(items)
@@ -290,7 +294,7 @@ def test_overlap_with_the_search_log(world: World) -> None:
 
 def test_overlap_with_a_candidate_lineage_and_a_registered_set(tmp_path: Path) -> None:
     gate = GateWorld(tmp_path)
-    World.tier1(_Holder(gate.settings), "bench-medium", [TRAINING_TEXT])  # type: ignore[arg-type]
+    _burned_tier1(gate.settings)
     items = _items("new")
     gate.candidate("strong", lineage={"query_hashes": [query_hash_of(items[3]["text"])]})
     _write(gate.data / CANDIDATE, items)
@@ -317,9 +321,15 @@ class _Holder:
         self.settings = settings
 
 
+def _burned_tier1(settings: Settings) -> None:
+    """Tier 1 queries of both burned corpora (bench-gate too since ADR-0019 D-10)."""
+    World.tier1(_Holder(settings), "bench-medium", [TRAINING_TEXT])  # type: ignore[arg-type]
+    World.tier1(_Holder(settings), "bench-gate", [BURNED_GATE_TEXT])  # type: ignore[arg-type]
+
+
 def test_a_broken_lineage_fails_closed(tmp_path: Path) -> None:
     gate = GateWorld(tmp_path)
-    World.tier1(_Holder(gate.settings), "bench-medium", [TRAINING_TEXT])  # type: ignore[arg-type]
+    _burned_tier1(gate.settings)
     version = gate.candidate("strong")
     (gate.paths.candidates / ANOMALY.value / version / "lineage.json").write_text("{}")
     _write(gate.data / CANDIDATE, _items("new"))
@@ -331,7 +341,7 @@ def test_a_broken_lineage_fails_closed(tmp_path: Path) -> None:
 
 def test_a_checked_file_registers_and_stays_acceptable_afterwards(tmp_path: Path) -> None:
     gate = GateWorld(tmp_path)
-    World.tier1(_Holder(gate.settings), "bench-medium", [TRAINING_TEXT])  # type: ignore[arg-type]
+    _burned_tier1(gate.settings)
     request = gate.request(1)
     _write(gate.data / CANDIDATE, _items("new"))
     assert check_gate_tier2(gate.settings, promotion=gate.config).ok

@@ -3,7 +3,11 @@
 * :func:`table_verdict`: ONE model against RRF, the ADR-0012 D-2 table with the thresholds of
   condition P, independent of ``ship.yaml``. ``not_evaluable`` is checked first and wins; a missing
   or unverifiable masked twin (non-empty ablation mask) is ``not_evaluable``, never CONDITIONAL.
-* :func:`candidate_decision`: ``promote`` / ``refuse`` / ``not_evaluable`` from P, A and N1 to N5.
+* :func:`candidate_decision`: ``promote`` / ``refuse`` / ``not_evaluable`` from P, A, Z and N1 to
+  N5. Condition Z (ADR-0019 D-3) is given as a :class:`ZOutcome`; ``None`` means "not applied"
+  (a negative control, or a replay of a report that predates Z). A Z that is ``not_evaluable``
+  (degenerate ensemble, undefined metric) makes the decision ``not_evaluable`` through the
+  precondition ``P.null_models``; a failed Z is ``refuse``.
 * :func:`pointer_action` and the pointer builders of D-13.4.
 
 Nothing here reads a file, and latency is not an input.
@@ -19,6 +23,7 @@ from typing import Final, Literal
 from robosearch.ltr._eval.verdict import RULE_REV1, DeltaStat, ProfileEvidence, decide_profile
 from robosearch.ltr._promotion.config import PromotionConfig
 from robosearch.ltr._promotion.ledger import CandidateDecision, PointerChange, Verdict
+from robosearch.ltr._promotion.nullz import ZOutcome
 from robosearch.ltr._promotion.pointer import (
     Demotion,
     Experiment,
@@ -233,6 +238,27 @@ def _interval(stat: DeltaStat | None) -> str:
     return f"{stat.mean:+.4f} [{stat.ci_lo:+.4f}, {stat.ci_hi:+.4f}]"
 
 
+def _z_conditions(z: ZOutcome) -> list[Condition]:
+    """The four ``Z.<family>.<metric>`` conditions (a comparison that was not evaluable inside a
+    failed result counts as not passed). The bound quoted is the one Z was DECIDED with (the
+    stored settings on a replay), never the current config's."""
+    assert z.result is not None
+    bound = z.ci_lower_bound_gt
+    out: list[Condition] = []
+    for c in z.result.comparisons:
+        if c.status == "not_evaluable":
+            detail = f"not evaluable: {c.reason}"
+        else:
+            detail = (
+                f"candidate {_shown(c.candidate_mean)}, {c.n_members} null rankers: max "
+                f"{_shown(c.null_max)} (rank {'pass' if c.rank_pass else 'fail'}); paired gain "
+                f"{_shown(c.mean_delta)} lower bound {_shown(c.ci_lo)} (need > {bound}: "
+                f"{'pass' if c.interval_pass else 'fail'})"
+            )
+        out.append(Condition(c.name, c.status == "pass", detail))
+    return out
+
+
 def candidate_decision(
     profile: RankingProfile,
     *,
@@ -241,18 +267,33 @@ def candidate_decision(
     incumbent: ModelResult | None,
     deltas: IncumbentDeltas | None,
     config: PromotionConfig,
+    z: ZOutcome | None = None,
 ) -> Decision:
-    """``promote`` iff P, A, N5 and, with a model incumbent, N1 to N4.
+    """``promote`` iff P, A, Z (all four comparisons, when ``z`` is given), N5 and, with a model
+    incumbent, N1 to N4.
 
     ``a_verdict`` is the candidate's effective verdict against RRF (its verdict of record if it has
     one). ``incumbent`` is the incumbent as measured in THIS run, also when it is found failing.
+    ``z`` is condition Z of ADR-0019 D-3; ``None`` skips it (negative control, old-report replay).
     """
     conditions = _eligibility(candidate, incumbent, deltas, config)
+    if z is not None:
+        conditions.append(
+            Condition(
+                "P.null_models",
+                z.status != "not_evaluable",
+                "the null rankers of condition Z were evaluable"
+                if z.status != "not_evaluable"
+                else f"condition Z is not evaluable: {z.reason}",
+            )
+        )
     eligible = all(c.passed for c in conditions)
     n = config.non_regression
     rest = [
         Condition("A", a_verdict == "PASS", f"candidate against RRF: {a_verdict}"),
     ]
+    if z is not None and z.result is not None:
+        rest += _z_conditions(z)
     if profile is CORRUPTION_PROFILE:
         t1, t2 = candidate.corrupted
         ok = (
@@ -314,7 +355,8 @@ def candidate_decision(
 
 
 def negative_control_result(decision: Decision) -> NegativeControlResult:
-    """What a negative control showed (D-10.5).
+    """What a negative control showed (D-10.5; G4 item 5 as amended by ADR-0019 D-2: the control
+    is judged by the rule WITHOUT condition Z, so its decision never carries Z conditions).
 
     ``refused`` needs the decision ``refuse`` WITH every precondition (the ``P.`` conditions)
     passed: a degraded model the gate could not evaluate was not refused by it.

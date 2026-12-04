@@ -5,6 +5,13 @@ promotion lock, after the ledger was reconciled (D-13.6), and is recorded. Only
 ``rollback --to-rrf`` works with an unreadable or lost ledger or an invalid or unreadable pointer
 (it removes traffic from models and never adds any); it then says that it could not be recorded.
 
+Scope (ADR-0019 D-2). For a profile in ``rrf_only`` (default ``schemas.RRF_ONLY_PROFILES``,
+``training_data_mining``) ``share`` and every ``rollback`` that is not ``--to-rrf`` (so every one
+that could restore a model, with or without ``--restore-demoted``) raise
+:class:`PromotionUsageError` BEFORE the lock is taken: nothing is written, no ledger entry.
+``init`` skips such a profile with a notice; ``rollback --to-rrf`` and ``status`` stay allowed.
+The functions take the set as a keyword that defaults to the constant; the CLI offers no override.
+
 ``rollback`` and ``share`` WARN while a look of the profile is incomplete: they can change what is
 served, which changes the look key, and no other look starts on that set until the incomplete one
 is resumed. ADR-0013 allows no refusal for this.
@@ -30,6 +37,7 @@ from robosearch.ltr._promotion.artifacts import (
     LoadedModel,
     load_masked_twin,
     load_model_version,
+    training_exclusion_of_dir,
 )
 from robosearch.ltr._promotion.config import PromotionConfig, load_promotion_config
 from robosearch.ltr._promotion.decision import FAILING, experiment_of
@@ -69,7 +77,7 @@ from robosearch.ltr._promotion.resolve import (
 )
 from robosearch.ltr._promotion.run import ModelTagger, default_tagger, reconcile_ledger
 from robosearch.ltr.ship import ShipConfig, ShipConfigError, load_ship_config
-from robosearch.schemas import RankingProfile
+from robosearch.schemas import RRF_ONLY_PROFILES, RankingProfile
 from robosearch.settings import Settings
 
 __all__ = [
@@ -107,6 +115,13 @@ class CommandOutcome:
         if self.changed:
             out.append("restart the server to apply the change")
         return tuple(out)
+
+
+def _refuse_rrf_only(profile: RankingProfile, what: str) -> PromotionUsageError:
+    return PromotionUsageError(
+        f"{profile.value} is served by RRF only (ADR-0019 D-2: default quality filter plus RRF): "
+        f"{what} is refused; `rollback --to-rrf` and `status` still work"
+    )
 
 
 def _ship_or_refuse(ship: ShipConfig | None) -> ShipConfig:
@@ -197,8 +212,11 @@ def init_pointers(
     ship: ShipConfig | None = None,
     config: PromotionConfig | None = None,
     now: datetime | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> CommandOutcome:
     """``promote init``: bootstrap pointers for the shipped profiles WITHOUT a pointer file.
+
+    A profile in ``rrf_only`` is skipped with a notice (ADR-0019 D-2).
 
     The served models become those whose hashes are in the report of ``ship.evidence_run``
     (``adr-0012-evidence``, never fresh). All or nothing: any problem refuses the whole command.
@@ -212,6 +230,12 @@ def init_pointers(
         targets: list[RankingProfile] = []
         for profile in RankingProfile:
             if profile.value not in ship_cfg.shipped:
+                continue
+            if profile in rrf_only:
+                notices.append(
+                    f"{profile.value}: skipped (served by RRF only, ADR-0019 D-2: default "
+                    "quality filter plus RRF)"
+                )
                 continue
             status = read_pointer(paths.models, profile).status
             if status == "absent":
@@ -260,7 +284,7 @@ def init_pointers(
                     paths.masked,
                     profile,
                     wanted if isinstance(wanted, str) else None,
-                    loaded.manifest,
+                    loaded,
                 )
                 if twin is None:
                     problems.append(f"{name}: no verified masked twin under models-masked/")
@@ -339,8 +363,11 @@ def rollback(
     tagger: ModelTagger | None = None,
     config: PromotionConfig | None = None,
     now: datetime | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> CommandOutcome:
     """``promote rollback``: restore ``previous``, or with ``to_rrf`` serve no model.
+
+    For a profile in ``rrf_only`` only ``to_rrf`` is allowed (ADR-0019 D-2).
 
     No gate is needed, ``previous`` is cleared and nothing is deleted. Restoring a model whose
     latest verdict of record is FAIL or CONDITIONAL, or that the pointer's own ``demotions``
@@ -349,6 +376,8 @@ def rollback(
     """
     if to_rrf and restore_demoted:
         raise PromotionUsageError("--to-rrf and --restore-demoted exclude each other")
+    if profile in rrf_only and not to_rrf:
+        raise _refuse_rrf_only(profile, "a rollback that could restore a model")
     cfg = config or load_promotion_config()
     paths = PromotionPaths.from_settings(settings)
     moment = now or datetime.now(UTC)
@@ -367,7 +396,7 @@ def rollback(
         read = read_pointer(paths.models, profile)
         current = read.pointer
         override: Override | None = None
-        restored_tags: list[tuple[str, str]] = []
+        restored_tags: list[tuple[str, str, tuple[str, ...]]] = []
         if to_rrf:
             if read.status == "absent" or (
                 current is not None and current.version is None and current.control_block() is None
@@ -421,7 +450,13 @@ def rollback(
                 if failed is None:
                     continue
                 restored.append(failed)
-                restored_tags.append((block.model_sha256, loaded.manifest.dataset_fingerprint))
+                restored_tags.append(
+                    (
+                        block.model_sha256,
+                        loaded.manifest.dataset_fingerprint,
+                        training_exclusion_of_dir(loaded.directory),
+                    )
+                )
             if restored and not restore_demoted:
                 names = ", ".join(r.model_sha256[:12] for r in restored)
                 raise PromotionRefusedError(
@@ -464,10 +499,16 @@ def rollback(
             f"{profile.value}: now serves {new.version or 'RRF'}"
             + ("" if override is None else " (a model that FAILED on fresh data was restored)")
         )
-        for sha, fingerprint in restored_tags:
+        for sha, fingerprint, exclusion in restored_tags:
             try:
                 tag = tagger or default_tagger(settings)
-                status = tag(profile, sha, fingerprint, {"robosearch.stage": "restored"})
+                status = tag(
+                    profile,
+                    sha,
+                    fingerprint,
+                    {"robosearch.stage": "restored"},
+                    training_exclusion=exclusion,
+                )
             except Exception as exc:
                 status = f"failed ({type(exc).__name__})"
             notices.append(f"MLflow tag of the restored model: {status}")
@@ -483,8 +524,11 @@ def set_share(
     ship: ShipConfig | None = None,
     config: PromotionConfig | None = None,
     now: datetime | None = None,
+    rrf_only: frozenset[RankingProfile] = RRF_ONLY_PROFILES,
 ) -> CommandOutcome:
     """``promote share --share-bp N``: start or change an A/B experiment; 10000 ends it.
+
+    Refused for a profile in ``rrf_only`` (ADR-0019 D-2), before anything is read.
 
     The control is the experiment's control, else the previous served version, else RRF; only RRF
     or a bootstrapped / promoted model whose latest verdict of record is not FAIL or CONDITIONAL
@@ -493,6 +537,8 @@ def set_share(
     """
     if not 1 <= share_bp <= _FULL:
         raise PromotionUsageError("--share-bp must be in 1..10000")
+    if profile in rrf_only:
+        raise _refuse_rrf_only(profile, "`promote share`")
     cfg = config or load_promotion_config()
     ship_cfg = _ship_or_refuse(ship)
     paths = PromotionPaths.from_settings(settings)
@@ -645,7 +691,9 @@ def status_lines(statuses: Mapping[RankingProfile, ProfileStatus]) -> tuple[str,
 
 @dataclass(frozen=True, slots=True)
 class LookSummary:
-    """One counted look, for the G4 report (D-10.4: every look on every registered set)."""
+    """One counted look, for the G4 report (D-10.4: every look on every registered set; G4 item 4
+    is unchanged by ADR-0019 D-2 and still lists every look of every profile, the mining history
+    included)."""
 
     eval_set_id: str
     profile: RankingProfile

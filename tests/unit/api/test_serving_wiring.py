@@ -25,6 +25,7 @@ from robosearch.api.serving import PrewarmHandle, episode_uris, omp_conflict_mes
 from robosearch.index.local_backend import LocalIndexBackendFactory
 from robosearch.ltr.exporter import ModelManifest, load_manifest
 from robosearch.ltr.feature_logger import FeatureLogger
+from robosearch.ltr.promotion import RRF_ONLY_REASON
 from robosearch.ltr.ranker import (
     LTRReranker,
     RankerConfigError,
@@ -64,6 +65,8 @@ FILTERS = {"filters": [{"field": "params.task_success", "eq": True}], "top_k": 1
 SIM = RankingProfile.sim_config_match
 DEFAULT_SKIPS = {SCENE.value: "rrf_fallback", SIM.value: "rrf_fallback"}
 """The repository ship config's two fallback profiles, which no test below promotes by default."""
+MINING_SKIP = {TRAINING.value: "rrf_only"}
+"""ADR-0019 D-2: the shipped mining profile serves RRF whatever its pointer says."""
 
 
 @pytest.fixture
@@ -128,9 +131,9 @@ def test_the_injected_reranker_is_model_backed_for_profiles_with_a_model_and_rrf
                 assert found[profile.value] == ("rrf", None)
                 assert reranker.model_version(profile) is None
         # every profile on the RRF order is reported with the resolver's code, none silently
-        assert _skips(body) == {TRAINING.value: "not_promoted", **DEFAULT_SKIPS}
+        assert _skips(body) == {**MINING_SKIP, **DEFAULT_SKIPS}
         skipped = {m["profile"]: m for m in body["serving"]["reranker"]["skipped_models"]}
-        assert "robosearch promote init" in skipped[TRAINING.value]["reason"]
+        assert skipped[TRAINING.value]["reason"] == RRF_ONLY_REASON  # no `promote init` hint
         assert {m["arm"] for m in skipped.values()} == {"served"}
 
 
@@ -145,11 +148,9 @@ def test_without_any_exported_model_the_default_is_the_identity_reranker(
         assert {m for m, _ in modes(body).values()} == {"rrf"}
         assert body["serving"]["logger"]["enabled"] is False
         assert "no exported model" in body["serving"]["reranker"]["note"]
-        assert _skips(body) == {
-            SENSOR.value: "not_promoted",
-            TRAINING.value: "not_promoted",
-            **DEFAULT_SKIPS,
-        }
+        assert _skips(body) == {SENSOR.value: "not_promoted", **MINING_SKIP, **DEFAULT_SKIPS}
+        skipped = {m["profile"]: m for m in body["serving"]["reranker"]["skipped_models"]}
+        assert "robosearch promote init" in skipped[SENSOR.value]["reason"]  # shipped: the hint
         # the status is still reported, so a `promote init` made now is visible before a restart
         assert {p["pointer"] for p in body["serving"]["promotion"]} == {"absent"}
         promote(settings, SENSOR)
@@ -253,12 +254,13 @@ def test_a_models_dir_override_is_read(
     other = Settings(
         data_dir=tmp_path / "other", providers_config_path=settings.providers_config_path
     )
-    promote(other, TRAINING)
+    promote(other, SENSOR)
+    promote(settings, TRAINING)  # read from the default models dir, it would not count anyway
     config = ApiConfig(ltr=LtrServingConfig(models_dir=other.models_dir))
     _app, client = serve(settings, config)
     with client:
         found = modes(health(client))
-        assert found[TRAINING.value][0] == "model" and found[SENSOR.value][0] == "rrf"
+        assert found[SENSOR.value][0] == "model" and found[TRAINING.value][0] == "rrf"
 
 
 # ------------------------------------------------------------------ ship config (ADR-0012 D-8)
@@ -295,6 +297,20 @@ class AllShipped:
         return None
 
 
+class Shipping:
+    """A ``ShipLike`` that ships the given profiles; every other one is a fallback."""
+
+    def __init__(self, *profiles: RankingProfile) -> None:
+        self.shipped = frozenset(p.value for p in profiles)
+        self.fallback = frozenset(p.value for p in RankingProfile) - self.shipped
+
+    def is_fallback(self, profile: str) -> bool:
+        return profile in self.fallback
+
+    def fallback_reason(self, profile: str) -> str | None:
+        return "a test fallback" if profile in self.fallback else None
+
+
 def test_the_repository_ship_config_serves_shipped_models_and_skips_fallback_models(
     settings: Settings, fake_dtw: FakeDtw
 ) -> None:
@@ -306,11 +322,14 @@ def test_the_repository_ship_config_serves_shipped_models_and_skips_fallback_mod
         assert type(reranker) is LTRReranker
         body = health(client)
         found = modes(body)
-        for profile in (SENSOR, TRAINING):  # shipped: still loaded
-            assert found[profile.value] == ("model", model_version_of(trained_model(profile)))
+        # shipped: still loaded
+        assert found[SENSOR.value] == ("model", model_version_of(trained_model(SENSOR)))
+        # shipped but RRF only (ADR-0019 D-2): its bootstrap pointer is not served
+        assert found[TRAINING.value] == ("rrf", None)
+        assert reranker.model_version(TRAINING) is None
         assert found[SCENE.value] == ("rrf", None)  # fallback: model files exist, not served
         assert reranker.model_version(SCENE) is None
-        assert _skips(body) == DEFAULT_SKIPS
+        assert _skips(body) == {**MINING_SKIP, **DEFAULT_SKIPS}
         skipped = {m["profile"]: m for m in body["serving"]["reranker"]["skipped_models"]}
         # the reason of configs/ltr/ship.yaml
         assert "Tier 1 MRR delta" in skipped[SCENE.value]["reason"]
@@ -376,8 +395,11 @@ def test_a_ship_config_override_decides_which_profiles_serve(
         body = health(client)
         assert modes(body)[SCENE.value][0] == "model"
         skipped = body["serving"]["reranker"]["skipped_models"]
-        assert {m["code"] for m in skipped} == {"not_promoted"}  # shipped here, never promoted
-        assert {m["profile"] for m in skipped} == {p.value for p in RankingProfile} - {SCENE.value}
+        assert {m["profile"]: m["code"] for m in skipped} == {  # shipped here, never promoted
+            p.value: "rrf_only" if p is TRAINING else "not_promoted"
+            for p in RankingProfile
+            if p is not SCENE
+        }
         assert body["serving"]["reranker"]["ship"]["rrf_fallback"] == []
         assert body["serving"]["reranker"]["ship"]["serving_model"] == [SCENE.value]
 
@@ -406,7 +428,7 @@ def test_a_ship_file_override_is_read_and_its_reasons_are_reported(
             for m in body["serving"]["reranker"]["skipped_models"]
         }
         assert skipped[SENSOR.value] == ("rrf_fallback", FALLBACK_REASON)
-        assert skipped[TRAINING.value] == ("rrf_fallback", "not now")
+        assert skipped[TRAINING.value] == ("rrf_only", RRF_ONLY_REASON)  # scope before the file
         assert skipped[SIM.value][0] == "not_promoted"
 
 
@@ -457,9 +479,8 @@ def test_a_bad_ship_config_serves_no_model_for_any_profile_and_never_stops_start
         body = health(client)
         assert {m for m, _ in modes(body).values()} == {"rrf"}
         reranker = body["serving"]["reranker"]
-        assert {m["code"] for m in reranker["skipped_models"]} == {"ship_config"}
-        assert {m["profile"] for m in reranker["skipped_models"]} == {
-            p.value for p in RankingProfile
+        assert {m["profile"]: m["code"] for m in reranker["skipped_models"]} == {
+            p.value: "rrf_only" if p is TRAINING else "ship_config" for p in RankingProfile
         }
         assert reranker["ship"]["status"] == "unavailable" and reranker["ship"]["error"]
         assert reranker["ship"]["shipped"] == [] and reranker["ship"]["rrf_fallback"] == []
@@ -508,12 +529,9 @@ def test_shipped_profiles_without_any_model_are_reported_as_rrf(
         body = health(client)
     served, unserved = _ship_state(body)
     assert served == [] and set(unserved) == {SENSOR.value, TRAINING.value}
-    assert all("no promoted pointer" in reason for reason in unserved.values())
-    assert _skips(body) == {
-        SENSOR.value: "not_promoted",
-        TRAINING.value: "not_promoted",
-        **DEFAULT_SKIPS,
-    }
+    assert "no promoted pointer" in unserved[SENSOR.value]
+    assert unserved[TRAINING.value] == RRF_ONLY_REASON
+    assert _skips(body) == {SENSOR.value: "not_promoted", **MINING_SKIP, **DEFAULT_SKIPS}
     messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     for profile in (SENSOR, TRAINING):
         assert any(f"shipped profile {profile.value} serves the RRF" in m for m in messages)
@@ -524,13 +542,20 @@ def test_the_loaded_state_separates_served_failed_and_fallback_profiles(
 ) -> None:
     _corrupt(promote(settings, SENSOR))
     promote(settings, TRAINING)
+    promote(settings, SIM)
     promote(settings, SCENE)
-    _app, client = serve(settings)
+    config = ApiConfig(ltr=LtrServingConfig(ship_config=Shipping(SENSOR, TRAINING, SIM)))
+    _app, client = serve(settings, config)
     with client:
         body = health(client)
     served, unserved = _ship_state(body)
-    assert served == [TRAINING.value] and list(unserved) == [SENSOR.value]
-    assert _skips(body) == {SENSOR.value: "pointer_invalid", **DEFAULT_SKIPS}
+    assert served == [SIM.value] and list(unserved) == [SENSOR.value, TRAINING.value]
+    assert unserved[TRAINING.value] == RRF_ONLY_REASON
+    assert _skips(body) == {
+        SCENE.value: "rrf_fallback",
+        SENSOR.value: "pointer_invalid",
+        **MINING_SKIP,
+    }
 
 
 def test_a_broken_reranker_config_reports_every_shipped_profile_as_rrf(
@@ -548,7 +573,8 @@ def test_a_broken_reranker_config_reports_every_shipped_profile_as_rrf(
     body = r.json()
     served, unserved = _ship_state(body)
     assert served == [] and set(unserved) == {SENSOR.value, TRAINING.value}
-    assert set(_skips(body).values()) == {"ltr_unavailable"}
+    # mining stays rrf_only whatever happened to the wiring (ADR-0019 D-2)
+    assert _skips(body) == {SENSOR.value: "ltr_unavailable", **MINING_SKIP}
     # the promotion block reports what is really loaded: nothing
     status = {p["profile"]: p for p in body["serving"]["promotion"]}[SENSOR.value]
     assert status["served"]["model_version"] is None
@@ -570,8 +596,10 @@ def test_a_log_only_reranker_is_not_reported_as_serving_its_models(
         body = health(client)
     served, unserved = _ship_state(body)
     assert served == [] and set(unserved) == {SENSOR.value, TRAINING.value}
-    assert all("log_only" in reason for reason in unserved.values())
-    assert _skips(body) == DEFAULT_SKIPS  # the models ARE loaded; they just do not order results
+    assert "log_only" in unserved[SENSOR.value]
+    assert unserved[TRAINING.value] == RRF_ONLY_REASON  # never loaded (ADR-0019 D-2)
+    # the sensor model IS loaded; it just does not order results
+    assert _skips(body) == {**MINING_SKIP, **DEFAULT_SKIPS}
     assert {m for m, _ in modes(body).values()} == {"rrf"}
     status = {p["profile"]: p for p in body["serving"]["promotion"]}[SENSOR.value]
     assert status["served"]["model_version"] is None and status["served"]["skip_code"] is None
@@ -654,7 +682,7 @@ def test_a_stale_or_corrupt_model_is_skipped_reported_and_never_stops_startup(
     else:  # altered after the pointer was written
         point(settings, SENSOR, model_block(directory))
         damage(directory)
-    promote(settings, TRAINING)
+    promote(settings, SCENE, evidence=gate_evidence())  # a fallback profile under a fresh PASS
     app, client = serve(settings)
     with caplog.at_level("WARNING"), client:
         reranker = orchestrator_of(app).reranker
@@ -662,8 +690,12 @@ def test_a_stale_or_corrupt_model_is_skipped_reported_and_never_stops_startup(
         body = health(client)
         found = modes(body)
         assert found[SENSOR.value] == ("rrf", None)  # the bad model is not served
-        assert found[TRAINING.value][0] == "model"  # the good one still is
-        assert _skips(body) == {SENSOR.value: "pointer_invalid", **DEFAULT_SKIPS}
+        assert found[SCENE.value][0] == "model"  # the good one still is
+        assert _skips(body) == {
+            SENSOR.value: "pointer_invalid",
+            **MINING_SKIP,
+            SIM.value: "rrf_fallback",
+        }
         [skipped] = [
             m for m in body["serving"]["reranker"]["skipped_models"] if m["profile"] == SENSOR.value
         ]
@@ -673,9 +705,9 @@ def test_a_stale_or_corrupt_model_is_skipped_reported_and_never_stops_startup(
         )
         # the profile of the bad model still answers (RRF order), the good one reports its version
         bad = client.post("/v1/search", json={**FILTERS, "profile": SENSOR.value})
-        good = client.post("/v1/search", json={**FILTERS, "profile": TRAINING.value})
+        good = client.post("/v1/search", json={**FILTERS, "profile": SCENE.value})
         assert bad.status_code == 200 and bad.json()["model_version"] is None
-        assert good.status_code == 200 and good.json()["model_version"] == found[TRAINING.value][1]
+        assert good.status_code == 200 and good.json()["model_version"] == found[SCENE.value][1]
 
 
 def test_the_reason_of_a_skipped_model_never_carries_an_absolute_path(
@@ -700,20 +732,20 @@ def test_a_model_the_reranker_rejects_is_skipped_too(
 ) -> None:
     class Picky(LTRReranker):
         def __init__(self, models: dict[RankingProfile, TrainedModel], **kwargs: Any) -> None:
-            if TRAINING in models:
+            if SCENE in models:
                 raise RankerConfigError(f"refusing the model under {tmp_path}/models")
             super().__init__(models=models, **kwargs)
 
     monkeypatch.setattr("robosearch.api.serving.LTRReranker", Picky)
     promote(settings, SENSOR)
-    promote(settings, TRAINING)
+    promote(settings, SCENE, evidence=gate_evidence())
     _app, client = serve(settings)
     with client:
         body = health(client)
         found = modes(body)
-        assert found[SENSOR.value][0] == "model" and found[TRAINING.value] == ("rrf", None)
-        assert _skips(body) == {TRAINING.value: "rejected", **DEFAULT_SKIPS}
-        status = {p["profile"]: p for p in body["serving"]["promotion"]}[TRAINING.value]
+        assert found[SENSOR.value][0] == "model" and found[SCENE.value] == ("rrf", None)
+        assert _skips(body) == {SCENE.value: "rejected", **MINING_SKIP, SIM.value: "rrf_fallback"}
+        status = {p["profile"]: p for p in body["serving"]["promotion"]}[SCENE.value]
         assert status["served"]["model_version"] is None
         assert status["served"]["skip_code"] == "rejected"
         assert str(tmp_path) not in json.dumps(body)

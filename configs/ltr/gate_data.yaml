@@ -1,5 +1,6 @@
-# Data of the first fresh gate set (ADR-0013 D-9, task P4-10): the Tier 1 build and the location of
-# the new Tier 2 queries. Read by robosearch.ltr.gate_data (loader
+# Data of the fresh gate set (ADR-0013 D-9; moved to bench-gate2 by ADR-0019 D-10, the second
+# Phase 4 iteration; the first set, bench-gate, is closed and burned): the Tier 1 build and the
+# location of the new Tier 2 queries. Read by robosearch.ltr.gate_data (loader
 # ltr/_promotion/gate_data_config.py, unknown keys rejected, pinned by
 # tests/unit/ltr/test_gate_data_config.py). It is NOT part of the rule-config hash of a look: the
 # registered gate set pins the files themselves by sha256.
@@ -9,15 +10,18 @@
 #   uv run --no-sync python -m robosearch.ltr.gate_data check-tier2
 #
 # A later gate set needs a new corpus name, a new corpus run seed and new Tier 2 queries.
+# AMENDMENT (ADR-0019 D-2): gate G4 items 2, 3 and 5 are read for G4_PROFILES only (anomaly): the
+# 300 queries of the other profiles are still generated (registration needs at least 40 Tier 2
+# queries per profile) but only sensor_anomaly_debug is judged and counted.
 version: 1
 adr: "0013"
 
-corpus: bench-gate        # catalog run_id of configs/sim/bench-gate.yaml (run_seed 4001)
-index_name: bench-gate    # data/index/<index_name>, the index the gate evaluates
+corpus: bench-gate2       # catalog run_id of configs/sim/bench-gate2.yaml (run_seed 5001)
+index_name: bench-gate2   # data/index/<index_name>, the index the gate evaluates
 
 tier1:
   # Tier 1 generator seed of the gate queries; must differ from the collection seed 42 (D-9 rule 3).
-  seed: 4101
+  seed: 5101
   # Queries generated per profile. Pool scope is always the whole corpus (set in code). A query is
   # only scored when the production recall pool holds a positive, so generate with a margin.
   queries_per_profile:
@@ -37,7 +41,9 @@ tier1:
 tier2:
   # Hand-written bilingual queries (relative to the data directory), written without access to model
   # outputs (D-9 rule 4); at least 40 per profile in 20 EN/JA twin pairs (promotion.yaml).
-  queries: labels/tier2/queries/gate-v1/queries.yaml
+  # gate-v2: 100 anomaly queries (50 EN/JA pairs) and 40 (20 pairs) for each other profile (ADR-0019
+  # D-10). The file is written by a separate query writer and does not exist yet.
+  queries: labels/tier2/queries/gate-v2/queries.yaml
 
 # `smoke-runtime`: loads the gate's native libraries (search stack on the CPU, LightGBM, then the
 # local judge) on data that is NOT of a gate set, to find crashes BEFORE a counted look. It reads
@@ -49,7 +55,8 @@ tier2:
 #       uv run --no-sync python -m robosearch.ltr.gate_data smoke-runtime
 smoke:
   corpus: bench-medium
-  index_name: bench-medium        # opened with the writer lock: stop the server first
+  index_name: bench-medium-i2     # APFS clone of data/index/bench-medium (ADR-0019 D-1): the
+                                  # original index is frozen until G3 is closed and never opened
   tier1_queries_per_profile: 2    # val-split Tier 1 queries of the newest qrels (waveform / DTW)
   tier2_queries_per_profile: 2    # v1 Tier 2 text queries
   judge_pairs: 2

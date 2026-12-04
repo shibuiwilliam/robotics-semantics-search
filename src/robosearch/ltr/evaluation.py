@@ -29,9 +29,17 @@ records ``split: val`` and writes to another run id. ``--profiles-config PATH`` 
 orchestrator with a scratch copy of ``configs/search/profiles.yaml`` (read only; the report
 records its sha256 and the overridden keys, never the path, and the run id depends on it).
 
-``latency`` waits a bounded time for the host load to settle before each profile and attaches its
-blocks to the report of ``--out-dir`` only when the gate could accept them as evidence (never for a
-``--limit-per-profile`` smoke run; see ``ltr/_eval/latency_run.py``).
+``latency`` waits a bounded time for the preconditions of its validity rule before each profile
+(``adr-0020-v1``: own heavy lock, no ``pytest`` process, a quiet host CPU; ADR-0020) and attaches
+its blocks to the report of ``--out-dir`` only when the gate could accept them as evidence (never
+for a ``--limit-per-profile`` smoke run; see ``ltr/_eval/latency_run.py``). A valid block that is
+already attached is replaced only with ``--supersede-reason TEXT`` (defects only; the old section
+is kept as ``latency.superseded.<n>.json``); without it the run is refused with exit code 2. Exit
+codes of ``latency``: 0 attached (or a limited smoke run), 2 refused, 10 invalid only (may be
+repeated), 11 not attachable for another reason, 1 an uncaught error (``ltr/_eval/latency_run.py``).
+Run it under ``scripts/heavy_lock.py`` with the venv Python as the DIRECT child of the wrapper
+(``heavy_lock.py -- .venv/bin/python -m robosearch.ltr.evaluation latency ...``): the run checks
+that the lock holder is its parent, so ``uv run`` in between makes every block invalid.
 
 ``verdict`` re-derives the decisions of a stored report (no test fold is scored) under the report's
 own ``g3_rule`` (absent: ``adr-0009``) or under ``--rule``; with ``--write`` it writes
@@ -293,6 +301,8 @@ def assemble_report(
             spans=ctx.spans,
             gt=ctx.gt,
             tier2=ctx.tier2,
+            # "mask_empty" is about the leakage ABLATION mask (is a twin expected?); a full model's
+            # training exclusion (ADR-0019 D-7) does not change it
             mask_empty=not ablation_feature_mask(profile),
             div_random=div_random,
             compute_verdict=ctx.split == "test",
@@ -840,8 +850,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "read only, recorded as a hash and the overridden keys)",
     )
     run.add_argument("--fresh-vectors", action="store_true", help="ignore the stored query vectors")
-    lat = sub.add_parser("latency", help="latency protocol of ADR-0009 D3")
+    lat = sub.add_parser("latency", help="latency protocol of ADR-0009 D3 (validity: ADR-0020)")
     common(lat)
+    lat.add_argument(
+        "--supersede-reason",
+        default=None,
+        help="replace an attached VALID latency block (defects only; ADR-0020 item 6): the old "
+        "section is kept as latency.superseded.<n>.json and the new blocks record this reason",
+    )
     ver = sub.add_parser("verdict", help="re-derive the verdicts from a stored report")
     ver.add_argument("--report", required=True)
     ver.add_argument(

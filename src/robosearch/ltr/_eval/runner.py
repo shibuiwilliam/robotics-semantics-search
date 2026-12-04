@@ -27,6 +27,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol, cast
 
+import numpy as np
+from numpy.typing import NDArray
+
 from robosearch.ltr._collect.calls import (
     CollectCall,
     CollectCallError,
@@ -45,6 +48,8 @@ from robosearch.ltr._eval.tier2 import Tier2Query
 from robosearch.ltr._labels.queries import LabeledQuery
 from robosearch.ltr._labels.tier1_qrels import Qrels
 from robosearch.ltr._labels.tier1_splits import episode_split
+from robosearch.ltr._nulls.random_family import random_scores
+from robosearch.ltr.features import compute_features
 from robosearch.ltr.ranker import LTRReranker, RankerConfig
 from robosearch.ltr.trainer import TrainedModel
 from robosearch.schemas import (
@@ -52,6 +57,7 @@ from robosearch.schemas import (
     ParsedSearchPlan,
     RankingProfile,
 )
+from robosearch.schemas.ltr import feature_names
 from robosearch.schemas.search import Waveform
 from robosearch.search._orchestrator.config import ProfilesConfig, SimilarConfig
 from robosearch.search.orchestrator import SearchResponse
@@ -64,14 +70,18 @@ from robosearch.search.postprocess import (
 from robosearch.search.ranker import QueryContext, RerankedCandidate
 
 __all__ = [
+    "EVENT_QUERY_NOTE",
     "HarnessMismatchError",
     "HeldOut",
     "ModelScorer",
     "PlanStackLike",
     "PoolCapture",
+    "RandomScorer",
     "RunResult",
     "ScorerLike",
     "SearchLike",
+    "SharedFeatureCache",
+    "SharedModelScorer",
     "StackLike",
     "make_display",
     "plan_tier1",
@@ -81,6 +91,8 @@ __all__ = [
 
 HeldOut = Literal["split", "corpus"]
 _log = logging.getLogger(__name__)
+EVENT_QUERY_NOTE: Final[str] = "plan:event_query"
+"""Note of a Tier 2 record whose routed plan has an event query (report-only diagnostics, D-4)."""
 RANKER_CONFIG: Final[RankerConfig] = RankerConfig(
     log_only=False, on_missing_model="raise", on_model_error="raise", reaper_interval_sec=0.0
 )
@@ -190,6 +202,68 @@ class ModelScorer:
 
     def close(self) -> None:
         self._reranker.close()
+
+
+class SharedFeatureCache:
+    """The feature matrix of the LAST scored query, shared by many scorers (the 99 null models of
+    condition Z score the same candidates: the features are computed once, with the production
+    ``compute_features``, in the row order of the candidates)."""
+
+    def __init__(self) -> None:
+        self._key: tuple[str, tuple[str, ...]] | None = None
+        self._matrix: NDArray[np.float64] | None = None
+
+    def matrix(
+        self, ctx: QueryContext, candidates: Sequence[CandidatePayload]
+    ) -> NDArray[np.float64]:
+        key = (ctx.query_id, tuple(c.segment_id for c in candidates))
+        if self._matrix is None or key != self._key:
+            names = feature_names()
+            out = np.empty((len(candidates), len(names)), dtype=np.float64)
+            for row, candidate in enumerate(candidates):
+                feats = compute_features(ctx, candidate)
+                out[row] = [feats[name] for name in names]
+            self._key, self._matrix = key, out
+        return self._matrix
+
+
+class SharedModelScorer:
+    """Scores captured candidates with one model from a :class:`SharedFeatureCache`.
+
+    Numerically the same as :class:`ModelScorer` (same features, same ``predict``); many of them
+    over one cache cost one feature computation per query instead of one per model.
+    """
+
+    def __init__(self, model: TrainedModel, cache: SharedFeatureCache) -> None:
+        self.profile = model.profile
+        self._model = model
+        self._cache = cache
+
+    def scores(self, ctx: QueryContext, candidates: Sequence[CandidatePayload]) -> dict[str, float]:
+        raw = np.asarray(self._model.predict(self._cache.matrix(ctx, candidates)), dtype=np.float64)
+        if raw.shape != (len(candidates),) or not bool(np.isfinite(raw).all()):
+            raise ValueError(
+                "a null model returned a score vector of the wrong shape or not finite"
+            )
+        return {c.segment_id: float(v) for c, v in zip(candidates, raw, strict=True)}
+
+    def close(self) -> None:
+        return None
+
+
+class RandomScorer:
+    """The random null ranker of one seed (``ltr._nulls.random_family``): a hash of the pair."""
+
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+
+    def scores(self, ctx: QueryContext, candidates: Sequence[CandidatePayload]) -> dict[str, float]:
+        ids = [c.segment_id for c in candidates]
+        values = random_scores(self.seed, [(ctx.query_id, i) for i in ids])
+        return {i: float(v) for i, v in zip(ids, values, strict=True)}
+
+    def close(self) -> None:
+        return None
 
 
 # ------------------------------------------------------------------------------------ display
@@ -554,8 +628,15 @@ def _one_tier2(
         lang=tq.lang,
         judged=judged,
         intended_ranges={str(k): tuple(float(x) for x in v) for k, v in ranges.items()},
+        notes=(EVENT_QUERY_NOTE,) if _has_event_query(resp) else (),
     )
     _finish(stack, resp, profile, cfg, scorers, out, base, judged.get, keep)
+
+
+def _has_event_query(resp: SearchResponse) -> bool:
+    """Whether the routed plan of the response has an event query (never raises)."""
+    plan: object = getattr(resp, "plan", None)
+    return getattr(plan, "event_query", None) is not None
 
 
 def _finish(

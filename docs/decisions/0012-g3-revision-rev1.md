@@ -1,6 +1,6 @@
 # ADR-0012: G3 revision rev1 (ship only the profiles that earn a model; Tier 2 as a harm guard)
 
-- **Status:** accepted (user decision, 2026-11-29; written by the architect, registry status to be confirmed by the orchestrator)
+- **Status:** accepted (user decision, 2026-11-29; written by the architect, registry status to be confirmed by the orchestrator) [validity condition amended by ADR-0020 (2026-12-04): rule adr-0020-v1; the load-average rule remains as adr-0009-load]
 - **Date:** 2026-11-29
 - **Owner task:** G3 / P3-14 (risk register Q-7, option c); implementation task for dev-ltr and dev-api to be created by the orchestrator
 
@@ -84,6 +84,8 @@ The targets stay a separate checklist outside the verdict, as in ADR-0009 D4, an
 ### D-4. Latency
 
 Unchanged rule: `latency_valid` requires the 1-minute host load average at most 2.0 at the start (ADR-0009 D3). The p95 targets (`scene_discovery` < 300 ms, `sensor_anomaly_debug` < 800 ms with DTW, `sim_config_match` < 150 ms) and the DTW budget (< 250 ms, warm, >= 200 candidates) must still be **demonstrated by one valid measurement**. Scene and sim latency is measured on the RRF path (their model is not served); mining has no target. All five previous runs were invalid (host load 7 to 46 in the harness blocks), so the latency items of G3 are open. The latency run times queries; it computes no quality metric and is not a sixth look at the test fold (D-5, item 6).
+
+[validity condition amended by ADR-0020 (2026-12-04): rule adr-0020-v1; the load-average rule remains as adr-0009-load]
 
 ### D-5. Honesty clauses (normative: every report and summary that cites G3 quotes them)
 
@@ -224,7 +226,7 @@ This addendum records a later user decision; the body above is unchanged. On 202
 
 - **Meaning of the approval.** The three stay `not_met` (approved, **not** `unattainable_on_corpus`: no oracle shows that they cannot be reached). No definition, threshold, measured set, verdict or stored number changes. Reports and verdict files keep printing `not_met` with the value; they do not carry the approval date (it is recorded in `ship.yaml` `approved_on` / `approved_deviations`, whose hash the verdict file stores, and in this addendum). Written summaries state the approval date. Improving them is a Phase 4 follow-up.
 - **`training_data_mining:corrupted_rate`** stays `met` **by the serving default filter, not by the model** (D-3, D-032). It is not a deviation and is not added to `approved_deviations`.
-- **Not approved:** every latency item (`scene_discovery:latency_p95`, `sensor_anomaly_debug:latency_p95`, `sim_config_match:latency_p95`) and the DTW budget (`sensor_anomaly_debug:dtw_200`). They still need **one valid measurement** (D-4: 1-minute load average at most 2.0 at the start). An approval cannot accept an invalid latency block. G3 as a whole closes only after that run.
+- **Not approved:** every latency item (`scene_discovery:latency_p95`, `sensor_anomaly_debug:latency_p95`, `sim_config_match:latency_p95`) and the DTW budget (`sensor_anomaly_debug:dtw_200`). They still need **one valid measurement** (D-4: 1-minute load average at most 2.0 at the start) [validity condition amended by ADR-0020 (2026-12-04): rule adr-0020-v1; the load-average rule remains as adr-0009-load]. An approval cannot accept an invalid latency block. G3 as a whole closes only after that run.
 - **What this supersedes, for the three ids only:** the "Not met, NOT approved" bullet and its table in D-3; the sentence of D-7.8 that the open items of D-3 are accepted nowhere in the repository; the `approved_deviations` list in the D-7.9 example (it becomes five ids); the follow-up "User review of the four open target items".
 - **Config change is separate.** `configs/ltr/ship.yaml` `approved_deviations` gets the three ids in a **separate change** (after the test gate that is running while this addendum is written), together with its comment block ("ONLY these two are approved") and the pin in `tests/unit/ltr/test_ship_config.py`, which currently asserts that the three ids are absent. `approved_on` stays `2026-11-29` (the same day as the first two approvals). This addendum edits neither file. The change alters the ship-config hash, so a verdict file written afterwards carries another `ship_config_sha256` than the stored `verdict.adr-0012-rev1.json`.
 - **Honesty clauses (D-5) still apply.** These approvals were given after the results were known. They do not apply to a Phase 4 evaluation on fresh data (ADR-0013), where targets are reported again with their own values.

@@ -647,7 +647,13 @@ class SearchOrchestrator:
             _leg_hits(outcomes, exclude, allowed),
             constant=settings.rrf_constant,
             top_n=settings.fuse_top_n,
-            weights={str(c): w for c, w in {**settings.rrf_weights, **(rrf_weights or {})}.items()},
+            weights={
+                str(c): w
+                for c, w in {
+                    **settings.weights_for_text(query_text),
+                    **(rrf_weights or {}),
+                }.items()
+            },
         )
         n_before_filter = len(fused)
         if candidate_filter is not None:

@@ -10,17 +10,24 @@ The check fails closed: it passes only when at least one row was checked, EVERY 
 digest of the lineage) and no feature deviates by more than :data:`PARITY_TOLERANCE`. The Tier 1
 rows of the mixed set are not covered (``verify_frames`` checks them when they are collected).
 
-Opening the local index takes its writer lock: stop the server first.
+Opening the local index takes its writer lock: stop the server first. The index is always named
+by the caller (no default from the lineage) and :data:`FROZEN_INDEX_NAMES` is refused before
+anything is read: while gate G3 is open the original ``bench-medium`` index is frozen and must
+never be opened (ADR-0019 D-1); use its clone (``bench-medium-i2``). The refusal compares folded
+names and, with the data dir known, file identity (``frozen_index_refusal``), so a case variant
+or an alias of the frozen directory is refused as well.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
+import unicodedata
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 import numpy as np
@@ -44,12 +51,14 @@ from robosearch.schemas import (
 from robosearch.settings import Settings
 
 __all__ = [
+    "FROZEN_INDEX_NAMES",
     "PARITY_REPORT_FILE",
     "PARITY_SCHEMA",
     "PARITY_TOLERANCE",
     "IndexOpener",
     "ParityReport",
     "TrainingIndex",
+    "frozen_index_refusal",
     "open_training_index",
     "verify_training_features",
     "write_parity_report",
@@ -60,6 +69,62 @@ PARITY_REPORT_FILE: Final[str] = "feature_parity.json"
 PARITY_TOLERANCE: Final[float] = 1e-6
 """CLAUDE.md 1.3 and ADR-0013 D-10 item 1. Not configurable."""
 _FETCH_CHUNK: Final[int] = 2000
+FROZEN_INDEX_NAMES: Final[frozenset[str]] = frozenset({"bench-medium"})
+"""Index names ``verify-features`` refuses (ADR-0019 D-1: frozen until gate G3 is closed; opening
+an index takes its writer lock). The single place to lift the restriction once G3 is closed."""
+
+
+def _fold(name: str) -> str:
+    """``name`` as a case- and compatibility-insensitive volume would see it (NFKC casefold)."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of an existing path (symlinks followed); ``None`` if it cannot be
+    stat'ed. A stat opens nothing and takes no lock."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _is_frozen(index_name: str, index_dir: Path | None) -> bool:
+    """By folded name (any component), and with ``index_dir`` by file identity: the index
+    directory ``index_dir / index_name`` (or one of its existing ancestors) IS a frozen index
+    directory, or its folded resolved path lies under one (a case-sensitive volume)."""
+    frozen = {_fold(n) for n in FROZEN_INDEX_NAMES}
+    if any(_fold(part) in frozen for part in PurePosixPath(index_name).parts):
+        return True
+    if index_dir is None:
+        return False
+    root = Path(index_dir).expanduser().resolve(strict=False)
+    candidate = (root / index_name).resolve(strict=False)
+    frozen_dirs = [root / name for name in sorted(FROZEN_INDEX_NAMES)]
+    parts = [_fold(p) for p in candidate.parts]
+    for directory in frozen_dirs:
+        prefix = [_fold(p) for p in directory.parts]
+        if parts[: len(prefix)] == prefix:
+            return True
+    wanted = {i for d in frozen_dirs if (i := _identity(d)) is not None}
+    return bool(wanted) and any(_identity(p) in wanted for p in (candidate, *candidate.parents))
+
+
+def frozen_index_refusal(index_name: str, *, index_dir: Path | None = None) -> str | None:
+    """Why ``index_name`` may not be opened (``None``: it may).
+
+    The name is compared FOLDED with :data:`FROZEN_INDEX_NAMES` (the reference machine's APFS
+    volume is case-insensitive: ``BENCH-MEDIUM`` opens ``bench-medium``; RV-5 F4). With
+    ``index_dir`` (the data dir's index directory) the index directory the name addresses is also
+    compared by FILE IDENTITY with every frozen index directory, so an alias (a symlink, a
+    firmlink) is refused too. Only ``stat`` is used: nothing is opened or locked.
+    """
+    if not _is_frozen(index_name, index_dir):
+        return None
+    return (
+        f"index {index_name!r} is frozen while gate G3 is open and must not be opened "
+        "(ADR-0019 D-1); name its clone instead (for example 'bench-medium-i2')"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +147,8 @@ def open_training_index(settings: Settings, index_name: str) -> Generator[Traini
 
     if Path(index_name).name != index_name or index_name.startswith("."):
         raise ValueError("invalid index name")
+    if frozen_index_refusal(index_name, index_dir=settings.index_dir) is not None:
+        raise ValueError("the index is frozen while gate G3 is open (ADR-0019 D-1)")
     path = settings.index_dir / index_name
     blob = (path / "index_manifest.json").read_bytes()
     stored = IndexManifest.model_validate_json(blob)
@@ -193,14 +260,18 @@ def verify_training_features(
     profile: RankingProfile,
     candidate: str,
     *,
-    index_name: str | None = None,
+    index_name: str,
     open_index: IndexOpener | None = None,
 ) -> ParityReport:
     """Check the candidate version ``candidate`` (module docstring). Read only.
 
-    ``index_name`` defaults to the training corpus of the lineage. A failed or impossible check is
-    reported in ``problems``; nothing is raised for it.
+    ``index_name`` is required (it must hold the training corpus of the lineage); a name of
+    :data:`FROZEN_INDEX_NAMES` is refused before anything is read or opened. A failed or
+    impossible check is reported in ``problems``; nothing is raised for it.
     """
+    refusal = frozen_index_refusal(index_name, index_dir=settings.index_dir)
+    if refusal is not None:
+        return ParityReport(profile, candidate, (refusal,), index_name=index_name)
     try:
         lineage = _candidate_lineage(settings, profile, candidate)
     except Exception as exc:  # fail closed: whatever stops the check is a failure
@@ -208,7 +279,7 @@ def verify_training_features(
             profile, candidate, (f"the candidate cannot be checked ({_reason(exc)})",)
         )
     corpus = lineage.tier3.training_corpus
-    name = index_name or corpus
+    name = index_name
     known: dict[str, Any] = {
         "lineage_sha256": lineage.lineage_sha256,
         "training_corpus": corpus,

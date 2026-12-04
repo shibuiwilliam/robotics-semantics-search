@@ -1,0 +1,157 @@
+# Anomaly training-query augmentation (ADR-0019 D-6; src/robosearch/ltr/_labels/augment.py, P4-14c).
+# Loaded and validated by robosearch.ltr._labels.augment.load_augment_config (unknown keys rejected).
+# Its sha256 (canonical JSON of the parsed file, pools included) is recorded in the manifest of the
+# augmented Tier 1 version and enters the version name, so the wording below is part of the identity.
+#
+# What it makes: new `description` queries of the profile sensor_anomaly_debug -- plain English or
+# Japanese prose built from GROUND-TRUTH facts of a seed segment (outcome, one to three tokens of
+# its event signature narrated in words, optionally phase, robot, object shape). No event query, no
+# waveform, no parameter target and no filter that the generator adds. The label rule is NOT touched
+# (labels.yaml and tier1_rules stay as they are): `intent` is built exactly as for the other anomaly
+# kinds (failure mode plus the full signature), so the grading of a description query is the grading
+# of an event query of the same seed.
+#
+# The wording differs on purpose from the caption templates (configs/pipeline/caption_templates.yaml)
+# and from the other Tier 1 generators: it avoids their sentence skeletons and the event phrases of
+# the router glossary; per query the PRODUCTION router must still accept the text (see below).
+#
+# Volume and seed are fixed by the ADR (no volume search): 300 train-fold and 100 val-fold seeds,
+# half Japanese, generator seed 52, never a test-fold seed.
+version: 1
+
+corpus: bench-medium            # catalog run_id of the labelled corpus the base version belongs to
+labels_root: labels/tier1       # relative to data_dir: <labels_root>/<corpus>/<version>/
+profile: sensor_anomaly_debug
+kind: description
+generator_seed: 52              # rng = default_rng([generator_seed, split_index]), train 0, val 1
+
+volume:
+  train: 300                    # queries with train-fold seed episodes
+  val: 100                      # queries with val-fold seed episodes
+p_ja: 0.5                       # exactly this share of each split is Japanese (rounded down)
+
+# Acceptance by the production router (profile forced to sensor_anomaly_debug): the plan has no
+# event query and has a text_to_text_emb vector. Otherwise the text is drawn again (same seed
+# segment, same language) up to max_attempts times, then the query is skipped and counted. A filter
+# the router derives from the text stays (that is what production does); none is added here.
+max_attempts: 20
+
+signature_tokens: [1, 3]        # how many signature tokens are narrated (an ordered subsequence)
+p_phase: 0.4                    # mention the phase of the seed segment
+p_robot: 0.5                    # mention the robot
+p_object: 0.5                   # mention the object shape
+
+languages:
+  en:
+    # Slots: {robot_part} {object_part} {outcome} {signature_part} {phase_part}; the optional parts
+    # start with a space and are empty when not drawn. {outcome} and {signature_part} are required.
+    frames:
+      - "Episodes{robot_part}{object_part} in which {outcome}{signature_part}{phase_part}"
+      - "I am looking for runs{robot_part}{object_part} where {outcome}{signature_part}{phase_part}"
+      - "Trials{robot_part}{object_part} during which {outcome}{signature_part}{phase_part}"
+    robot_parts: [" with {robot}", " run by {robot}", " carried out by {robot}"]
+    object_parts: [" around {object}", " involving {object}"]
+    signature_parts:
+      - ", along with {signature}"
+      - ", and the recording shows {signature}"
+      - ", including {signature}"
+    signature_joins: [" and then ", ", followed by ", ", and afterwards "]
+    phase_parts: [", mostly while {phase}", ", around the time of {phase}"]
+    robots:
+      franka: ["the Franka arm", "a Panda manipulator"]
+      ur5e: ["the UR5e arm", "a UR5e robot"]
+    objects:
+      cylinder: ["a round cylindrical part", "a tube-like workpiece"]
+      box: ["a cuboid block", "a boxy workpiece"]
+    outcomes:
+      none: ["everything finishes cleanly", "the job is completed without a hitch"]
+      slip:
+        - "the part works its way loose from the fingers"
+        - "the held item keeps creeping out of the grip"
+      drop:
+        - "the carried part ends up on the table"
+        - "the payload comes free and falls"
+      collision:
+        - "the arm bangs into something unintended"
+        - "an accidental crash interrupts the motion"
+      timeout:
+        - "the allotted time elapses with the job unfinished"
+        - "the motion is still unfinished when the deadline passes"
+      divergence:
+        - "the simulation turns numerically unstable"
+        - "the solver blows up and the run is cut short"
+    phases:
+      APPROACH: ["the reach toward the part", "the early reaching motion"]
+      CONTACT: ["the moment the fingers meet the part", "the early meeting of finger and part"]
+      GRASP_LIFT: ["the lifting of the held item", "the picking-up stage"]
+      MANIPULATE: ["the carrying stage", "the moving-around stage"]
+      RELEASE: ["the putting-down stage", "the final hand-off"]
+      RECOVERY: ["the attempt to recover", "the clean-up after trouble"]
+    narration:
+      CONTACT_START: ["the fingers first reaching the part", "an initial brush against the object"]
+      CONTACT_END: ["the fingers finally leaving the object alone", "the fingers moving away from the object"]
+      FORCE_SPIKE_X: ["a sudden jolt of push along the sideways axis", "an abrupt sideways surge in load"]
+      FORCE_SPIKE_Y: ["a sudden jolt of push along the lateral axis", "an abrupt side-to-side surge in load"]
+      FORCE_SPIKE_Z: ["a sudden jolt of push straight up and down", "an abrupt vertical surge in load"]
+      TANGENTIAL_SLIP: ["the part creeping along the finger surface", "the grip skidding on the item"]
+      GRASP_ACQUIRED: ["the hold finally becoming firm", "a firm hold being established"]
+      GRASP_LOSS: ["the hold giving way", "the fingers failing to keep their hold"]
+      OBJECT_DROP: ["the item tumbling downward", "the payload falling away"]
+      COLLISION_UNEXPECTED: ["an unintended bump with the surroundings", "an accidental hit against something else"]
+      TORQUE_SATURATION: ["the motors pushing against their output ceiling", "actuators running at maximum effort"]
+      JOINT_LIMIT_HIT: ["a joint running into its end stop", "an axis reaching the end of its travel"]
+
+  ja:
+    # Every piece ends in a connective form so that the pieces chain in any combination.
+    frames:
+      - "{robot_part}{object_part}{outcome}{signature_part}{phase_part}、そんな記録を探している"
+      - "{robot_part}{object_part}{outcome}{signature_part}{phase_part}、そうした実行例を見たい"
+      - "{robot_part}{object_part}{outcome}{signature_part}{phase_part}、といった試行を調べたい"
+    robot_parts: ["{robot}を使い、", "{robot}で動かして、"]
+    object_parts: ["{object}を相手にして、", "{object}を扱う中で、"]
+    signature_parts: ["、{signature}も見られ", "、{signature}も記録されており"]
+    signature_joins: ["の後に", "のあとで", "に続いて"]
+    phase_parts: ["、{phase}を含み", "、{phase}にまたがり"]
+    robots:
+      franka: ["Frankaのアーム", "パンダ型のマニピュレータ"]
+      ur5e: ["UR5eのアーム", "UR5eのロボット"]
+    objects:
+      cylinder: ["丸い円筒状の部品", "筒型のワーク"]
+      box: ["直方体のブロック", "箱形のワーク"]
+    outcomes:
+      none: ["最後まで問題なく終わり", "滞りなく作業が完了し"]
+      slip:
+        - "指に挟んでいた部品が少しずつ抜けていき"
+        - "保持していた物がじわじわ外へずれてしまい"
+      drop:
+        - "運んでいた部品が机の上に置き去りになり"
+        - "持っていた物が手を離れて下に落ちてしまい"
+      collision:
+        - "アームが意図しないものに当たってしまい"
+        - "うっかり周囲にぶつかる事故が起き"
+      timeout:
+        - "制限の時間が過ぎても作業が終わらず"
+        - "期限までに動作を終えられず"
+      divergence:
+        - "シミュレーションが数値的に不安定になり"
+        - "計算が破綻して実行が途中で打ち切られ"
+    phases:
+      APPROACH: ["対象へ手を伸ばす場面", "近づいていく場面"]
+      CONTACT: ["最初に触れる場面", "触れ始める場面"]
+      GRASP_LIFT: ["持ち上げる場面", "物を拾い上げる場面"]
+      MANIPULATE: ["運んでいる場面", "物を動かしている場面"]
+      RELEASE: ["手放す場面", "離す直前の場面"]
+      RECOVERY: ["立て直そうとする場面", "復旧を試みる場面"]
+    narration:
+      CONTACT_START: ["指が部品に初めて触れること", "最初のちょっとした接触"]
+      CONTACT_END: ["触れていた指が離れること", "接触がおしまいになること"]
+      FORCE_SPIKE_X: ["横軸方向への急激な押し込み", "左右方向の荷重の急上昇"]
+      FORCE_SPIKE_Y: ["奥行き方向への急激な押し込み", "前後方向の荷重の急上昇"]
+      FORCE_SPIKE_Z: ["上下方向への急激な押し込み", "鉛直方向の荷重の急上昇"]
+      TANGENTIAL_SLIP: ["指の表面を部品がずるずる動くこと", "指の上で物がすべってしまうこと"]
+      GRASP_ACQUIRED: ["指の保持がしっかり安定すること", "確実に保てている状態"]
+      GRASP_LOSS: ["保持が緩んで外れること", "指が保持を保てなくなること"]
+      OBJECT_DROP: ["物が下へ落ちてしまうこと", "荷物が手から離れること"]
+      COLLISION_UNEXPECTED: ["周囲との思いがけない接触", "何かに偶然ぶつかること"]
+      TORQUE_SATURATION: ["モータが出力の上限に張りつくこと", "アクチュエータが全力で動いていること"]
+      JOINT_LIMIT_HIT: ["関節が可動域の端に当たること", "軸が動ける範囲の限界まで来ること"]
