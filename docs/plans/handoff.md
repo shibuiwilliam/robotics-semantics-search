@@ -13,7 +13,7 @@ Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-04 evening**. T
 
 - **Serving:** `sensor_anomaly_debug` serves its LTR model (`robosearch-ltr-sensor_anomaly_debug:2ee6fc06719d`, promoted 2026-12-04); `training_data_mining` (RRF only, D-050), `scene_discovery` and `sim_config_match` serve RRF. A running server needs a restart to pick up the pointer.
 - **Task board:** run `python3 scripts/plan_status.py`. Every row of Phases 0 to 5 is DONE or DROPPED except as the board shows. Open follow-ups are backlog items B-58 to B-64 (B-64: whether to lift the ADR-0019 D-1 `bench-medium` guards now that G3 is closed — a user decision).
-- **Git:** `main` and `phase-2-annotation-search` are at `1f29c65` (pushed). Branch `phase-4-iteration-2` is pushed up to `96197c5`, not merged. **Everything since `96197c5` is uncommitted** (code of ADR-0019 and ADR-0020, configs, tests, ADRs 0019/0020, docs, plan files); commit only when the user asks. CI runs only when started by hand (`workflow_dispatch`).
+- **Git:** `main` and `phase-2-annotation-search` are at `1f29c65` (pushed). Branch `phase-4-iteration-2` holds all Phase 4 second-iteration and ADR-0020 work (commit `0806428`, 2026-12-05) and is pushed, not merged to `main`. Commit, push and merge only when the user asks. CI runs only when started by hand (`workflow_dispatch`).
 
 ### What happened on 2026-12-04 (details in log-phase-5.md and decisions-2.md)
 1. The v2 latency wait (load average <= 1.5) never started in 5 h; stopped.
@@ -25,7 +25,7 @@ Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-04 evening**. T
 7. Final full gates green (log `data/reports/p4-iter2/logs/final-gates-2.log`).
 
 ### First steps of the next session
-1. Ask the user whether to commit and push the uncommitted work (branch `phase-4-iteration-2`) and whether to merge it to `main`.
+1. Ask the user whether to merge branch `phase-4-iteration-2` into `main`.
 2. Backlog B-58 to B-64 only on the user's request (B-64 needs a decision).
 
 ## 2. Blocked rows
