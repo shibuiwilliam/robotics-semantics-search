@@ -1,0 +1,18 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: dataset_curation
+description: >-
+  Clean, diverse episodes for imitation learning and VLA fine-tuning.
+ranking_profile: training_data_mining   # its defaults: task_success, stability >= 0.8, MMR 0.2
+default_filters: []                     # none beyond the profile's
+top_k: 50
+mmr_lambda: null
+max_per_episode: 1
+exclude_same_episode: true
+keep: []
+vary: []
+outcome: null
+example_queries:
+  - {en: "clean successful stacking", ja: "きれいに積み上げに成功した例"}
+  - {en: "successful bin placement with the Franka", ja: "Frankaでビンに置くのに成功した例"}

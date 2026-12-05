@@ -19,6 +19,13 @@ The effective sampler spec is the DR YAML with ``robot_model`` / ``task_type`` r
 equal-probability categorical over ``robot_models`` / ``task_types`` when those are given (a
 constant ``task_type`` becoming categorical adds one Sobol dimension and shifts later ones;
 the mapping is a pure function of the config so corpora stay reproducible).
+
+Scenario corpora (ADR-0021 D-6). ``scenario_mix`` and ``families`` are optional and absent for
+every legacy config, whose identity stays byte-identical. When ``scenario_mix`` is set, the DR
+spec must be the default, ``task_types`` must be unset, ``n_episodes`` must equal the total of the
+mix entries and family members, and ``identity()`` additionally names the mix (path, spec sha256,
+count), the families (with their spec sha256) and ``scenario_library_sha256``. The episodes are
+planned by :func:`robosearch.sim.scenario.plan_scenario_episodes`.
 """
 
 from __future__ import annotations
@@ -28,7 +35,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 
 from robosearch.schemas.physics import MJX_EPISODE_EPOCH_OFFSET_MS, PhysicsBackend
 from robosearch.sim._mjcf.identity import compute_asset_manifest_sha256
@@ -37,6 +52,13 @@ from robosearch.sim.controllers.config import CONTROLLER_CONFIG_DIR
 from robosearch.sim.episode_ids import DEFAULT_EPISODE_EPOCH_MS
 from robosearch.sim.robot_descriptor import DESCRIPTOR_DIR, load_robot_descriptor, repo_root
 from robosearch.sim.sampler import CategoricalParam, SamplerSpec, load_sampler_spec
+from robosearch.sim.scenario import (
+    FamilyEntry,
+    ScenarioMixEntry,
+    TwinFamily,
+    load_scenario_context,
+    scenario_library_sha256,
+)
 
 __all__ = [
     "DEFAULT_DR_SPEC",
@@ -133,6 +155,10 @@ class Pass1Config(BaseModel):
     max_steps: int | None = Field(default=None, ge=1)
     """Cap on physics steps per episode (tests); a truncated episode keeps the labels the outcome
     monitor gives it. ``None`` runs the controller's whole program."""
+    scenario_mix: tuple[ScenarioMixEntry, ...] | None = None
+    """Scenario corpus (ADR-0021 D-6): independent Sobol samples per scenario spec."""
+    families: tuple[FamilyEntry, ...] | None = None
+    """Variation families (twins, sweeps); requires ``scenario_mix``."""
 
     @field_validator("robot_models", "task_types")
     @classmethod
@@ -140,6 +166,42 @@ class Pass1Config(BaseModel):
         if v is not None and (len(v) == 0 or len(set(v)) != len(v) or any(not s for s in v)):
             raise ValueError("must be a non-empty list of unique, non-empty names")
         return v
+
+    @model_validator(mode="after")
+    def _check_scenarios(self) -> Pass1Config:
+        """Structural D-6 rules (the spec files are checked by ``load_scenario_context``)."""
+        if self.scenario_mix is None:
+            if self.families is not None:
+                raise ValueError("families require scenario_mix (it may be an empty list)")
+            return self
+        if self.physics_backend is PhysicsBackend.mjx:
+            # ADR-0021 D-2: scenario corpora use the reference backend (MJX contact signals are
+            # not interchangeable, D-045); refuse instead of relying on MjxEngine.unsupported.
+            raise ValueError("scenario_mix requires physics_backend mujoco (ADR-0021 D-2)")
+        if self.task_types is not None:
+            raise ValueError("task_types must be unset when scenario_mix is set")
+        if self.dr_spec_path().resolve() != (repo_root() / DEFAULT_DR_SPEC).resolve():
+            raise ValueError(f"dr_spec must be the default {DEFAULT_DR_SPEC} with scenario_mix")
+        total = sum(m.n_episodes for m in self.scenario_mix)
+        for family in self.families or ():
+            if isinstance(family, TwinFamily):
+                if self.robot_models is None:
+                    return self  # member count comes from the spec: checked at planning
+                if len(self.robot_models) < 2:
+                    raise ValueError("a twin family needs at least two robot_models")
+                total += family.n_bases * len(self.robot_models)
+            else:
+                total += family.n_bases * len(family.values)
+        if total != self.n_episodes:
+            raise ValueError(
+                f"n_episodes={self.n_episodes} but scenario_mix + families total {total}"
+            )
+        return self
+
+    @property
+    def is_scenario_corpus(self) -> bool:
+        """True iff the corpus is generated through the scenario layer (``scenario_mix`` set)."""
+        return self.scenario_mix is not None
 
     # ------------------------------------------------------------------------ resolution
     @property
@@ -170,14 +232,39 @@ class Pass1Config(BaseModel):
         return SamplerSpec(description=spec.description, params=params)
 
     def selected_robot_models(self) -> tuple[str, ...]:
-        """Robot models the corpus can contain (the sampler's ``robot_model`` choices)."""
-        param = self.sampler_spec().params["robot_model"]
-        if isinstance(param, CategoricalParam):
-            return tuple(sorted(param.choices))
-        value = getattr(param, "value", None)
-        if isinstance(value, str):
-            return (value,)
-        raise ValueError("the DR spec's robot_model must be categorical or a string constant")
+        """Robot models the corpus can contain (the sampler's ``robot_model`` choices; for a
+        scenario corpus ``robot_models``, or the union over its scenario specs)."""
+        if self.scenario_mix is not None:
+            if self.robot_models is not None:
+                return tuple(sorted(self.robot_models))
+            ctx = load_scenario_context(self)
+            robots: set[str] = set()
+            for spec in ctx.specs.values():
+                robots.update(_robot_choices(spec.sampler))
+            return tuple(sorted(robots))
+        return _robot_choices(self.sampler_spec())
+
+    def _scenario_identity(self) -> dict[str, JsonValue]:
+        """The D-6 identity entries of a scenario corpus (validates every spec first)."""
+        assert self.scenario_mix is not None
+        ctx = load_scenario_context(self)
+        mix: list[JsonValue] = []
+        for entry, task_type in zip(self.scenario_mix, ctx.mix_task_types, strict=True):
+            spec = ctx.specs[task_type]
+            mix.append(
+                {"spec": spec.path, "spec_sha256": spec.sha256, "n_episodes": entry.n_episodes}
+            )
+        families: list[JsonValue] = []
+        for family in self.families or ():
+            dumped: dict[str, JsonValue] = dict(family.model_dump(mode="json"))
+            dumped["spec"] = ctx.specs[family.scenario].path
+            dumped["spec_sha256"] = ctx.specs[family.scenario].sha256
+            families.append(dumped)
+        return {
+            "scenario_mix": mix,
+            "families": families,
+            "scenario_library_sha256": scenario_library_sha256(),
+        }
 
     def identity(self) -> dict[str, JsonValue]:
         """JSON hashed into the run manifest (what is generated, not how).
@@ -216,7 +303,19 @@ class Pass1Config(BaseModel):
             raw["physics_engine"] = dict(pass1_mjx.engine_identity())
         if self.max_steps is not None:
             raw["max_steps"] = self.max_steps
+        if self.scenario_mix is not None:
+            raw.update(self._scenario_identity())
         return raw
+
+
+def _robot_choices(spec: SamplerSpec) -> tuple[str, ...]:
+    param = spec.params.get("robot_model")
+    if isinstance(param, CategoricalParam):
+        return tuple(sorted(param.choices))
+    value = getattr(param, "value", None)
+    if isinstance(value, str):
+        return (value,)
+    raise ValueError("the spec's robot_model must be categorical or a string constant")
 
 
 def load_pass1_config(path: Path) -> Pass1Config:

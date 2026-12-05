@@ -25,7 +25,8 @@ Back to the hub: [PLAN.md](../../PLAN.md). State as of **2026-12-04 evening**. T
 7. Final full gates green (log `data/reports/p4-iter2/logs/final-gates-2.log`).
 
 ### First steps of the next session
-1. Backlog B-58 to B-64 only on the user's request (B-64 needs a decision).
+1. Phase 6 is COMPLETE (G6 passed 2026-12-05; evidence `data/reports/p6/g6.md`, board `tasks-phase-6.md`, guide `docs/phase6-scenarios.md`). All Phase 6 work is uncommitted on `main`; commit only when the user asks.
+2. Follow-ups only on the user's request: backlog B-58 to B-74 (B-64 needs a decision; B-65..B-74 are Phase 6 follow-ups).
 
 ## 2. Blocked rows
 

@@ -40,10 +40,11 @@ GRASP_ACQUIRED       contact run lasting ``confirm_sec`` with mean total        
                      normal force >= ``min_mean_normal_force_n``; time =        normal force over
                      onset + ``confirm_sec``                                    the window
 GRASP_LOSS           a grasp's contact ends and is not a deliberate release     m/s: peak slip
-                     (EE raised > ``release_max_height_m`` above its grasp-     velocity in the
-                     onset height, EE still moving, or a slip run just before)  lookback window
+                     (EE raised > ``release_max_height_m`` above its release    velocity in the
+                     support, EE still moving, or a slip run just before)       lookback window
 OBJECT_DROP          a grasp ends with the EE >= ``drop_min_height_m`` above    m: EE height above
-                     its height at grasp onset (object released in the air)     grasp onset
+                     its release support (object released in the air; the      grasp onset
+                     raised support counts only for a deliberate release)
 COLLISION_UNEXPECTED run of the stored ``unexpected_collision_flag``            N: peak single-
                                                                                 contact normal
                                                                                 force in the run
@@ -63,6 +64,27 @@ effector moves fastest over the spike" (mean ``|ee_lin_vel_x|`` vs ``|ee_lin_vel
 motion-direction proxy, not a measured force component; a tangential spike while the horizontal
 EE speed is below ``axis_min_speed_mps`` has no defensible horizontal axis and is not emitted
 (``TANGENTIAL_SLIP`` covers sliding contacts).
+
+Release support (ADR-0021 addendum D-068). The release height of a grasp is the EE height at
+contact end relative to its height at grasp onset, ``h`` (trapezoid integral of ``ee_lin_vel_z``
+over the time axis relative to the first sample). Legacy rule (no support given, every legacy
+episode): the support is the surface the object was grasped from, so the clearance is ``h``. A
+scene-place episode (``bin_place``, ``shelf_place``, ``stack``) may pass ``support_height_m`` =
+height of its place support above that grasp surface; the object may then also rest on the
+support, so for a DELIBERATE release the clearance is ``min(h, |h - support_height_m|)``: a
+release within the thresholds of EITHER resting level is a put-down, a release far from both (in
+the air during the lift or transit, or high above the support) is still ``GRASP_LOSS`` /
+``OBJECT_DROP``. A release is deliberate when the detector's own put-down evidence holds: EE speed
+over ``release_speed_window_sec`` <= ``release_max_ee_speed_mps`` and no slip run within
+``loss_lookback_sec`` before the contact end. Any other grasp end (the object slipping out while
+the EE moves, e.g. mid-lift exactly as it passes the support height) keeps the legacy clearance
+``h`` (review P6-RV). Without a support the code path and results are the legacy ones. Clearance
+comparisons carry a fixed float tolerance
+``HEIGHT_ATOL_M`` (1 nm) so the verdict does not depend on rounding of the time axis (a constant
+offset of ``time`` changes ``time - time[0]`` by a few ulps). The slip slide-distance comparison
+carries ``SLIDE_ATOL_M`` (1 nm) for the same reason (G6-8). Duration, gap and window-edge
+comparisons use the axis tolerance ``tol_sec`` (a quarter step) of
+:mod:`robosearch.pipeline._events.kernels`.
 
 Guards (explicit, tested): ``T == 0`` and ``T == 1`` return no events (no interval can be
 judged); NaN/inf in ``time``, ``contact_summary``, ``canonical`` (or ``qpos`` when used) raises
@@ -100,6 +122,8 @@ from robosearch.schemas.raw import C_CANON, CANONICAL_CHANNELS, CONTACT_SUMMARY_
 
 __all__ = [
     "DEFAULT_CONFIG_PATH",
+    "HEIGHT_ATOL_M",
+    "SLIDE_ATOL_M",
     "JointLimits",
     "PhysicsEventConfig",
     "TelemetrySource",
@@ -128,6 +152,26 @@ _COL_UNEXPECTED: Final[int] = _CS["unexpected_collision_flag"]
 _CH_EE_VEL: Final[slice] = slice(_CH["ee_lin_vel_x"], _CH["ee_lin_vel_z"] + 1)
 _CH_EE_VEL_Z: Final[int] = _CH["ee_lin_vel_z"]
 _CH_TORQUE_MAX: Final[int] = _CH["max_torque_load_ratio"]
+
+HEIGHT_ATOL_M: Final[float] = 1e-9
+"""Float tolerance (m) of the release-clearance comparisons of GRASP_LOSS / OBJECT_DROP.
+
+The clearance is integrated over ``time - time[0]``; a constant offset of the stored ``time``
+perturbs that axis by a few ulps (~1e-14 s at 64 s), which moves a clearance lying exactly on a
+threshold (e.g. 0.5 m/s held for 0.1 s = 0.05 m) by ~1e-12 m. A clearance within 1 nm of a
+threshold counts as reaching it (``>= drop - atol``, ``> release + atol``), far below any physical
+resolution of the 500 Hz data.
+"""
+
+SLIDE_ATOL_M: Final[float] = 1e-9
+"""Float tolerance (m) of the TANGENTIAL_SLIP slide-distance comparison (``>= min_slide_m``).
+
+The slide distance is ``sum(slip * dt)`` over the run, with ``dt`` the steps of ``time - time[0]``.
+Those steps are the nominal timestep only up to a few ulps (``arange * 0.002`` already; more so on
+a constant offset of ``time``, ~1e-14 s at 128 s), so a slide lying exactly on the threshold (e.g.
+1.0 m/s for 3 samples = 0.006 m) lands randomly on either side of it by ~1e-14 m. A slide within
+1 nm of ``min_slide_m`` counts as reaching it (G6-8), far below any physical resolution.
+"""
 
 
 # --------------------------------------------------------------------------------------- config
@@ -388,7 +432,7 @@ def _slip_runs(sig: _Signals, cfg: PhysicsEventConfig) -> RunSet:
         return runs
     cum = np.concatenate(([0.0], np.cumsum(slip * sig.axis.dt)))  # slide distance, m
     slide_m = cum[runs.stops] - cum[runs.starts]
-    keep = slide_m >= c.min_slide_m
+    keep = slide_m >= c.min_slide_m - SLIDE_ATOL_M
     return RunSet(runs.starts[keep], runs.stops[keep])
 
 
@@ -401,9 +445,13 @@ def _slip_events(sig: _Signals, runs: RunSet) -> list[TimedPhysicsEvent]:
 
 
 def _grasp_events(
-    sig: _Signals, cfg: PhysicsEventConfig, slip_runs: RunSet
+    sig: _Signals,
+    cfg: PhysicsEventConfig,
+    slip_runs: RunSet,
+    support_height_m: float | None = None,
 ) -> list[TimedPhysicsEvent]:
-    """CONTACT_*, GRASP_ACQUIRED, GRASP_LOSS and OBJECT_DROP from the gripper-contact runs."""
+    """CONTACT_*, GRASP_ACQUIRED, GRASP_LOSS and OBJECT_DROP from the gripper-contact runs
+    (``support_height_m``: see "Release support" in the module docstring)."""
     ax, cs, can = sig.axis, sig.cs, sig.can
     cc, gc = cfg.contact, cfg.grasp
     runs = _runs(
@@ -451,10 +499,17 @@ def _grasp_events(
             max(int(np.searchsorted(ax.time, t_end - gc.loss_lookback_sec - ax.tol_sec)), a), b - 1
         )
         slip_recent = bool(np.any((slip_runs.stops > look_lo) & (slip_runs.starts < b)))
+        # A deliberate release: the EE (nearly) stopped and no slip just before the contact end.
+        deliberate = not slip_recent and ee_speed <= gc.release_max_ee_speed_mps
         height_m = float(z_m[b - 1] - z_m[a])
-        dropped = height_m >= gc.drop_min_height_m
-        raised = height_m > gc.release_max_height_m
-        if raised or slip_recent or ee_speed > gc.release_max_ee_speed_mps:
+        clearance_m = (
+            min(height_m, abs(height_m - support_height_m))
+            if support_height_m is not None and deliberate
+            else height_m
+        )
+        dropped = clearance_m >= gc.drop_min_height_m - HEIGHT_ATOL_M
+        raised = clearance_m > gc.release_max_height_m + HEIGHT_ATOL_M
+        if raised or not deliberate:
             out.append(
                 _ev(t_end, PhysicsEventType.GRASP_LOSS, float(cs[look_lo:b, _COL_SLIP].max()))
             )
@@ -578,6 +633,7 @@ def detect_physics_events(
     config: PhysicsEventConfig | None = None,
     qpos: FloatArray | None = None,
     joint_limits: JointLimits | None = None,
+    support_height_m: float | None = None,
 ) -> list[TimedPhysicsEvent]:
     """Detect the physics events of one episode from its stored arrays.
 
@@ -589,24 +645,30 @@ def detect_physics_events(
         config: thresholds; ``None`` loads ``configs/pipeline/physics_events.yaml``.
         qpos: ``(T, nq)`` joint positions; with ``joint_limits`` enables ``JOINT_LIMIT_HIT``.
         joint_limits: limits of the limited joints as ``qpos`` columns.
+        support_height_m: height (m) of the place support above the surface the object is grasped
+            from (scene-place scenario episodes only); ``None`` = the legacy release rule (see
+            "Release support" in the module docstring).
 
     Returns:
         Events sorted by ``(t_sec, vocabulary order)``; empty for ``T < 2``.
 
     Raises:
         ValueError: shape mismatch, non-increasing ``time``, or NaN/inf in any input array;
-            ``qpos`` and ``joint_limits`` given only one of the two.
+            ``qpos`` and ``joint_limits`` given only one of the two; a non-finite
+            ``support_height_m``.
     """
     cfg = default_physics_event_config() if config is None else config
     if (qpos is None) != (joint_limits is None):
         raise ValueError("qpos and joint_limits must be given together")
+    if support_height_m is not None and not np.isfinite(support_height_m):
+        raise ValueError(f"support_height_m must be finite, got {support_height_m}")
     t, cs, can = _validate(time, contact_summary, canonical)
     if t.shape[0] < 2:
         return []
     sig = _Signals(TimeAxis.from_time(t), cs, can)
     slip_runs = _slip_runs(sig, cfg)
     events = [
-        *_grasp_events(sig, cfg, slip_runs),
+        *_grasp_events(sig, cfg, slip_runs, support_height_m),
         *_slip_events(sig, slip_runs),
         *_force_spike_events(sig, cfg),
         *_collision_events(sig, cfg),
@@ -631,6 +693,7 @@ def detect_episode_events(
     config: PhysicsEventConfig | None = None,
     *,
     joint_limits: JointLimits | None = None,
+    support_height_m: float | None = None,
 ) -> list[TimedPhysicsEvent]:
     """:func:`detect_physics_events` on a ``TelemetryReader`` or a mapping of arrays.
 
@@ -661,6 +724,7 @@ def detect_episode_events(
         config=config,
         qpos=get("qpos") if joint_limits is not None else None,
         joint_limits=joint_limits,
+        support_height_m=support_height_m,
     )
 
 

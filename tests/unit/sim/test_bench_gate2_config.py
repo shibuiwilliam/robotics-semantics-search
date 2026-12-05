@@ -25,7 +25,7 @@ GATE2_PATH: Final[Path] = CONFIG_DIR / "bench-gate2.yaml"
 GATE_PATH: Final[Path] = CONFIG_DIR / "bench-gate.yaml"
 RUN_SEED: Final[int] = 5001
 # Run seeds of the other corpora (CLAUDE.md status / ADR-0019 D-10): 1001 to 1004 and 4001.
-OTHER_CORPUS_SEEDS: Final[frozenset[int]] = frozenset({1001, 1002, 1003, 1004, 4001})
+OTHER_CORPUS_SEEDS: Final[frozenset[int]] = frozenset({1001, 1002, 1003, 1004, 4001, 6001, 6101})
 # The only fields that may differ from bench-gate.yaml (the name and seed force them).
 ALLOWED_DIFFERENCES: Final[frozenset[str]] = frozenset({"name", "description", "pass1.run_seed"})
 

@@ -15,6 +15,14 @@
 #   ja          Japanese surface forms (matched after NFKC + lowercase, see normalize_text)
 #   en_aliases  extra English surface forms (also normalized: "-" and "_" between words -> space)
 #   filter      (task only) false = generic word, expands lexically but never filters
+#   entities    (object only, ADR-0021 D-11) MJCF entity names a mention filters on
+#               (`mjcf_entities`). Entries whose entities are all target-object bodies
+#               (`object_*`, the shapes) share ONE filter (several shape words -> one `in`);
+#               any other entry (an environment part) gets a filter of its own. Absent = the
+#               word is lexical only. Negated mentions never filter (router negation rules).
+#   stop_contexts  (optional, task P6-RV) compound phrases in which a surface of the entry is no
+#               mention: a hit overlapping one of them is ignored and its words stay free text.
+#               Each phrase must overlap a surface and extend beyond it (the loader checks this).
 # The English form `en` and (for robot/task/failure_mode/event/quantity) the normalized `id` are
 # always recognized as surface forms too. The same surface may appear in several categories only
 # if those entries share the same `en` (the loader rejects conflicting expansions).
@@ -39,6 +47,43 @@ categories:
       en: lift and hold
       ja: [持ち上げて保持, 持ち上げ保持, 外乱付き保持, 外乱ありの保持, 外乱あり保持, 外乱付きの保持, 外乱下での保持, リフトアンドホールド]
       en_aliases: [lift and hold, lift-and-hold, lift & hold, lift and hold with disturbance]
+    # Phase 6 scenarios (ADR-0021 D-2, D-11). `slide` / `sliding` are NOT push_slide surfaces
+    # (they collide with the slip vocabulary); "push force" stays the disturbance quantity.
+    - id: cluttered_pick
+      en: cluttered pick
+      ja: [散らかった, 散らかったテーブル, 散らかった机, 雑然とした, 雑然としたテーブル]
+      en_aliases: [cluttered, clutter, cluttered table, messy table, cluttered pick, pick from a cluttered table, cluttered picking]
+    - id: bin_place
+      en: bin placement
+      ja: [ビンに入れ, ビンに置, ビンへの配置, ビンの中に入れ, ビンの中に置, 箱に入れ, 箱の中に入れ]
+      en_aliases: [into the bin, in the bin, into a bin, in a bin, bin placement, bin placements, place in a bin, place into a bin, placed in the bin, placed into the bin, bin place]
+    - id: shelf_place
+      en: shelf placement
+      ja: [棚に置, 棚に載せ, 棚への配置, 棚の上に置, 棚の上に載せ]
+      en_aliases: [on the shelf, onto the shelf, on a shelf, onto a shelf, shelf placement, shelf placements, place on a shelf, placed on the shelf, shelf place]
+    - id: stack
+      en: stacking
+      ja: [積み上げ, 積む, 積んだ, 積み重ね, スタック]
+      en_aliases: [stack, stacks, stacking, stacked]
+    # "push" next to force / disturbance wording is the disturbance (or contact) force, never the
+    # push task (task P6-RV): inside these phrases the push word is no mention and the query routes
+    # exactly as before Phase 6 ("押す力が10N以上" -> peak contact force, "外乱で押して落とした" ->
+    # drop only, "pushed by a disturbance" -> lexical). A JA phrase may end in 押 (it overlaps
+    # 押す / 押して / 押した); an EN phrase contains the whole word.
+    - id: push_slide
+      en: push and slide
+      ja: [押して滑らせ, 押し滑らせ, 押す, 押して, 押した, プッシュ]
+      en_aliases: [push, pushes, pushing, pushed, push and slide, push slide]
+      stop_contexts: [押す力, 押した力, 押す外乱, 押した外乱,
+                      外乱で押, 外乱が押, 外乱に押, 外乱によって押, 外乱により押,
+                      外力で押, 外力が押, 外力に押, 外力によって押, 外力により押,
+                      pushing force, pushing forces, push forces, pushed force,
+                      pushing disturbance, pushing disturbances, push disturbance, push disturbances,
+                      pushed by a disturbance, pushed by the disturbance, pushed by disturbance,
+                      pushed by disturbances, pushed by a perturbation, pushed by perturbation,
+                      pushed by an external, pushed by external, pushed by the external,
+                      disturbance push, disturbance pushes, disturbance pushed, disturbance pushing,
+                      external push, external pushes, external pushing]
     - id: grasp
       en: grasp
       filter: false
@@ -57,8 +102,8 @@ categories:
       en_aliases: [slip, slips, slipped, slipping, slippage, slid out, slid out of the gripper, slipped out of the gripper, slipped out of the hand]
     - id: drop
       en: drop
-      ja: [落下, 落とした, 落として, 落とす, 落とし, 落ちた, 落ちて, 落ちる, ドロップ, 取り落とし, 取り落とした, 滑落]
-      en_aliases: [drop, drops, dropped, dropping, fell, fall, falls, falling, fallen, tumbled, tumble, tumbles, tumbling, knocked over, knocked off, toppled]
+      ja: [落下, 落とした, 落として, 落とす, 落とし, 落ちた, 落ちて, 落ちる, ドロップ, 取り落とし, 取り落とした, 滑落, 倒れ, 転倒, 崩れ]
+      en_aliases: [drop, drops, dropped, dropping, fell, fall, falls, falling, fallen, tumbled, tumble, tumbles, tumbling, knocked over, knocked off, toppled, topple, topples, toppling, tipped over, tips over, tip over, collapsed, collapse, collapses, collapsing]
     - id: collision
       en: collision
       ja: [衝突, 衝突した, 衝突して, 衝突してしまった, ぶつかった, ぶつかって, ぶつかる, ぶつかってしまった, ぶつけた, ぶつけて, ぶつけてしまった, 激突]
@@ -231,22 +276,53 @@ categories:
       en_aliases: [video, videos, footage, visual, visually, visuals, appearance]
 
   object:
+    # shapes = the target object (ADR-0021 D-3, D-11); the bare 球 is not a surface
     - id: box
       en: box
       ja: [箱, ボックス, 直方体, ブロック]
       en_aliases: [box, boxes, cuboid, crate, block, blocks]
+      entities: [object_box]
     - id: cube
       en: cube
       ja: [立方体, キューブ]
       en_aliases: [cube, cubes]
+      entities: [object_box]
     - id: cylinder
       en: cylinder
       ja: [円柱, 円筒, シリンダ, シリンダー]
       en_aliases: [cylinder, cylinders, cylindrical]
+      entities: [object_cylinder]
     - id: sphere
       en: sphere
       ja: [球体, 球形, ボール]
       en_aliases: [sphere, spheres, ball, balls, spherical]
+      entities: [object_sphere]
+    - id: capsule
+      en: capsule
+      ja: [カプセル]
+      en_aliases: [capsule, capsules, pill]
+      entities: [object_capsule]
+    - id: ellipsoid
+      en: ellipsoid
+      ja: [楕円体, 楕円球, 卵形]
+      en_aliases: [ellipsoid, ellipsoids, egg-shaped, oval]
+      entities: [object_ellipsoid]
+    # environment parts (ADR-0021 D-3, D-11): each one is a filter of its own
+    - id: bin
+      en: bin
+      ja: [ビン]
+      en_aliases: [bin, bins, tote]
+      entities: [bin]
+    - id: shelf
+      en: shelf
+      ja: [棚]
+      en_aliases: [shelf, shelves, rack]
+      entities: [shelf_board]
+    - id: obstacle
+      en: obstacle
+      ja: [障害物]
+      en_aliases: [obstacle, obstacles]
+      entities: [obstacle_1, obstacle_2]
     - id: table
       en: table
       ja: [テーブル, 机]
@@ -265,8 +341,8 @@ categories:
       en_aliases: [floor, ground]
     - id: container
       en: container
-      ja: [容器, トレイ, ビン]
-      en_aliases: [container, tray, bin]
+      ja: [容器, トレイ]
+      en_aliases: [container, tray]
     - id: bottle
       en: bottle
       ja: [ボトル, 瓶, びん]
@@ -293,6 +369,38 @@ categories:
       en: rubber
       ja: [ゴム, ゴム製]
       en_aliases: [rubber]
+    - id: cardboard   # "段ボール" must never read as the sphere surface ボール (lexical only)
+      en: cardboard
+      ja: [段ボール, ダンボール]
+      en_aliases: [cardboard]
+    # compound stop-surfaces (task P6-RV): a machine part or idiom that contains a shape, part or
+    # task word is lexical only (the longer surface wins), like 段ボール above. Known false
+    # positives left on purpose (open-ended families, recorded in the P6-RV report): "oval
+    # trajectory / path / orbit" -> object_ellipsoid, "block diagram" / "building block" ->
+    # object_box, "spice rack" / "server rack" -> shelf_board, "trash bin" stays the bin part.
+    - id: ball_bearing
+      en: ball bearing
+      ja: [ボールベアリング, 玉軸受]
+      en_aliases: [ball bearing, ball bearings]
+    - id: ball_screw
+      en: ball screw
+      ja: [ボールねじ, ボールネジ]
+      en_aliases: [ball screw, ball screws]
+    - id: ball_joint
+      en: ball joint
+      ja: [ボールジョイント]
+      en_aliases: [ball joint, ball joints]
+    - id: shelf_life
+      en: shelf life
+      en_aliases: [shelf life]
+    - id: rack_and_pinion
+      en: rack and pinion
+      ja: [ラックアンドピニオン, ラック&ピニオン]
+      en_aliases: [rack and pinion, rack & pinion]
+    - id: stack_overflow
+      en: stack overflow
+      ja: [スタックオーバーフロー]
+      en_aliases: [stack overflow]
     - id: glass
       en: glass
       ja: [ガラス]
@@ -337,3 +445,12 @@ categories:
       en: smooth
       ja: [滑らか, なめらか]
       en_aliases: [smooth, smoothly]
+    # controller styles (ADR-0021 D-5, D-11): lexical only; `nominal` is never narrated
+    - id: cautious
+      en: cautious
+      ja: [慎重, 慎重な]
+      en_aliases: [cautious, cautiously]
+    - id: aggressive
+      en: aggressive
+      ja: [攻撃的, アグレッシブ]
+      en_aliases: [aggressive, aggressively]

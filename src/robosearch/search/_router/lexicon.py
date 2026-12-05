@@ -59,17 +59,45 @@ class Lexicon:
         self._items: Final = tuple(items)
 
     def scan(self, text: str) -> tuple[Mention, ...]:
-        """Non-overlapping mentions in text order (longest surface wins an overlap)."""
+        """Non-overlapping mentions in text order (longest surface wins an overlap).
+
+        A hit inside one of its entry's ``stop_contexts`` is no mention and leaves its characters
+        free, as if the surface did not exist ("押す力" is not the push task).
+        """
         if not text:
             return ()
         taken = Mask(len(text))
+        stops: dict[tuple[GlossaryCategory, str], tuple[tuple[int, int], ...]] = {}
         found: list[Mention] = []
         for surface, category, entry in self._items:  # already longest-first
             for start in find_literal(text, surface):
                 end = start + len(surface)
                 if taken.any(start, end):
                     continue
+                if entry.stop_contexts and _inside_stop(text, start, end, category, entry, stops):
+                    continue
                 taken.set(start, end)
                 found.append(Mention(start, end, category, entry))
         found.sort(key=lambda m: m.start)
         return tuple(found)
+
+
+def _inside_stop(
+    text: str,
+    start: int,
+    end: int,
+    category: GlossaryCategory,
+    entry: GlossaryEntry,
+    cache: dict[tuple[GlossaryCategory, str], tuple[tuple[int, int], ...]],
+) -> bool:
+    """``text[start:end]`` overlaps an occurrence of a stop context of ``entry``."""
+    key = (category, entry.id)
+    spans = cache.get(key)
+    if spans is None:
+        spans = tuple(
+            (pos, pos + len(context))
+            for context in entry.stop_contexts
+            for pos in find_literal(text, context)
+        )
+        cache[key] = spans
+    return any(lo < end and start < hi for lo, hi in spans)

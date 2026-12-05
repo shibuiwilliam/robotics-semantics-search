@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictStr, model
 
 __all__ = [
     "DESCRIPTOR_DIR",
+    "OBJECT_SHAPES",
+    "ObjectShape",
     "ObjectSpec",
     "RobotDescriptor",
     "SourceModel",
@@ -29,6 +31,14 @@ __all__ = [
 ]
 
 _NAME = r"^[A-Za-z_][A-Za-z0-9_]*$"
+
+type ObjectShape = Literal["box", "cylinder", "sphere", "capsule", "ellipsoid"]
+"""Target-object shapes (ADR-0021 D-3). The descriptor YAMLs list only the two template bodies
+(``box``, ``cylinder``); the other shapes exist only as in-memory :class:`ObjectSpec` values built
+for a scenario layout (``sim._mjcf.scenario_parts.scenario_descriptor``)."""
+
+OBJECT_SHAPES: Final[tuple[str, ...]] = ("box", "cylinder", "sphere", "capsule", "ellipsoid")
+"""The values of :data:`ObjectShape`, in library order."""
 
 
 def repo_root() -> Path:
@@ -63,7 +73,7 @@ class ObjectSpec(_Frozen):
     body: StrictStr = Field(pattern=_NAME)
     joint: StrictStr = Field(pattern=_NAME)
     geom: StrictStr = Field(pattern=_NAME)
-    shape: Literal["cylinder", "box"]
+    shape: ObjectShape
     home_pos_m: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 
 
@@ -102,7 +112,7 @@ class RobotDescriptor(_Frozen):
     floor_geom: StrictStr
     table_geom: StrictStr
     table_top_z_m: FiniteFloat
-    objects: dict[Literal["cylinder", "box"], ObjectSpec]
+    objects: dict[ObjectShape, ObjectSpec]
     home_keyframe: StrictStr
     home_arm_qpos: tuple[FiniteFloat, ...]
 

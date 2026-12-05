@@ -70,7 +70,7 @@ all-zero rows (never NaN); a NaN state propagates into the affected channels but
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
@@ -313,6 +313,9 @@ class CanonicalRecorder:
             pinch it); ``None`` treats every listed object as the target.
         collision: thresholds of the shared collision classifier; default = the embodiment's
             controller config (``outcome.collision_force_n`` / ``top_contact_normal_z``).
+        other_object_bodies: further bodies whose subtree geoms are ``OTHER_OBJECT`` (the
+            environment parts of a scenario scene, ``ScenarioLayout.part_bodies``; ADR-0021
+            D-2); passed to ``classify_geoms``. The default ``()`` is the legacy classification.
 
     Raises:
         ValueError: ``n_steps < 1``, a non-elliptic cone, a name missing from the model, or an arm
@@ -329,6 +332,7 @@ class CanonicalRecorder:
         *,
         target_object: str | None = None,
         collision: CollisionPolicy | None = None,
+        other_object_bodies: Collection[str] = (),
     ) -> None:
         if isinstance(n_steps, bool) or n_steps < 1:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise ValueError(f"n_steps must be >= 1, got {n_steps!r}")
@@ -366,7 +370,13 @@ class CanonicalRecorder:
                     return False
                 body = int(parent[body])
 
-        classes = classify_geoms(model, descriptor, target_object)
+        classes = (
+            classify_geoms(
+                model, descriptor, target_object, other_object_bodies=other_object_bodies
+            )
+            if other_object_bodies
+            else classify_geoms(model, descriptor, target_object)
+        )
         self._geom_class = classes.geom_class
         self._geom_body = classes.geom_body
         self._adjacent = classes.adjacent

@@ -16,6 +16,11 @@ Any step may carry a :class:`Pulse` (a disturbance force on the target object ap
 ``data.xfrc_applied``). Embodiment specifics (names, gains, geometry, thresholds) come from the
 robot descriptor and :class:`~robosearch.sim.controllers.config.ControllerConfig`.
 
+Scenario episodes (ADR-0021 D-2) pass a :class:`~robosearch.sim.controllers.tasks.SceneTask`
+(``scene=``): its environment part bodies are classified ``OTHER_OBJECT`` by the outcome monitor
+and the scene-place / push programs read their place target and thresholds from it. ``scene=None``
+(every legacy episode) is the unchanged code path.
+
 Randomness: every random quantity is drawn from the ``rng`` passed to ``reset`` (never a global
 generator): program jitter first, then one ``standard_normal`` draw per control step for the
 command-noise AR(1) filters, so a trajectory is a pure function of ``(params, seed)``.
@@ -36,6 +41,7 @@ from robosearch.sim.controllers.base import ControllerParams, MjData, MjModel, O
 from robosearch.sim.controllers.config import ControllerConfig
 from robosearch.sim.controllers.ik import DifferentialIK, rotation_error
 from robosearch.sim.controllers.outcomes import Goal, OutcomeMonitor
+from robosearch.sim.controllers.tasks import SceneTask
 from robosearch.sim.robot_descriptor import RobotDescriptor
 
 mj = import_mujoco()
@@ -118,11 +124,14 @@ class ProgramController(ABC):
         cfg: ControllerConfig,
         params: ControllerParams,
         rng: np.random.Generator | None = None,
+        *,
+        scene: SceneTask | None = None,
     ) -> None:
         self._desc = desc
         self._cfg = cfg
         self._params = params
         self._rng = rng
+        self._scene = scene
         self._bound = False
         self._phase = "init"
         self._resolved: dict[str, JsonValue] = {}
@@ -136,6 +145,21 @@ class ProgramController(ABC):
     @property
     def params(self) -> ControllerParams:
         return self._params
+
+    @property
+    def descriptor(self) -> RobotDescriptor:
+        return self._desc
+
+    @property
+    def scene(self) -> SceneTask | None:
+        """Scene facts of a scenario episode (``None`` for a legacy episode)."""
+        return self._scene
+
+    def require_scene(self) -> SceneTask:
+        """:attr:`scene`, or ``ValueError`` for a program that needs one."""
+        if self._scene is None:
+            raise ValueError(f"{self.task_type} needs scene facts (make_controller(..., scene=))")
+        return self._scene
 
     @property
     def controller_id(self) -> str:
@@ -174,6 +198,10 @@ class ProgramController(ABC):
     def build_program(self, ctx: ProgramContext) -> tuple[list[Step], Goal]:
         """Return the step list and the success goal for this episode."""
 
+    def tool_rotation(self, tool_down: Vec) -> Vec:
+        """Desired world <- tool-site rotation for the whole episode (default: tool down)."""
+        return tool_down
+
     def program_summary(self) -> dict[str, JsonValue]:
         """Resolved random quantities recorded in ``controller_params``.
 
@@ -206,7 +234,9 @@ class ProgramController(ABC):
             cfg.ik,
             np.asarray(desc.home_arm_qpos, dtype=np.float64),
         )
-        self._r_des: Vec = np.asarray(cfg.tool_down_rotation, dtype=np.float64).reshape(3, 3)
+        self._r_des: Vec = self.tool_rotation(
+            np.asarray(cfg.tool_down_rotation, dtype=np.float64).reshape(3, 3)
+        )
         obj_spec = desc.objects[self._params.target_object]
         self._obj_body = int(model.body(obj_spec.body).id)
 
@@ -215,7 +245,10 @@ class ProgramController(ABC):
         obj_pos = np.asarray(data.xpos[self._obj_body], dtype=np.float64).copy()
 
         self._program, goal = self.build_program(ProgramContext(obj_pos, ee_pos, gen))
-        self._monitor = OutcomeMonitor(model, desc, self._params.target_object, goal, cfg.outcome)
+        parts = () if self._scene is None else self._scene.part_bodies
+        self._monitor = OutcomeMonitor(
+            model, desc, self._params.target_object, goal, cfg.outcome, other_object_bodies=parts
+        )
         self._monitor.reset(data)
 
         self._q_cmd: Vec = self._ik.joint_positions(data)

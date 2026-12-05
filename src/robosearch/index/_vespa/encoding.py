@@ -30,7 +30,15 @@ from robosearch.index._local.hydrate import build_document
 from robosearch.index._local.text import analyze_sax, analyze_text, japanese_field_text
 from robosearch.schemas import FilterKind, SegmentDocument, SegmentVectors
 
-from .layout import LEXICAL_FIELD_NAMES, SAX_LEXICAL_FIELDS, VECTOR_FIELD_NAMES, column_name
+from .layout import (
+    LEXICAL_FIELD_NAMES,
+    LIST_FILTER_ATTRIBUTES,
+    SAX_LEXICAL_FIELDS,
+    VECTOR_FIELD_NAMES,
+    column_name,
+)
+
+_ENTITY_ATTRIBUTE: Final[str] = LIST_FILTER_ATTRIBUTES["mjcf_entities"]
 
 __all__ = [
     "MAX_INDEX_FIELD_CHARS",
@@ -120,6 +128,7 @@ class PreparedDocument:
 
     segment_id: str
     row: tuple[ColumnValue, ...]  # FILTER_COLUMNS order
+    entities: tuple[str, ...]  # distinct mjcf_entities, first occurrence order
     lexical: Mapping[str, _Lexical]
     events: str
     vectors: Mapping[str, F16Array | None]  # the manifest's vector fields
@@ -188,6 +197,9 @@ def prepare_document(doc: SegmentDocument, dims: Mapping[str, int]) -> PreparedD
     for column, value in zip(FILTER_COLUMNS, row, strict=True):
         if isinstance(value, str) and not server_holds(value):
             raise RejectedDocument(f"{sid}: {column.path} holds characters the server refuses")
+    entities = tuple(dict.fromkeys(doc.mjcf_entities))
+    if not all(server_holds(name) for name in entities):
+        raise RejectedDocument(f"{sid}: mjcf_entities holds characters the server refuses")
     try:
         terms = _lexical_terms(doc)
         events = doc.event_sequence_tokens.split()
@@ -204,6 +216,7 @@ def prepare_document(doc: SegmentDocument, dims: Mapping[str, int]) -> PreparedD
     return PreparedDocument(
         segment_id=sid,
         row=row,
+        entities=entities,
         lexical=lexical,
         events=doc.event_sequence_tokens,
         vectors=vectors,
@@ -226,6 +239,7 @@ def document_fields(prepared: PreparedDocument, index_id: str) -> dict[str, Any]
             boost_num[name] = value
         fields[name] = value
         boost_cat[boost_label(name, value)] = 1.0
+    fields[_ENTITY_ATTRIBUTE] = list(prepared.entities)
     for name, lexical in prepared.lexical.items():
         fields[f"lex_{name}"] = lexical.text
         fields[f"tf_{name}"] = {"cells": lexical.tf}

@@ -510,6 +510,7 @@ def _check_view(scene: Scene, view: Any, expect: Mapping[str, Any], start: Any) 
             "actuator_force",
             "xpos",
             "xipos",
+            "xmat",
             "site_xpos",
             "site_xmat",
             "cvel",

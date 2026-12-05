@@ -85,6 +85,7 @@ from pydantic import ValidationError
 from robosearch import __version__
 from robosearch.schemas.ltr import RankingProfile
 from robosearch.schemas.physics import PhysicsBackend
+from robosearch.schemas.usecase import OutcomeRelation
 from robosearch.settings import (
     PROVIDER_TASKS,
     ProvidersConfigError,
@@ -97,7 +98,7 @@ from robosearch.settings import (
 if TYPE_CHECKING:
     from robosearch.ltr.promotion import LookSummary
     from robosearch.ltr.trainer import TrainerConfig
-    from robosearch.search.orchestrator import SearchResponse
+    from robosearch.search.orchestrator import SearchOrchestrator, SearchResponse
     from robosearch.sim.pass1_physics import Pass1Progress
 
 __all__ = ["app"]
@@ -805,6 +806,8 @@ _DEFAULT_INDEX_NAME: Final[str] = "default"  # == create_app's default; search/s
 _INDEX_MANIFEST_FILE: Final[str] = "index_manifest.json"
 _CAPTION_CHARS: Final[int] = 70
 _MAX_TOP_K: Final[int] = 200  # == robosearch.api.config.MAX_TOP_K
+_SEARCH_TOP_K: Final[int] = 10  # `search` without --top-k (and without a preset top_k)
+_MAX_PER_EPISODE: Final[int] = 1000  # == SearchRequest.max_per_episode upper bound
 
 
 def _scrub_text(text: str) -> str:
@@ -1278,6 +1281,72 @@ def _print_search_table(response: SearchResponse) -> None:
     typer.echo(f"legs: {_legs_summary(response)}")
 
 
+_USECASE_HELP: Final[str] = (
+    "Use-case preset (configs/search/usecases/<name>.yaml; ADR-0021). An option given "
+    "explicitly wins over the preset's value."
+)
+_MAX_PER_EPISODE_HELP: Final[str] = "Show at most this many segments per episode."
+_EXCLUDE_HELP: Final[str] = (
+    "Hide (or, with --include-same-episode, show) segments of the seed / example segment's "
+    "episode; default: the preset's, else shown."
+)
+_AXES_HELP: Final[str] = (
+    "(comma-separated and/or repeated; axes: robot_model, task_type, object, task_success, "
+    "friction_bin, mass_bin; an empty value means none and overrides the preset)"
+)
+
+
+def _print_notes(response: SearchResponse) -> None:
+    for note in response.notes:
+        typer.echo(f"note: {_scrub(note)}")
+
+
+def _usecase_errors() -> tuple[type[Exception], ...]:
+    """The request errors of presets and variation, reported as one ``error:`` line (exit 1)."""
+    from robosearch.search.orchestrator import ExampleSegmentNotFoundError, VariationError
+    from robosearch.search.usecases import UnknownUseCaseError, UseCaseConfigError
+
+    return (UnknownUseCaseError, UseCaseConfigError, VariationError, ExampleSegmentNotFoundError)
+
+
+def _check_effective_top_k(top_k: int) -> None:
+    """The cap of ``--top-k`` (``_MAX_TOP_K``) on the EFFECTIVE value: the option, else the
+    preset's, else the default; above it is one ``error:`` line (exit 1), the API's 422
+    ``top_k_out_of_range``. Read at call time (tests lower it)."""
+    if top_k > _MAX_TOP_K:
+        raise _fail(f"top_k_out_of_range: top_k must be in [1, {_MAX_TOP_K}], got {top_k}")
+
+
+def _similar_top_k(
+    orchestrator: SearchOrchestrator,
+    usecase: str | None,
+    *,
+    top_k: int | None,
+    profile: RankingProfile | None,
+) -> int:
+    """The effective ``top_k`` of ``similar`` (``SearchOrchestrator.similar_request``'s
+    precedence): the option, else the preset's, else the resolved profile's (option > preset's >
+    ``similar_to_segment.default_profile``). Raises ``UnknownUseCaseError`` for an unknown
+    preset."""
+    if top_k is not None:
+        return top_k
+    if usecase is not None:
+        preset = orchestrator.usecases.get(usecase)
+        if preset.top_k is not None:
+            return preset.top_k
+        if profile is None:
+            profile = preset.ranking_profile
+    profiles = orchestrator.profiles
+    return profiles.get(profile if profile is not None else profiles.similar.default_profile).top_k
+
+
+def _request_error(exc: Exception) -> str:
+    code = getattr(exc, "code", None)
+    if isinstance(exc, ValidationError):  # VariationRequest rules (duplicates, keep/vary overlap)
+        return "invalid_variation: " + "; ".join(str(e["msg"]) for e in exc.errors())
+    return f"{code}: {exc}" if isinstance(code, str) else str(exc)
+
+
 @app.command()
 @_guarded
 def search(
@@ -1286,19 +1355,41 @@ def search(
         str, typer.Option("--index-name", help="Index directory name under data/index/.")
     ] = _DEFAULT_INDEX_NAME,
     top_k: Annotated[
-        int, typer.Option("--top-k", min=1, max=_MAX_TOP_K, help="Results to show.")
-    ] = 10,
+        int | None,
+        typer.Option(
+            "--top-k",
+            min=1,
+            max=_MAX_TOP_K,
+            help=f"Results to show (default: the preset's top_k, else {_SEARCH_TOP_K}).",
+        ),
+    ] = None,
     profile: Annotated[
         RankingProfile | None,
         typer.Option(
-            "--profile", help="Ranking profile (default: the router's).", case_sensitive=False
+            "--profile",
+            help="Ranking profile (default: the preset's, else the router's).",
+            case_sensitive=False,
         ),
+    ] = None,
+    usecase: Annotated[str | None, typer.Option("--usecase", help=_USECASE_HELP)] = None,
+    max_per_episode: Annotated[
+        int | None,
+        typer.Option("--max-per-episode", min=1, max=_MAX_PER_EPISODE, help=_MAX_PER_EPISODE_HELP),
+    ] = None,
+    exclude_same_episode: Annotated[
+        bool | None,
+        typer.Option("--exclude-same-episode/--include-same-episode", help=_EXCLUDE_HELP),
     ] = None,
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the full search result as JSON on stdout.")
     ] = False,
 ) -> None:
-    """Search an index: routes the query, recalls, fuses and prints the ranked segments."""
+    """Search an index: routes the query, recalls, fuses and prints the ranked segments.
+
+    Without --usecase, --max-per-episode and --exclude-same-episode the query runs exactly as
+    before; with any of them it runs as an API ``SearchRequest`` (ADR-0021 D-9 precedence:
+    option > preset > default).
+    """
     from robosearch.api.state import build_default_services
     from robosearch.schemas import ManifestMismatchError
 
@@ -1311,16 +1402,174 @@ def search(
     except ManifestMismatchError as exc:
         raise _fail(_rebuild_hint(exc)) from exc
     _heavy_job_notice("search", None, settings)  # the embedders load their models on first use
+    shaped = usecase is not None or max_per_episode is not None or exclude_same_episode is not None
     try:
-        response = services.orchestrator.search(query, top_k=top_k, profile=profile)
+        orchestrator = services.orchestrator
+        if not shaped:
+            k = _SEARCH_TOP_K if top_k is None else top_k
+            response = orchestrator.search(query, top_k=k, profile=profile)
+        else:
+            from robosearch.schemas import SearchRequest
+
+            payload: dict[str, object] = {"text": query}
+            if usecase is not None:
+                payload["usecase"] = usecase
+            preset_top_k = None if usecase is None else orchestrator.usecases.get(usecase).top_k
+            if top_k is not None:
+                payload["top_k"] = top_k
+            elif preset_top_k is None:
+                payload["top_k"] = _SEARCH_TOP_K
+            else:
+                _check_effective_top_k(preset_top_k)  # the preset's top_k (search_request's)
+            if profile is not None:
+                payload["ranking_profile"] = profile
+            if max_per_episode is not None:
+                payload["max_per_episode"] = max_per_episode
+            if exclude_same_episode is not None:
+                payload["exclude_same_episode"] = exclude_same_episode
+            response = orchestrator.search_request(SearchRequest.model_validate(payload))
     except ManifestMismatchError as exc:
         raise _fail(_rebuild_hint(exc)) from exc
+    except _usecase_errors() as exc:
+        raise _fail(_request_error(exc)) from exc
     finally:
         services.close()
     if as_json:
         _echo_json(_search_payload(response, name))
     else:
         _print_search_table(response)
+        if shaped:
+            _print_notes(response)
+
+
+def _axes_option(values: list[str] | None, option: str) -> tuple[str, ...] | None:
+    """``--keep`` / ``--vary``: ``None`` when absent; comma-separated and repeated values combine,
+    empty items are skipped (``--keep ""`` = given and empty). An unknown axis is a usage error."""
+    from robosearch.schemas import VariationAxis
+
+    if values is None:
+        return None
+    known = {a.value for a in VariationAxis}
+    out: list[str] = []
+    for value in values:
+        for item in (part.strip() for part in value.split(",")):
+            if not item:
+                continue
+            if item not in known:
+                raise _usage_exit(
+                    f"invalid value for {option}: unknown axis {item!r} "
+                    f"(axes: {', '.join(a.value for a in VariationAxis)})"
+                )
+            out.append(item)
+    return tuple(out)
+
+
+@app.command()
+@_guarded
+def similar(
+    segment_id: Annotated[
+        str, typer.Argument(help="Seed segment id (<episode_id>:<segment_type>:<nnnn>).")
+    ],
+    keep: Annotated[
+        list[str] | None,
+        typer.Option("--keep", help=f"Axes every hit shares with the seed {_AXES_HELP}."),
+    ] = None,
+    vary: Annotated[
+        list[str] | None,
+        typer.Option("--vary", help=f"Axes every hit differs from the seed on {_AXES_HELP}."),
+    ] = None,
+    outcome: Annotated[
+        OutcomeRelation | None,
+        typer.Option(
+            "--outcome",
+            case_sensitive=False,
+            help="Task outcome relative to the seed (default: the preset's, else any).",
+        ),
+    ] = None,
+    usecase: Annotated[str | None, typer.Option("--usecase", help=_USECASE_HELP)] = None,
+    max_per_episode: Annotated[
+        int | None,
+        typer.Option("--max-per-episode", min=1, max=_MAX_PER_EPISODE, help=_MAX_PER_EPISODE_HELP),
+    ] = None,
+    exclude_same_episode: Annotated[
+        bool | None,
+        typer.Option("--exclude-same-episode/--include-same-episode", help=_EXCLUDE_HELP),
+    ] = None,
+    index_name: Annotated[
+        str, typer.Option("--index-name", help="Index directory name under data/index/.")
+    ] = _DEFAULT_INDEX_NAME,
+    top_k: Annotated[
+        int | None,
+        typer.Option(
+            "--top-k",
+            min=1,
+            max=_MAX_TOP_K,
+            help="Results to show (default: the preset's top_k, else the profile's).",
+        ),
+    ] = None,
+    profile: Annotated[
+        RankingProfile | None,
+        typer.Option(
+            "--profile",
+            help="Ranking profile (default: the preset's, else scene_discovery).",
+            case_sensitive=False,
+        ),
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the full search result as JSON on stdout.")
+    ] = False,
+) -> None:
+    """Segments similar to a stored seed segment, optionally varied (GET /v1/similar).
+
+    Every hit equals the seed on the --keep axes, differs on the --vary axes and relates to
+    its task outcome as --outcome says; the seed segment itself is never shown (ADR-0021).
+    """
+    from robosearch.api.state import build_default_services
+    from robosearch.schemas import ManifestMismatchError
+
+    keep_axes = _axes_option(keep, "--keep")
+    vary_axes = _axes_option(vary, "--vary")
+    settings = get_settings()
+    name = _checked_name(index_name, "index name")
+    try:
+        services = build_default_services(settings, index_name=name)
+    except FileNotFoundError as exc:
+        raise _fail(_missing_index_message(settings, name)) from exc
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    _heavy_job_notice("similar", None, settings)
+    try:
+        _check_effective_top_k(
+            _similar_top_k(services.orchestrator, usecase, top_k=top_k, profile=profile)
+        )
+        response = services.orchestrator.similar_request(
+            segment_id,
+            usecase=usecase,
+            keep=keep_axes,
+            vary=vary_axes,
+            outcome=outcome,
+            top_k=top_k,
+            profile=profile,
+            max_per_episode=max_per_episode,
+            exclude_same_episode=exclude_same_episode,
+        )
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    except ValidationError as exc:
+        if exc.title != "VariationRequest":
+            raise
+        raise _fail(_request_error(exc)) from exc
+    except _usecase_errors() as exc:
+        raise _fail(_request_error(exc)) from exc
+    finally:
+        services.close()
+    if as_json:
+        payload = _search_payload(response, name)
+        payload["seed_segment_id"] = segment_id
+        _echo_json(payload)
+    else:
+        _print_search_table(response)
+        _print_notes(response)
 
 
 # --------------------------------------------------------------------------- train-ts

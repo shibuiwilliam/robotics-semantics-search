@@ -79,6 +79,7 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         IndexManifest,
         LogPosition,
         LTRFeatureVector,
+        OutcomeRelation,
         ParsedSearchPlan,
         PhysicsBackend,
         PhysicsEventType,
@@ -89,6 +90,7 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         RankingProfile,
         RecallChannel,
         RecallRequest,
+        ResultShaping,
         ScoredId,
         SearchHit,
         SearchRequest,
@@ -101,6 +103,10 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         StorageURIs,
         TimedPhysicsEvent,
         TimeInterval,
+        UseCaseExample,
+        UseCasePreset,
+        VariationAxis,
+        VariationRequest,
         VectorFieldManifest,
         VectorQuery,
         assignment_bucket,
@@ -154,6 +160,7 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
     event_id = "0123456789abcdef0123456789abcdef"
     shown = ImpressionItem(segment_id="seg-1", episode_id=EPISODE_ID, rank=1)
     bucket = assignment_bucket("0123456789ab", "q-1")
+    example_query = UseCaseExample(en="UR5e stacking boxes", ja="UR5eで箱を積む")
     instances: list[BaseModel] = [
         FeedbackSubmission(
             event_id=event_id,
@@ -286,6 +293,29 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
             plan=plan,
             vector_key=QueryVectorKey.text_to_text_emb,
             vector=(0.1, 0.2),
+        ),
+        VariationRequest(
+            keep=(VariationAxis.robot_model, VariationAxis.task_type),
+            vary=(VariationAxis.object_entity,),
+            outcome=OutcomeRelation.opposite,
+        ),
+        ResultShaping(max_per_episode=2, exclude_same_episode=True),
+        example_query,
+        UseCasePreset(
+            name="device_recall",
+            description="a robot recalls past cases like its current segment",
+            ranking_profile=RankingProfile.sim_config_match,
+            default_filters=(RangeFilter(field="mjcf_entities", eq="object_box"),),
+            top_k=10,
+            mmr_lambda=0.6,
+            max_per_episode=1,
+            exclude_same_episode=True,
+            keep=(VariationAxis.robot_model, VariationAxis.task_type),
+            outcome=OutcomeRelation.same,
+            example_queries=(
+                example_query,
+                UseCaseExample(en="Franka push and slide", ja="Frankaで押して滑らせる"),
+            ),
         ),
     ]
     return {type(m): m for m in instances}

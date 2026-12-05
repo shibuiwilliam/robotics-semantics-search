@@ -51,6 +51,19 @@ episode record (minus ``mjcf_uri``, rebuilt from the lake paths so the file is r
 presence is the per-episode commit marker, which is what lets a resumed run recover finished
 episodes without re-simulating (:func:`load_committed`).
 
+Scenario corpora (ADR-0021 D-2 to D-6; ``Pass1Config.is_scenario_corpus``). The scenario context
+(specs and library) is loaded once per process and corpus (:func:`scenario_context`; the object
+library's ``shape_volume_m3`` is the single volume source of the mass resolution). Per episode:
+``ScenarioContext.resolve(job.params)`` -> ``plan_layout`` (layout stream of the episode seed) ->
+``build_scene(..., layout=...)``; the controllers, the outcome monitor and the canonical recorder
+get the layout's descriptor (``scenario_descriptor``) and its part bodies (``OTHER_OBJECT``).
+``place_direction_rad`` follows the pick-and-place side rule: it is the world angle for a target
+starting at ``y >= 0`` and is mirrored (``-angle``) for a target starting at ``y < 0``. A
+scenario episode adds the D-4 keys (``ResolvedScenario.controller_params()`` plus
+``place_height_m`` for bin, shelf and stack) to ``controller_params`` and a top-level ``scenario``
+block (resolved parameters and the layout) to ``ground_truth.json``. A legacy corpus takes exactly
+the pre-Phase-6 path (no scenario key anywhere).
+
 Only a missing object (``FileNotFoundError``) or unusable content (torn JSON, another run) means
 "not committed". Every other storage error propagates and fails the shard: reading it as "not
 committed" would delete a finished episode's commit markers and simulate it again. Presence is
@@ -64,7 +77,7 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, cast
+from typing import Any, Final, cast, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -80,6 +93,13 @@ from robosearch.schemas.physics import (
 from robosearch.schemas.uri import is_local, local_path_from_uri
 from robosearch.sim import _engine, import_mujoco
 from robosearch.sim._mjcf.params import RUNTIME_PARAM_KEYS
+from robosearch.sim._mjcf.scenario_parts import (
+    ScenarioLayout,
+    load_object_library,
+    plan_layout,
+    scenario_descriptor,
+    shape_volume_m3,
+)
 from robosearch.sim._pass1.config import (
     PASS1_LAYOUT_VERSION,
     Pass1Config,
@@ -95,9 +115,21 @@ from robosearch.sim.controllers import (
     diverged,
     make_controller,
 )
+from robosearch.sim.controllers.tasks import SceneTask, load_task_library
 from robosearch.sim.mjcf_builder import BuiltScene, SceneParams, build_scene, load_model
-from robosearch.sim.robot_descriptor import RobotDescriptor, load_robot_descriptor
+from robosearch.sim.robot_descriptor import (
+    ObjectShape,
+    RobotDescriptor,
+    load_robot_descriptor,
+)
 from robosearch.sim.sampler import ParamValue
+from robosearch.sim.scenario import (
+    SCENARIO_SHAPES,
+    ResolvedScenario,
+    ScenarioContext,
+    load_scenario_context,
+    load_scenario_library,
+)
 from robosearch.storage.lake_paths import LakePaths
 from robosearch.storage.uri import ZARR_MARKER, join, read_bytes, size, write_bytes
 from robosearch.storage.zarr_store import EpisodeArrays, sweep_temp_entries, write_episode
@@ -109,12 +141,15 @@ __all__ = [
     "EpisodeResult",
     "JobScene",
     "PhysicsBackendConflictError",
+    "ScenarioEpisode",
     "StepBuffers",
     "committed_backend",
     "compile_job_scene",
     "load_committed",
+    "plan_episode_layout",
     "refuse_other_backend",
     "run_episode",
+    "scenario_context",
 ]
 
 mj: Any = import_mujoco()
@@ -342,14 +377,17 @@ def _ground_truth(
     n_steps: int,  # physics steps taken (rows = n_steps + 1)
     controller_params: dict[str, JsonValue],
     provenance: PhysicsProvenance | None,
+    scenario: ScenarioEpisode | None = None,
 ) -> dict[str, JsonValue]:
     episode = record.model_dump(mode="json")
     episode.pop("mjcf_uri")  # rebuilt from the lake layout: keeps the file relocatable
-    physics: dict[str, JsonValue] = (
+    extra: dict[str, JsonValue] = (
         {} if provenance is None else {PHYSICS_BACKEND_KEY: provenance.to_json()}
     )
+    if scenario is not None:  # ADR-0021 D-3: the one extra top-level key of a scenario episode
+        extra["scenario"] = _json_safe(scenario.ground_truth_block())
     return {
-        **physics,
+        **extra,
         "schema": GROUND_TRUTH_SCHEMA,
         "pass1_layout_version": PASS1_LAYOUT_VERSION,
         "episode_id": job.episode_id,
@@ -382,8 +420,45 @@ def _ground_truth(
 
 # ------------------------------------------------------------------------- the job's scene
 @dataclass(frozen=True)
+class ScenarioEpisode:
+    """The scenario side of one episode (ADR-0021): resolution, layout and their records."""
+
+    resolved: ResolvedScenario
+    layout: ScenarioLayout
+    place_direction_world_rad: float | None  # after the side rule (module docstring)
+
+    def scene_task(self) -> SceneTask:
+        """Scene facts for the controller (thresholds from ``tasks.yaml``)."""
+        return SceneTask.from_layout(
+            self.layout,
+            load_task_library(),
+            push_direction_rad=self.resolved.push_direction_rad,
+            push_distance_m=self.resolved.push_distance_m,
+        )
+
+    def controller_params(self) -> dict[str, JsonValue]:
+        """The D-4 ``controller_params`` keys (``place_height_m`` from the layout)."""
+        out = self.resolved.controller_params()
+        if self.layout.place_height_m is not None:
+            out["place_height_m"] = float(self.layout.place_height_m)
+        return out
+
+    def ground_truth_block(self) -> dict[str, object]:
+        """The ``scenario`` block of ``ground_truth.json`` (D-3)."""
+        return {
+            "resolved": self.resolved.model_dump(mode="json", exclude={"params"}),
+            "place_direction_world_rad": self.place_direction_world_rad,
+            "layout": self.layout.model_dump(mode="json"),
+        }
+
+
+@dataclass(frozen=True)
 class JobScene:
-    """The compiled scene of one job, exactly as the episode simulates it."""
+    """The compiled scene of one job, exactly as the episode simulates it.
+
+    ``desc`` is the robot descriptor the controller, the monitor and the recorder use (for a
+    scenario episode the in-memory one whose ``objects`` holds exactly the layout's target).
+    """
 
     controller_params: ControllerParams
     scene_params: SceneParams
@@ -392,22 +467,95 @@ class JobScene:
     built: BuiltScene
     desc: RobotDescriptor
     model: Any  # compiled mujoco.MjModel with the runtime servo scales applied
+    scenario: ScenarioEpisode | None = None
+
+
+_SCENARIO_CONTEXTS: dict[str, ScenarioContext] = {}
+
+
+def scenario_context(config: Pass1Config) -> ScenarioContext:
+    """The scenario context of a scenario corpus, loaded once per process and config.
+
+    ``load_scenario_context`` validates the specs; its library is replaced by one whose shape
+    volumes come from the object library (``shape_volume_m3``, the single volume source).
+
+    Raises:
+        ValueError: a legacy config or an invalid scenario spec / library.
+    """
+    key = config.model_dump_json()
+    ctx = _SCENARIO_CONTEXTS.get(key)
+    if ctx is None:
+        base = load_scenario_context(config)
+        volumes = {s: shape_volume_m3(_shape(s)) for s in SCENARIO_SHAPES}
+        library = load_scenario_library(shape_volumes_m3=volumes)
+        ctx = base.model_copy(update={"library": library})
+        _SCENARIO_CONTEXTS.clear()  # one corpus per worker process
+        _SCENARIO_CONTEXTS[key] = ctx
+    return ctx
+
+
+def _shape(name: str) -> ObjectShape:
+    if name not in get_args(ObjectShape.__value__):
+        raise ValueError(f"unknown object shape {name!r}")
+    return cast("ObjectShape", name)
+
+
+def plan_episode_layout(resolved: ResolvedScenario, episode_seed: int) -> ScenarioEpisode:
+    """The layout of one resolved scenario episode (pure; see the module docstring).
+
+    Raises:
+        LayoutError: the parameters admit no layout (scenario specs are tuned so that this
+            never happens over their ranges; ``tests/unit/sim/test_scenario_episode.py``).
+    """
+    shape = _shape(resolved.target_object)
+    direction = resolved.place_direction_rad
+    if direction is not None:
+        slot = load_object_library().shapes[shape].slot
+        start_y = load_robot_descriptor(resolved.robot_model).objects[slot].home_pos_m[1]
+        if start_y < 0.0:
+            direction = -direction
+    layout = plan_layout(
+        resolved.robot_model,
+        target_shape=shape,
+        episode_seed=episode_seed,
+        place_target=resolved.place_target,
+        place_offset_m=resolved.place_offset_m,
+        place_direction_rad=direction,
+        shelf_height_m=resolved.shelf_height_m,
+        n_stack_base=resolved.n_stack_base or 0,
+        n_distractors=resolved.n_distractors,
+        n_obstacles=resolved.n_obstacles,
+    )
+    return ScenarioEpisode(resolved=resolved, layout=layout, place_direction_world_rad=direction)
 
 
 def compile_job_scene(job: EpisodeJob, config: Pass1Config) -> JobScene:
     """Build and compile ``job``'s scene (also what the engine preflight asks about).
 
+    A scenario corpus resolves the job's row first and builds the scene of its layout.
+
     Raises:
         ValueError: invalid sampled parameters, or the built scene's timestep differs from
             ``config.timestep_sec``.
+        LayoutError: a scenario row admits no layout.
     """
+    scenario: ScenarioEpisode | None = None
     params = job.params
+    if config.is_scenario_corpus:
+        resolved = scenario_context(config).resolve(params)
+        scenario = plan_episode_layout(resolved, job.seed)
+        params = resolved.params
     robot_model = str(params["robot_model"])
     controller_params, scene_params = _split_params(params)
     kp_scale = _scale(params, "controller_kp_scale")
     kd_scale = _scale(params, "controller_kd_scale")
 
-    built = build_scene(robot_model, scene_params, cameras=config.cameras)
+    if scenario is None:
+        built = build_scene(robot_model, scene_params, cameras=config.cameras)
+    else:
+        built = build_scene(
+            robot_model, scene_params, cameras=config.cameras, layout=scenario.layout
+        )
     model = load_model(built)
     if abs(float(model.opt.timestep) - config.timestep_sec) > 1e-12:
         raise ValueError(
@@ -415,7 +563,11 @@ def compile_job_scene(job: EpisodeJob, config: Pass1Config) -> JobScene:
         )
     desc = load_robot_descriptor(robot_model)
     _apply_servo_scales(model, desc, kp_scale, kd_scale)
-    return JobScene(controller_params, scene_params, kp_scale, kd_scale, built, desc, model)
+    if scenario is not None:
+        desc = scenario_descriptor(desc, scenario.layout)
+    return JobScene(
+        controller_params, scene_params, kp_scale, kd_scale, built, desc, model, scenario
+    )
 
 
 # ----------------------------------------------------------------------- one backend per file
@@ -523,11 +675,23 @@ def run_episode(
     scene = compile_job_scene(job, config)
     controller_params, scene_params = scene.controller_params, scene.scene_params
     built, desc, model = scene.built, scene.desc, scene.model
+    scenario = scene.scenario
 
-    factory: ControllerFactory = (
-        make_controller if controller_factory is None else controller_factory
-    )
-    controller = factory(robot_model, task_type, params)
+    if scenario is None:
+        factory: ControllerFactory = (
+            make_controller if controller_factory is None else controller_factory
+        )
+        controller = factory(robot_model, task_type, params)
+    elif controller_factory is None:
+        controller = make_controller(
+            robot_model,
+            task_type,
+            scenario.resolved.params,
+            desc=desc,
+            scene=scenario.scene_task(),
+        )
+    else:  # test seam: a scenario-unaware factory gets the resolved row
+        controller = controller_factory(robot_model, task_type, scenario.resolved.params)
     n_steps = max(1, round(controller.duration_sec / float(model.opt.timestep)))
     if config.max_steps is not None:
         n_steps = min(n_steps, config.max_steps)
@@ -541,10 +705,15 @@ def run_episode(
         nsensordata=int(model.nsensordata),
         nmocap=int(model.nmocap),
     )
-    # the builder removes the inactive object body; the recorder looks every listed object up
-    active = scene_params.object_shape
-    recorder_desc = desc.model_copy(update={"objects": {active: desc.objects[active]}})
-    recorder = CanonicalRecorder(model, recorder_desc, n_rows)
+    if scenario is None:
+        # the builder removes the inactive object body; the recorder looks every listed object up
+        active = scene_params.object_shape
+        recorder_desc = desc.model_copy(update={"objects": {active: desc.objects[active]}})
+        recorder = CanonicalRecorder(model, recorder_desc, n_rows)
+    else:  # the scenario descriptor lists exactly the target; parts are OTHER_OBJECT
+        recorder = CanonicalRecorder(
+            model, desc, n_rows, other_object_bodies=scenario.layout.part_bodies
+        )
     rng = np.random.default_rng(job.seed)
     with engine.open_episode(model) as episode_engine:
         loop = _step_loop(
@@ -593,6 +762,8 @@ def run_episode(
     ctrl_params["controller_kp_scale"] = scene.kp_scale
     ctrl_params["controller_kd_scale"] = scene.kd_scale
     ctrl_params["controller_configs_sha256"] = controller_configs_sha256()  # RV-1 B-3
+    if scenario is not None:  # ADR-0021 D-4 keys: scenario episodes only
+        ctrl_params.update(scenario.controller_params())
     if provenance is not None:
         ctrl_params[PHYSICS_BACKEND_KEY] = provenance.to_json()
 
@@ -650,6 +821,7 @@ def run_episode(
         n_steps=loop.steps,
         controller_params=ctrl_params,
         provenance=provenance,
+        scenario=scenario,
     )
     write_bytes(paths.ground_truth(episode_id), _canonical_json(truth))  # the commit marker
     return EpisodeResult(record=record, telemetry_bytes=_dir_bytes(telemetry_uri), recovered=False)

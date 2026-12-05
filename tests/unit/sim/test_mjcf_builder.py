@@ -962,7 +962,7 @@ def test_read_menagerie_head_layouts(tmp_path: Path) -> None:
         {"joint_damping_scale": math.nan},
         {"lighting_preset": "disco"},
         {"ctrl_mode": "teleport"},
-        {"object_shape": "sphere"},
+        {"object_shape": "torus"},
         {"unknown_parameter": 1.0},
     ],
 )

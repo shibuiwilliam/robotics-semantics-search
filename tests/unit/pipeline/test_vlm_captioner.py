@@ -834,3 +834,100 @@ def test_lake_keyframe_media_decodes_arbitrary_indices_in_order(tmp_path: Path) 
     )
     assert res.status == "accepted" and len(res.keyframe_times_sec) == 6
     assert set(res.keyframe_times_sec) <= set(ts.tolist())
+
+
+# ------------------------------------------- scenario facts in the recomputed template (P6-B1)
+SCENARIO_PARAMS: Final[dict[str, object]] = {
+    "material_class": "wood",
+    "controller_style": "cautious",
+    "target_object": "box",
+    "n_distractors": 0,
+}
+LEGACY_PARAMS: Final[dict[str, object]] = {  # what a legacy episode carries: no scenario keys
+    "target_object": "box",
+    "controller_kp_scale": 1.0,
+    "controller_configs_sha256": "0" * 64,
+}
+
+
+def scenario_template_en(
+    segment: SegmentDocument,
+    events: Sequence[TimedPhysicsEvent] = (),
+    controller_params: dict[str, object] | None = None,
+) -> str:
+    facts = CaptionFacts.from_segment(
+        segment, list(events) if events else None, controller_params=controller_params
+    )
+    return caption_segment(facts, language="en")
+
+
+def test_accepted_caption_keeps_the_scenario_material_and_style_words() -> None:
+    """Regression (P6-B2 follow-up): the recomputed template must carry the episode's
+    ``controller_params`` like the annotator's, so an accepted VLM caption keeps "wooden" and
+    "with a cautious controller" instead of silently reverting to the legacy wording."""
+    seg = make_segment()
+    events = timed((1.3, "CONTACT_START"))
+    res = caption_segment_with_vlm(
+        seg, events, FakeCaptioner(faithful), FakeMedia(timestamps()), config=CFG_ON,
+        controller_params=SCENARIO_PARAMS,
+    )  # fmt: skip
+    expected = scenario_template_en(seg, events, SCENARIO_PARAMS)
+    assert "wooden box" in expected and "with a cautious controller" in expected
+    assert res.status == "accepted" and res.vlm_text is not None
+    assert res.caption_en == f"{expected} {res.vlm_text}"
+    assert expected != template_en(seg, events)  # the scenario words really changed it
+
+
+def test_fallback_template_keeps_the_scenario_words() -> None:
+    seg = make_segment()
+    for media, cap in (
+        (FakeMedia(None), FakeCaptioner(_forbidden)),  # error: no video
+        (FakeMedia(timestamps()), FakeCaptioner(lambda r: "The arm collides with the table.")),
+    ):
+        res = caption_segment_with_vlm(
+            seg, [], cap, media, config=CFG_ON, controller_params=SCENARIO_PARAMS
+        )
+        assert res.status in ("error", "rejected")
+        assert res.caption_en == scenario_template_en(seg, (), SCENARIO_PARAMS)
+        assert res.caption_source is CaptionSource.template
+
+
+def test_batch_job_passes_controller_params_through() -> None:
+    seg = make_segment()
+    events = timed((1.3, "CONTACT_START"))
+    jobs = [
+        VlmJob(seg, events, controller_params=SCENARIO_PARAMS),
+        VlmJob(seg, events),
+    ]
+    report = caption_segments_with_vlm(
+        jobs, FakeCaptioner(faithful), FakeMedia(timestamps()), config=CFG_ON
+    )
+    scen, legacy = report.results
+    assert scen.status == legacy.status == "accepted"
+    expected = scenario_template_en(seg, events, SCENARIO_PARAMS)
+    assert scen.caption_en == f"{expected} {scen.vlm_text}"
+    assert legacy.caption_en == f"{template_en(seg, events)} {legacy.vlm_text}"
+
+
+@pytest.mark.parametrize("params", [None, {}, LEGACY_PARAMS])
+def test_legacy_controller_params_give_the_byte_identical_legacy_caption(
+    params: dict[str, object] | None,
+) -> None:
+    seg = make_segment()
+    events = timed((1.3, "CONTACT_START"), (2.1, "FORCE_SPIKE_Z"))
+    baseline = caption_segment_with_vlm(
+        seg, events, FakeCaptioner(faithful), FakeMedia(timestamps()), config=CFG_ON
+    )
+    res = caption_segment_with_vlm(
+        seg, events, FakeCaptioner(faithful), FakeMedia(timestamps()), config=CFG_ON,
+        controller_params=params,
+    )  # fmt: skip
+    assert res.caption_en.encode() == baseline.caption_en.encode()
+    assert res.caption_en == f"{template_en(seg, events)} {res.vlm_text}"
+    job_default = VlmJob(seg, events)
+    assert job_default.controller_params is None
+    (batch,) = caption_segments_with_vlm(
+        [VlmJob(seg, events, controller_params=params)],
+        FakeCaptioner(faithful), FakeMedia(timestamps()), config=CFG_ON,
+    ).results  # fmt: skip
+    assert batch.caption_en.encode() == baseline.caption_en.encode()

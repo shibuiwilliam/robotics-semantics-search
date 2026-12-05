@@ -78,7 +78,7 @@ Dims must exceed the number of concept axes of a field by 2 (text 3, video 1 eac
 
 | id | EN query / JA query | expected hits (and why) | hard negatives |
 | :--- | :--- | :--- | :--- |
-| `s1_heavy_box_drop` | Franka heavy box dropped with friction below 0.3 / フランカで摩擦が0.3以下で重い箱を落としたシーン | `S01E01:002` (only doc passing 5 filters + drop events + caption + vector); pool `S01E01:*` | twins `S01E02..E05` break one condition each (friction 0.3001, mass one ulp below the calibrated 0.65 kg heavy floor, UR5e, success); lookalike `S01E01:003` |
+| `s1_heavy_box_drop` | Franka heavy box dropped with friction below 0.3 / フランカで摩擦が0.3以下で重い箱を落としたシーン | `S01E01:002` (only doc passing 5 parameter filters + the `object_box` entity filter + drop events + caption + vector); pool `S01E01:*` | twins `S01E02..E05` break one condition each (friction 0.3001, mass one ulp below the calibrated 0.65 kg heavy floor, UR5e, success); lookalike `S01E01:003` |
 | `s2_force_spike_then_slip` | force spike immediately followed by tangential slip / 力覚スパイク直後に滑った | `S02E01/E02/E03/E07:002` (gaps 0/1/2/2, ordered) | gap = slop+1 `E04`, REVERSED twin `E05` (matches only unordered), wrong axis `E06`; 3-token chain only `E07` (per-gap A1) |
 | `s3_param_band` | mass between 1 and 3 kg and friction between 0.2 and 0.6 / 質量1〜3kg 摩擦0.2〜0.6 | `S03E01..E04:*` exactly on gte/lte bounds | `S03E05..E08:*` one ulp outside |
 | `s4_nms_windows` | tilted metal cylinder / 傾いた金属の円柱 | displayed after NMS: `S04E01:003, S04E02:000, S04E03:000, S04E04:001, S04E02:001, S04E01:000, S04E01:006` | collapsed: IoU 0.6 / 1/3 / 0.31 windows; IoU exactly 0.3 pair and cross-episode twins both survive |

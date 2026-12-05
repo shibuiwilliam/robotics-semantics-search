@@ -1,0 +1,67 @@
+# Scenario spec `shelf_place` (ADR-0021 D-2, D-5; loaded by sim/scenario.py). A plain SamplerSpec
+# (sim/sampler.py format) with task_type constant. Keys the scenario resolver consumes are
+# reserved (D-5) and removed before ControllerParams / SceneParams; surface_friction,
+# object_mass_kg, approach_speed_mps, lift_speed_mps, ik_gain_per_sec, controller_kp_scale and
+# controller_kd_scale must not be declared (derived from the material and style coordinates).
+# Parameter order = Sobol dimension order. Initial ranges by P6-A1; P6-A3 may retune them (D-13).
+description: "Scenario shelf_place: pick and place onto a shelf board"
+params:
+  # --- scenario identity (Pass1Config.robot_models replaces robot_model when it is set)
+  robot_model:
+    kind: categorical
+    choices: [franka_panda, ur5e_2f85]
+  task_type:
+    kind: constant
+    value: shelf_place
+  ctrl_mode:
+    kind: categorical
+    choices: [position]
+  lighting_preset:
+    kind: categorical
+    choices: [default, dim, bright, warm, cool]
+
+  # --- target object (ADR-0021 D-3 shapes)
+  target_object:
+    kind: categorical
+    choices: [box, cylinder, sphere, capsule, ellipsoid]
+
+  # --- material (reserved keys, resolved by sim/scenario.py into surface_friction, object_mass_kg)
+  material_class:
+    kind: categorical
+    choices: [wood, plastic, metal, rubber]
+  u_friction: {kind: continuous, low: 0.0, high: 1.0}
+  u_density: {kind: continuous, low: 0.0, high: 1.0}
+
+  # --- controller style (reserved keys, resolved into speeds, IK gain and servo scales)
+  controller_style:
+    kind: categorical
+    choices: [cautious, nominal, aggressive]
+  u_approach_speed: {kind: continuous, low: 0.0, high: 1.0}
+  u_lift_speed: {kind: continuous, low: 0.0, high: 1.0}
+  u_ik_gain: {kind: continuous, low: 0.0, high: 1.0}
+  u_kp_scale: {kind: continuous, low: 0.0, high: 1.0}
+  u_kd_scale: {kind: continuous, low: 0.0, high: 1.0}
+
+  # --- existing DR keys (meaning as in configs/sim/dr/default.yaml)
+  gravity_mps2: {kind: continuous, low: 9.0, high: 10.6}
+  disturbance_force_n: {kind: continuous, low: 0.0, high: 15.0}
+  joint_damping_scale: {kind: continuous, low: 0.5, high: 2.0, scale: log}
+  waypoint_jitter_m: {kind: continuous, low: 0.0, high: 0.03}
+  ctrl_noise_std: {kind: continuous, low: 0.0, high: 0.02}
+  duration_sec: {kind: continuous, low: 10.0, high: 14.0}
+  grasp_strength: {kind: continuous, low: 0.85, high: 1.0}
+  disturbance_time_frac: {kind: continuous, low: 0.15, high: 0.85}
+  disturbance_duration_sec: {kind: continuous, low: 0.05, high: 0.2}
+
+  # --- scene place target (reserved). place_offset_m: distance of the place target from the
+  #     target's start position; place_direction_rad: its direction, using the pick-and-place side
+  #     rule (the value is the world-frame angle for a target starting at y >= 0 and is mirrored,
+  #     angle -> -angle, for a target starting at y < 0; 2.36 rad = the legacy (-0.7, 0.7) direction)
+  #     Retuned by P6-A3: below about 0.185 m the part's footprint overlaps the target for some
+  #     shape and direction (LayoutError); the range keeps a margin (grid test in
+  #     tests/unit/sim/test_scenario_episode.py)
+  place_offset_m: {kind: continuous, low: 0.20, high: 0.26}
+  place_direction_rad: {kind: continuous, low: 2.06, high: 2.66}
+
+  # --- shelf (reserved): board top above the table top
+  shelf_height_m: {kind: continuous, low: 0.08, high: 0.22}

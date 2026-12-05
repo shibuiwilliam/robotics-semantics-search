@@ -160,10 +160,18 @@ def test_value_statements_are_soft_boosts_and_exact_is_hard(router: QueryRouter)
     assert _only(router.route("friction exactly 0.5")).eq == 0.5
 
 
+def _without_shape(plan: ParsedSearchPlan, entity: str) -> ParsedSearchPlan:
+    """``plan`` minus the ADR-0021 D-11 shape filter on ``entity`` (asserted to be present)."""
+    shape = RangeFilter(field="mjcf_entities", eq=entity)
+    assert shape in plan.hard_filters, plan.hard_filters
+    kept = tuple(f for f in plan.hard_filters if f != shape)
+    return plan.model_copy(update={"hard_filters": kept})
+
+
 def test_qualifiers_yield_to_explicit_numbers(router: QueryRouter) -> None:
-    f = _only(router.route("heavy box with mass over 3 kg"))
+    f = _only(_without_shape(router.route("heavy box with mass over 3 kg"), "object_box"))
     assert f.field == MASS and f.gte is not None and f.gte > 3.0
-    f = _only(router.route("重い箱"))
+    f = _only(_without_shape(router.route("重い箱"), "object_box"))
     assert (f.field, f.gte) == (MASS, 0.65)  # calibrated band (test_router_calibration.py)
 
 

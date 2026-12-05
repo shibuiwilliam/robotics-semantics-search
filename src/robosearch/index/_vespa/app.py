@@ -1,7 +1,8 @@
 """Deterministic rendering of the Vespa application package from ``vespa_app/templates``.
 
 The segment schema, its rank profiles and the native model profiles are rendered from
-``FILTERABLE_FIELDS``, ``SegmentVectors`` and ``feature_names()`` (ADR-0014). Rendering is pure:
+``FILTERABLE_FIELDS``, ``LIST_FILTER_ATTRIBUTES`` (ADR-0021 D-8), ``SegmentVectors`` and
+``feature_names()`` (ADR-0014). Rendering is pure:
 equal inputs give equal bytes, so an unchanged deployment can be recognised.
 """
 
@@ -33,6 +34,7 @@ from .layout import (
     CONTAINER_ID,
     CONTENT_CLUSTER,
     LEXICAL_FIELD_NAMES,
+    LIST_FILTER_ATTRIBUTES,
     MAX_HITS,
     MAX_QUERY_ITEMS,
     META_SCHEMA,
@@ -248,11 +250,23 @@ def _filter_field(path: str, kind: FilterKind) -> str:
     )
 
 
+def _list_filter_field(attribute: str) -> str:
+    """An exact, case-sensitive multi-value string attribute (not indexed, ADR-0021 D-8)."""
+    return _render(
+        "field_filter.sd",
+        name=attribute,
+        type="array<string>",
+        indexing="attribute",
+        match="      match: cased\n",
+    )
+
+
 def render_schema(layout: VectorLayout, model_keys: Sequence[str]) -> str:
     """The segment schema of ``layout`` with one ``native_<key>`` profile per model key."""
     dims = layout.dims_by_field
     schema_fields = "".join(
         [_filter_field(path, kind) for path, kind in FILTERABLE_FIELDS.items()]
+        + [_list_filter_field(attribute) for attribute in LIST_FILTER_ATTRIBUTES.values()]
         + [_render("field_lexical.sd", name=name) for name in LEXICAL_FIELD_NAMES]
         + [_render("field_vector.sd", name=name, dims=d) for name, d in dims.items()]
     )

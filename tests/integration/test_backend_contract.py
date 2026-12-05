@@ -44,6 +44,10 @@ list is in the task report (and ``tests/integration/README.md``):
 * A13 A recall request whose ANN vector is unresolved (bypassing the validator) raises
       ``ValueError`` or ``TypeError``.
 * A14 Japanese lexical matching (tokenisation) is not covered here (tokenizer specific).
+
+Section 12 covers the list field ``mjcf_entities`` (ADR-0021 D-8: ``eq`` = contains, ``in`` =
+contains any, exact and case-sensitive, ranges refused) on the Phase 6 fixture corpus of
+``tests.p6_fixtures`` (plus its confusable names), against the brute-force oracle.
 """
 
 from __future__ import annotations
@@ -52,7 +56,7 @@ import itertools
 import math
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -61,9 +65,10 @@ import pytest
 
 from robosearch.index.base import IndexBackend, check_manifest_compatible
 from robosearch.schemas import (
+    ALL_FILTERABLE_FIELDS,
     BM25F_COMPONENTS,
     COMPONENT_KEYS,
-    FILTERABLE_FIELDS,
+    LIST_FILTERABLE_FIELDS,
     SAX_COMPONENT_KEY,
     VECTOR_KEY_TARGET_FIELD,
     FilterScalar,
@@ -80,6 +85,7 @@ from robosearch.schemas import (
     SoftBoost,
     VectorDType,
     VectorQuery,
+    uri_from_local_path,
 )
 from tests.integration.conftest import BackendSpec, OpenBackend
 from tests.integration.contract_support import (
@@ -107,6 +113,12 @@ from tests.integration.contract_support import (
     replace_vector_field,
     standard_corpus,
     temporal_iou,
+)
+from tests.p6_fixtures import (
+    CONFUSABLE_ENTITIES,
+    FIXTURE_DIMS,
+    confusable_segments,
+    p6_corpus,
 )
 
 pytestmark = pytest.mark.integration
@@ -357,11 +369,11 @@ def test_numeric_range_filters_match_numpy_brute_force(
 def test_unknown_filter_field_raises_value_error_on_every_channel(
     shared_backend: IndexBackend, leg: str, bad_field: str
 ) -> None:
-    """A hard filter on a field outside ``FILTERABLE_FIELDS`` raises ``ValueError`` (base.py).
-    ``RangeFilter`` itself rejects such fields, so the invalid filter is built with
+    """A hard filter on a field outside ``ALL_FILTERABLE_FIELDS`` raises ``ValueError``
+    (base.py). ``RangeFilter`` itself rejects such fields, so the invalid filter is built with
     ``model_construct`` (a backend can be handed one by a buggy caller). Also fields that exist
     on the document but are deliberately not filterable (captions, vectors)."""
-    assert bad_field not in FILTERABLE_FIELDS
+    assert bad_field not in ALL_FILTERABLE_FIELDS
     bad = RangeFilter.model_construct(field=bad_field, gte=1.0)
     plan = ParsedSearchPlan.model_construct(
         hard_filters=(bad,),
@@ -1642,3 +1654,311 @@ def test_standard_corpus_dims_match_the_manifest() -> None:
             vec: list[float] | None = getattr(doc.vectors, name)
             if vec is not None:
                 assert len(vec) == d[name]
+
+
+# ===== 12. list field mjcf_entities (ADR-0021 D-8) =====================================
+E = "mjcf_entities"
+ENTITY_LEXICAL_QUERY = "episode box"
+"""Every fixture caption holds ``episode``: bm25f membership is decided by the filters."""
+GRASPED = "GRASP_ACQUIRED"
+
+
+def entity_corpus() -> tuple[SegmentDocument, ...]:
+    """The Phase 6 fixture corpus plus the two documents with confusable names."""
+    return (*p6_corpus(), *confusable_segments())
+
+
+def entity_request(
+    leg: str, *, k: int = 1000, hard_filters: Sequence[RangeFilter] = (), **plan: Any
+) -> RecallRequest:
+    """A request whose lexical, event and SAX inputs match many fixture documents."""
+    return make_request(
+        leg,
+        k=k,
+        hard_filters=hard_filters,
+        lexical_query=ENTITY_LEXICAL_QUERY,
+        event_query=event_query(C, GRASPED, max_gap=2),
+        **plan,
+    )
+
+
+@pytest.fixture(scope="module")
+def entity_backend(
+    backend_spec: BackendSpec, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[IndexBackend]:
+    """READ-ONLY backend holding :func:`entity_corpus` (never mutate)."""
+    path = tmp_path_factory.mktemp("entity_index")
+    backend = backend_spec.factory(uri_from_local_path(path / "idx"), base_manifest(), create=True)
+    feed_ok(backend, entity_corpus())
+    yield backend
+    backend.close()
+
+
+def _entity_cases() -> list[tuple[str, tuple[RangeFilter, ...]]]:
+    return [
+        ("eq_target", (f_eq(E, "object_box"),)),
+        ("eq_surface", (f_eq(E, "table_top"),)),
+        ("eq_part", (f_eq(E, "bin"),)),
+        ("eq_rare_part", (f_eq(E, "distractor_5"),)),
+        ("in_targets", (f_in(E, "object_sphere", "object_capsule"),)),
+        ("in_parts", (f_in(E, "bin", "shelf_board", "stack_base_2"),)),
+        ("in_with_absent_name", (f_in(E, "object_ellipsoid", "object_torus"),)),
+        ("two_anded", (f_eq(E, "table_top"), f_in(E, "obstacle_2", "stack_base_1"))),
+        ("two_anded_disjoint", (f_eq(E, "bin"), f_eq(E, "shelf_board"))),
+        ("with_scalar_str", (f_eq(E, "object_cylinder"), f_eq("params.robot_model", "ur5e_2f85"))),
+        ("with_scalar_bool", (f_in(E, "obstacle_1", "bin"), f_eq("params.task_success", False))),
+        (
+            "with_scalar_range",
+            (f_eq(E, "table_top"), f_range("params.surface_friction", gte=0.5, lte=1.0)),
+        ),
+        ("confusable_case", (f_eq(E, "Object_box"),)),
+        ("confusable_suffix", (f_eq(E, "object_box_2"),)),
+    ]
+
+
+_EMPTY_ENTITY_CASES = frozenset({"two_anded_disjoint"})
+
+
+def test_entity_fixture_corpus_fits_the_suite() -> None:
+    """Guard of the suite itself: the fixture corpus fits the manifest, every case except the
+    contradictory one selects something, and ``mjcf_entities`` is the one list field."""
+    assert set(LIST_FILTERABLE_FIELDS) == {E}
+    assert dims_of() == dict(FIXTURE_DIMS)
+    docs = entity_corpus()
+    assert len({d.segment_id for d in docs}) == len(docs)
+    for name, filters in _entity_cases():
+        n = sum(oracle_passes(d, filters) for d in docs)
+        assert (n == 0) == (name in _EMPTY_ENTITY_CASES), name
+    # the documents holding only confusable names are outside every object_box selection
+    box = f_eq(E, "object_box")
+    for doc in confusable_segments():
+        assert not oracle_filter(doc, box)
+        assert set(doc.mjcf_entities) & set(CONFUSABLE_ENTITIES)
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_entity_filters_are_exact_on_every_channel(entity_backend: IndexBackend, leg: str) -> None:
+    """``eq`` = contains, ``in`` = contains any, two list filters ANDed, combined with scalar
+    filters, a contradiction gives []: equal to the brute-force oracle on every leg."""
+    docs = entity_corpus()
+    for name, filters in _entity_cases():
+        hits = assert_membership(entity_backend, entity_request(leg, hard_filters=filters), docs)
+        if name in _EMPTY_ENTITY_CASES:
+            assert hits == [], name
+        elif leg in ("param_only", "ann_text:text_to_text_emb", "bm25f", "sax_ngram"):
+            assert hits, f"{name}: the case must not be vacuous on {leg}"
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_entity_eq_never_matches_confusable_names(entity_backend: IndexBackend, leg: str) -> None:
+    """Whole names, case-sensitive: ``object_box`` matches neither ``object_box_2`` nor
+    ``Object_box``; each confusable name matches exactly its own document."""
+    confusable = {d.segment_id: d for d in confusable_segments()}
+    hits = set(
+        ids_of(entity_backend.recall(entity_request(leg, hard_filters=[f_eq(E, "object_box")])))
+    )
+    assert not hits & set(confusable)
+    if leg == "param_only":
+        assert hits, "object_box documents exist"
+        for sid, doc in confusable.items():
+            own = doc.mjcf_entities[0]
+            got = entity_backend.recall(entity_request(leg, hard_filters=[f_eq(E, own)]))
+            assert ids_of(got) == [sid], own
+        lower = entity_backend.recall(entity_request(leg, hard_filters=[f_eq(E, "object_BOX")]))
+        assert lower == []
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_entity_absent_from_the_corpus_gives_empty_result(
+    entity_backend: IndexBackend, leg: str
+) -> None:
+    for rf in (
+        f_eq(E, "object_torus"),
+        f_in(E, "no_such_part", "Table_top", "TABLE_TOP"),
+        f_eq(E, "object"),  # a token of the analysed entity text, never a whole name
+        f_eq(E, "box"),
+    ):
+        assert entity_backend.recall(entity_request(leg, hard_filters=[rf])) == [], rf
+
+
+def _bad_entity_filters() -> list[RangeFilter]:
+    return [
+        RangeFilter.model_construct(field=E, gte=1.0),
+        RangeFilter.model_construct(field=E, lte=1.0),
+        RangeFilter.model_construct(field=E, gte=0.0, lte=1.0),
+        RangeFilter.model_construct(field=E, gte=1.0, eq="bin"),  # a range next to a value
+        RangeFilter.model_construct(field=E, lte=1.0, in_=("bin",)),
+        RangeFilter.model_construct(field=E, eq=3),
+        RangeFilter.model_construct(field=E),  # no condition at all
+    ]
+
+
+def test_entity_range_filters_are_refused_by_the_schema() -> None:
+    for kw in ({"gte": 1.0}, {"lte": 1.0}, {"eq": 3}, {"eq": "has space"}, {"eq": ""}):
+        with pytest.raises(ValueError):
+            RangeFilter.model_validate({"field": E, **kw})
+    with pytest.raises(ValueError):
+        SoftBoost(filter=f_eq(E, "bin"))
+
+
+def _plan_with(bad: RangeFilter) -> ParsedSearchPlan:
+    return ParsedSearchPlan.model_construct(
+        hard_filters=(f_eq(E, "table_top"), bad),
+        soft_boosts=(),
+        lexical_query=ENTITY_LEXICAL_QUERY,
+        event_query=event_query(C, GRASPED),
+        vector_queries=(),
+        ts_query_waveform=None,
+    )
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_unknown_list_operation_raises_value_error_on_every_channel(
+    entity_backend: IndexBackend, leg: str
+) -> None:
+    """``gte`` / ``lte`` (and a non-``str`` value or no condition) on the list field raise
+    ``ValueError`` on every channel (the ``RangeFilter`` validator was bypassed)."""
+    for bad in _bad_entity_filters():
+        with pytest.raises(ValueError):
+            entity_backend.recall(make_request(leg, plan=_plan_with(bad)))
+
+
+def test_unknown_list_operation_raises_value_error_on_an_empty_index(
+    empty_backend: IndexBackend,
+) -> None:
+    for leg in ALL_LEGS:
+        for bad in _bad_entity_filters():
+            with pytest.raises(ValueError):
+                empty_backend.recall(make_request(leg, plan=_plan_with(bad)))
+
+
+def test_soft_boost_on_the_list_field_raises_value_error(entity_backend: IndexBackend) -> None:
+    """Soft boosts are scalar (ADR-0021 D-8); a bypassed one on ``mjcf_entities`` raises."""
+    boost = SoftBoost.model_construct(filter=f_eq(E, "bin"), weight=1.0)
+    plan = ParsedSearchPlan.model_construct(
+        hard_filters=(),
+        soft_boosts=(boost,),
+        lexical_query=None,
+        event_query=None,
+        vector_queries=(),
+        ts_query_waveform=None,
+    )
+    with pytest.raises(ValueError):
+        entity_backend.recall(make_request("param_only", plan=plan))
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_entity_filter_is_applied_before_top_k(entity_backend: IndexBackend, leg: str) -> None:
+    """A rare entity still fills ``k`` when enough documents hold it. On the legs whose scores do
+    not depend on the corpus statistics (ANN, ``param_only``) the filtered top-k is exactly the
+    unfiltered ranking restricted to the holders, with unchanged scores."""
+    docs = entity_corpus()
+    n_checked = 0
+    for rf in (
+        f_eq(E, "distractor_5"),
+        f_eq(E, "object_ellipsoid"),
+        f_in(E, "bin", "shelf_board"),
+        f_eq(E, "stack_base_2"),
+    ):
+        members = oracle_members(entity_request(leg, hard_filters=[rf]), docs)
+        if len(members) < 2:
+            continue
+        k = len(members) - 1
+        hits = entity_backend.recall(entity_request(leg, k=k, hard_filters=[rf]))
+        assert_wellformed(hits, k)
+        assert len(hits) == k and set(ids_of(hits)) <= members, rf
+        n_checked += 1
+        if leg == "param_only" or leg.startswith("ann_"):
+            full = entity_backend.recall(entity_request(leg))
+            restricted = [h for h in full if h.segment_id in members][:k]
+            assert ids_of(hits) == ids_of(restricted), rf
+            for got, want in zip(hits, restricted, strict=True):
+                assert got.score == pytest.approx(want.score, abs=1e-9)
+    if leg in ("param_only", "bm25f", "ann_text:text_to_text_emb"):
+        assert n_checked >= 3
+
+
+def _random_entity_filters(
+    rng: np.random.Generator, names: Sequence[str]
+) -> tuple[RangeFilter, ...]:
+    out: list[RangeFilter] = []
+    for _ in range(int(rng.integers(1, 3))):
+        if rng.random() < 0.5:
+            out.append(f_eq(E, str(rng.choice(names))))
+        else:
+            picks = {str(rng.choice(names)) for _ in range(int(rng.integers(2, 4)))}
+            out.append(f_in(E, *sorted(picks)))
+    kind = int(rng.integers(0, 5))
+    if kind == 0:
+        out.append(f_eq("params.robot_model", str(rng.choice(["franka_panda", "ur5e_2f85"]))))
+    elif kind == 1:
+        out.append(f_eq("params.task_success", bool(rng.random() < 0.5)))
+    elif kind == 2:
+        out.append(f_range("params.surface_friction", gte=float(rng.choice([0.3, 0.6, 0.7]))))
+    elif kind == 3:
+        out.append(f_in("params.task_type", "stack", "cluttered_pick", "pick_and_place"))
+    return tuple(out)
+
+
+@pytest.mark.parametrize("leg", ALL_LEGS)
+def test_random_entity_filters_agree_with_brute_force(
+    entity_backend: IndexBackend, leg: str
+) -> None:
+    """60 seeded random combinations of list and scalar filters: membership equals the oracle
+    on every leg (never an out-of-filter document, never a missing in-filter one)."""
+    docs = entity_corpus()
+    names = sorted({e for d in docs for e in d.mjcf_entities} | {"object_torus"})
+    rng = np.random.default_rng(2021)
+    n_selective = 0
+    for _ in range(60):
+        filters = _random_entity_filters(rng, names)
+        assert_membership(entity_backend, entity_request(leg, hard_filters=filters), docs)
+        n_selective += 0 < sum(oracle_passes(d, filters) for d in docs) < len(docs)
+    assert n_selective >= 20, "random filters were too degenerate to be meaningful"
+
+
+def _check_entity_membership(backend: IndexBackend, docs: Sequence[SegmentDocument]) -> None:
+    filters = (
+        f_eq(E, "object_box"),
+        f_eq(E, "object_sphere"),
+        f_eq(E, "bin"),
+        f_eq(E, "object_box_2"),
+        f_eq(E, "table_top"),
+        f_in(E, "stack_base_1", "distractor_5"),
+    )
+    for leg in ("param_only", "ann_text:text_to_text_emb", "bm25f", "event_phrase"):
+        for rf in filters:
+            assert_membership(backend, entity_request(leg, hard_filters=[rf]), docs)
+
+
+def test_entity_membership_follows_upsert_delete_and_reopen(open_backend: OpenBackend) -> None:
+    """Upserts that change the entity list, deletes and ``delete_episode`` keep the membership
+    exact; after close and reopen (membership re-derived from the stored documents) too."""
+    current = {d.segment_id: d for d in entity_corpus()}
+    backend = build(open_backend, list(current.values()), name="ent")
+    _check_entity_membership(backend, list(current.values()))
+
+    boxes = [d for d in current.values() if "object_box" in d.mjcf_entities]
+    bins = [d for d in current.values() if "bin" in d.mjcf_entities]
+    changed = [
+        clone_with(boxes[0], {"mjcf_entities": ["object_sphere", "table_top", "bin"]}),
+        clone_with(bins[0], {"mjcf_entities": ["object_box_2", "table_top"]}),
+        clone_with(boxes[1], {"mjcf_entities": []}),
+    ]
+    feed_ok(backend, changed)
+    current.update({d.segment_id: d for d in changed})
+    _check_entity_membership(backend, list(current.values()))
+
+    rare = next(d for d in current.values() if "distractor_5" in d.mjcf_entities)
+    assert backend.delete([rare.segment_id]) == 1
+    del current[rare.segment_id]
+    stacked = next(d for d in current.values() if "stack_base_1" in d.mjcf_entities)
+    removed = backend.delete_episode(stacked.episode_id)
+    assert removed == sum(d.episode_id == stacked.episode_id for d in current.values())
+    current = {k: d for k, d in current.items() if d.episode_id != stacked.episode_id}
+    _check_entity_membership(backend, list(current.values()))
+
+    backend.close()
+    reopened = open_backend(name="ent", create=False)
+    assert reopened.count() == len(current)
+    _check_entity_membership(reopened, list(current.values()))

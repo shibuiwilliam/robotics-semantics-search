@@ -707,6 +707,60 @@ No median or p95 effect is established (block differences have both signs). The 
 
 DTW matches and window checksums were equal in 12/12 trials. Cold DTW over S3 is far outside the 250 ms DTW gate; S3 is not covered by any latency SLA. OS and server caches were not dropped.
 
+## Phase 6 (bench-diverse)
+
+Measured on the reference machine (table above) on 2026-12-05. Sources: `data/reports/p6/f2/build.log` and `data/reports/p6/f2/annotate_index.log` (P6-F2); `data/reports/p6/g6.md` and `data/reports/p6/g6.json` (G6 acceptance, P6-E1); `docs/plans/log-phase-6.md` (P6-F1). The design and the G6 checklist are in [ADR-0021](decisions/0021-lean-scenarios-and-use-case-search.md); the user guide is [phase6-scenarios.md](phase6-scenarios.md).
+
+### Corpus builds
+
+| Name | Episodes | Rendered | Wall s, total (Pass 1 / Pass 2) | Success rate | Failure modes | balance_ok | Fingerprint (first 16 hex) | Date | Command | Task |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `bench-diverse-tiny` | 30 | 3 | 41 s build time in the P6-F1 log entry; the Pass split is not recorded | not recorded | not recorded | not recorded | `977c1cf1` (first 8 hex, from the log) | 2026-12-05 | `uv run robosearch corpus build bench-diverse-tiny` (form; the log records the test run `tests/sim_smoke/test_diverse_tiny.py`, not the CLI line; worker count not recorded) | P6-F1 |
+| `bench-diverse` | 6,000 (seed 6001) | 600 | 2,502 s total (607 s / 1,535 s) | 0.3548 (2,129 / 6,000) | collision 1,022; drop 789; slip 1,453; timeout 607; divergence 0 | True | `ecb478d77e940b10` | 2026-12-05 | `uv run robosearch corpus build bench-diverse` (form; the build log does not print the command line) | P6-F2 |
+
+Notes:
+
+- The `bench-diverse` build wall time is `real 2502.36` in `build.log`. Pass 1 wall is `607.0 s` and Pass 2 wall is `1535.2 s`.
+- Full fingerprint of `bench-diverse`: `ecb478d77e940b1055d81ef252d2a973a36cdcc8f0a9c2f71d7bdb6b339ab764`; corpus `config_sha256` `93ff9046fe5c4f8d3af222d79d4aee080d4e33bd657b336d8f2dbbb5b8b4f4a8`.
+- Failure modes are counted over all 6,000 episodes; `none` (2,129) is the success count.
+
+Sizes, as printed by the corpus report (GB as printed; byte counts in brackets):
+
+| Item | Total | Per episode | Per rendered episode |
+| :--- | :--- | :--- | :--- |
+| Telemetry (`telemetry.zarr`) | 17.0 GB (18,287,755,876 B) | 2.9 MB (3,047,959.3 B) | — |
+| Video (mp4, both cameras) | 335.5 MB (351,825,036 B) | — | 572.6 KB (586,375.1 B) |
+| Depth (Zarr) | 2.4 GB (2,580,215,731 B) | — | 4.1 MB (4,300,359.6 B) |
+| Segmentation (Zarr) | 533.1 MB (559,047,912 B) | — | 909.9 KB (931,746.5 B) |
+| Total | 20.5 GB (21,994,310,163 B) | 3.5 MB (3,665,718.4 B) | — |
+
+The ADR-0021 D-7 approval was "about 1 h and 19 GB"; the measured total is 20.5 GB.
+
+### Annotate and index
+
+| Step | Measured | Command | Date | Task |
+| :--- | :--- | :--- | :--- | :--- |
+| Annotate, 6,000 episodes | 157.0 s wall (0.026 s per episode, derived); 142,918 segments (event_phase 28,363; sliding_2s 114,555); 0 failed; annotation config `1373b9215d97` | `uv run robosearch annotate --run-id bench-diverse` (form; the log prints `annotate run_id=bench-diverse`) | 2026-12-05 | P6-F2 |
+| Index build (embed + feed), 6,000 episodes | 1,384.1 s wall (about 103 segments/s, derived); 142,918 segments (23.8 per episode, derived); 0 rejected; index size 830.0 MB; `text_emb` and `motion_sensor_emb_canonical` 142,918 each; `video_emb_wrist` and `video_emb_third_person` 14,497 each (rendered segments only) | `uv run robosearch index --run-id bench-diverse --index-name bench-diverse` (form; the log prints `index name=bench-diverse run_id=bench-diverse`) | 2026-12-05 | P6-F2 |
+
+Embedding pins from the index log: text `intfloat/multilingual-e5-base`, video `google/siglip2-base-patch16-224`, time series `robosearch-ts-summary`. The `bench-diverse` index is local (`data/index/bench-diverse`).
+
+### Search latency smoke (G6-7, reported, not gated)
+
+Source: `data/reports/p6/g6.json`, `checks["G6-7"]`, from the G6 acceptance run (started 2026-12-05T06:34:45Z, finished 06:49:58Z; overall PASS in `data/reports/p6/g6.md`). Command as recorded in `g6.md`: `python data/reports/p6/g6_accept.py --index-name bench-diverse --corpus bench-diverse --legacy-index-name bench-medium-p6ev --make-clone --out data/reports/p6/g6.json`. Metric: `SearchTimings.total_ms`, five warm repetitions per example and per probe. The rows are a smoke measurement, not an SLA. They were taken while nothing else ran under the heavy lock.
+
+| Group | p50 ms | p95 ms | Samples |
+| :--- | ---: | ---: | ---: |
+| `controller_debug` (preset) | 84.1 | 125.7 | 20 |
+| `dataset_curation` (preset) | 56.2 | 69.4 | 20 |
+| `device_recall` (preset) | 62.1 | 106.3 | 20 |
+| `qa_failure_triage` (preset) | 92.9 | 109.1 | 20 |
+| `scene_browse` (preset) | 121.7 | 139.0 | 20 |
+| `sim_to_real_match` (preset) | 101.5 | 122.7 | 20 |
+| `/v1/similar` (G6-4 probes) | 53.7 | 66.4 | 175 |
+
+Sample counts: four examples times five repetitions for each preset; 35 probes times five for `/v1/similar`. Task: P6-E1.
+
 ## Change log
 
 | Date | Change | Task |
@@ -722,3 +776,4 @@ DTW matches and window checksums were equal in 12/12 trials. Cold DTW over S3 is
 | 2026-12-01 | Phase 5 section added: Vespa against the local backend on bench-medium, native scoring parity, ClickHouse backfill and mirror latency, S3 read cost | P5-EV |
 | 2026-12-04 | Second Phase 4 iteration recorded: `bench-gate2` build, index and Tier 2 counts, counted look duration (22 min) and judge call counts of the look and the negative control; verdicts in phase4-feedback.md | P4-16, P4-17 |
 | 2026-12-04 | G3 closed: one valid latency block under rule `adr-0020-v1` attached to `p3-eval-cf330fdf543c` (four profiles; DTW warm and cold); the quality verdict `pass` under `adr-0012-rev1` re-derived; latency section, gate status, Phase 3 harness row and open items updated; the 2026-11-29 latency values marked superseded; G4 passed after the final full gate run | P4-00 (G3) |
+| 2026-12-05 | Phase 6 section added: `bench-diverse-tiny` build time, `bench-diverse` build, annotate and index, G6-7 latency smoke (reported, not gated); G6 overall PASS in `data/reports/p6/g6.md` | P6-F1, P6-F2, P6-E1; doc P6-DOC |

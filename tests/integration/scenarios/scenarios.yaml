@@ -32,6 +32,9 @@ scenarios:
       exact hard filters keep them out. Friction
       exactly 0.3 is deliberately absent: EN "below 0.3" is exclusive (one ulp inside) while JA
       "以下" is inclusive, so a boundary document would legitimately differ per language.
+      Every S1 episode (hit and twins) has the entities object_box, table_top, so the routed
+      shape filter (ADR-0021 D-11, mjcf_entities contains object_box) keeps all of them and only
+      the five parameter filters tell them apart.
     queries:
       en: Franka heavy box dropped with friction below 0.3
       ja: フランカで摩擦が0.3以下で重い箱を落としたシーン
@@ -42,6 +45,7 @@ scenarios:
         - {field: params.robot_model, eq: franka_panda}
         - {field: params.failure_mode, eq: drop}
         - {field: params.task_success, eq: false}
+        - {field: mjcf_entities, eq: object_box}
       event_query: {tokens: [OBJECT_DROP], max_gap: 0, ordered: true}
       lexical_query: drop box heavy low friction
       lexical_contains: {en: [drop, box, heavy], ja: [drop, box, heavy]}
@@ -50,7 +54,7 @@ scenarios:
     hits:
       - refs: ["S01E01:002"]
         why: >-
-          Only segment that passes all five filters AND carries the drop events, the five
+          Only segment that passes all six filters AND carries the drop events, the five
           caption words and the heavy_box_drop vector.
     hard_negatives:
       - refs: ["S01E02:*"]
@@ -71,9 +75,9 @@ scenarios:
         expected: ["S01E01:*"]
         absent: ["S01E02:*", "S01E03:*", "S01E04:*", "S01E05:*"]
         why: >-
-          The five filters select exactly the hit episode (all its segments: params are
-          flattened); every twin fails exactly one filter, so a missing or inexact filter
-          returns a twin.
+          The five parameter filters select exactly the hit episode (all its segments: params
+          and entities are per episode); every twin fails exactly one of them (all pass the
+          object_box filter), so a missing or inexact filter returns a twin.
       - id: events
         leg: event_phrase
         mode: exact
@@ -227,11 +231,15 @@ scenarios:
       neighbours 0.6, of windows 1.0 s apart 1/3, of windows 1.5 s apart 1/7) and anomaly scores
       0.95 at :003, 0.85 at :002 and :004, 0.6 at :005. S04E02 holds the phases [0, 5] and [2, 10]
       with IoU exactly 0.3; S04E03 [0, 5] and [1.9, 10] with IoU 0.31; S04E04 holds [1.0, 3.0]
-      and [1.5, 3.5] (the latter identical to S04E01:003 but in ANOTHER episode).
+      and [1.5, 3.5] (the latter identical to S04E01:003 but in ANOTHER episode). Only the S4
+      episodes have the entity object_cylinder, so the routed shape filter (ADR-0021 D-11) pools
+      exactly them.
     queries:
       en: tilted metal cylinder
       ja: 傾いた金属の円柱
     plan:
+      hard_filters:
+        - {field: mjcf_entities, eq: object_cylinder}
       lexical_query: tilted metal cylinder
       lexical_contains: {en: [tilted, metal, cylinder], ja: [tilted, metal, cylinder]}
       profile: scene_discovery
@@ -453,6 +461,8 @@ scenarios:
       en: red cylinder
       ja: 赤い円柱
     plan:
+      hard_filters:
+        - {field: mjcf_entities, eq: object_cylinder}
       lexical_query: red cylinder
       lexical_contains: {en: [red, cylinder], ja: [red, cylinder]}
       profile: scene_discovery

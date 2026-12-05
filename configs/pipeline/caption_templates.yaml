@@ -18,6 +18,16 @@
 #           外乱付きリフト＆ホールド
 #   objects EN: box, cylinder, sphere, bottle, cup, mug, table; JA: 箱, 円柱, 球, ボトル, カップ,
 #           マグカップ, テーブル
+# Phase 6 vocabulary (ADR-0021 D-3, D-11; the router glossary uses the same words):
+#   tasks     cluttered_pick, bin_place, shelf_place, stack, push_slide (see `tasks`)
+#   shapes    capsule / カプセル, ellipsoid / 楕円体 (box, cylinder, sphere as above)
+#   parts     bin / ビン, shelf / 棚, obstacle / 障害物, distractors as a count phrase, stack bases
+#             as "on a stack of {n} boxes" / "{n}個の箱の上"
+#   materials wooden / 木製, plastic / プラスチック製, metal / 金属製, rubber / ゴム製
+#   styles    "with a cautious controller" / 慎重な制御で, "with an aggressive controller" /
+#             攻撃的な制御で (nominal is never narrated)
+# Materials and styles come from the episode's controller_params (scenario episodes only); a legacy
+# episode has neither key and its captions are byte-identical to the pre-Phase-6 templates.
 # Every {placeholder} below is filled by captioner_template.py; do not rename placeholders.
 # Event JA entries are [continuative form, final form]: all clauses but the last use the first.
 
@@ -62,6 +72,11 @@ tasks:
   pick_and_place: {en: "pick-and-place", ja: "ピック＆プレース"}
   lift_and_hold_with_disturbance:
     {en: "lift-and-hold with disturbance", ja: "外乱付きリフト＆ホールド"}
+  cluttered_pick: {en: "pick from a cluttered table", ja: "散らかったテーブルからのピック"}
+  bin_place: {en: "bin placement", ja: "ビンへの配置"}
+  shelf_place: {en: "shelf placement", ja: "棚への配置"}
+  stack: {en: "stacking", ja: "積み上げ"}
+  push_slide: {en: "push-and-slide", ja: "押し滑らせ"}
 
 phases:
   APPROACH: {en: "approach phase", ja: "接近フェーズ"}
@@ -72,8 +87,12 @@ phases:
   RECOVERY: {en: "recovery phase", ja: "リカバリフェーズ"}
 
 # MJCF entity names are split into lower-case alphanumeric tokens (digits dropped); the first
-# token found here decides the kind. Names matching nothing (robot links, cameras, floor) are
-# never mentioned. role: object = manipulated candidate, surface = what it rests on.
+# kind (in this order) with a token in `match` decides the kind. Names matching nothing (robot
+# links, cameras, floor) are never mentioned. role: object = manipulated candidate, surface = what
+# it rests on, support = scene part the object is placed on (narrated right after the object),
+# part = other scene part (narrated after the surfaces). Supports and parts are counted (distinct
+# names of the kind, n >= 1) and narrated with `one` / `many` (default text.part_one/part_many);
+# their templates may use {n}, {np} (EN article + noun), {noun} and {plural} (default: en + "s").
 entities:
   box: {match: [box, cube], role: object, en: "box", ja: "箱"}
   cylinder: {match: [cylinder], role: object, en: "cylinder", ja: "円柱"}
@@ -82,6 +101,39 @@ entities:
   cup: {match: [cup], role: object, en: "cup", ja: "カップ"}
   mug: {match: [mug], role: object, en: "mug", ja: "マグカップ"}
   table: {match: [table], role: surface, en: "table", ja: "テーブル"}
+  capsule: {match: [capsule], role: object, en: "capsule", ja: "カプセル"}
+  ellipsoid: {match: [ellipsoid], role: object, en: "ellipsoid", ja: "楕円体"}
+  stack_base:                    # stack_base_<n>
+    match: [stack]
+    role: support
+    en: "base box"
+    ja: "土台の箱"
+    one: {en: " on a stack of {n} box", ja: "{n}個の箱の上"}
+    many: {en: " on a stack of {n} boxes", ja: "{n}個の箱の上"}
+  bin: {match: [bin], role: part, en: "bin", ja: "ビン"}
+  shelf: {match: [shelf], role: part, en: "shelf", ja: "棚"}   # shelf_board
+  obstacle: {match: [obstacle], role: part, en: "obstacle", ja: "障害物"}
+  distractor:                    # distractor_<n>
+    match: [distractor]
+    role: part
+    en: "other object"
+    ja: "他の物体"
+    one: {en: ", with {n} other object on the table", ja: "テーブル上に他の物体が{n}個"}
+    many: {en: ", with {n} other objects on the table", ja: "テーブル上に他の物体が{n}個"}
+
+# Material class of the target (controller_params.material_class, D-3); narrated as an adjective
+# of a single target object (text.material_noun). Unknown classes are not narrated.
+materials:
+  wood: {en: "wooden", ja: "木製"}
+  plastic: {en: "plastic", ja: "プラスチック製"}
+  metal: {en: "metal", ja: "金属製"}
+  rubber: {en: "rubber", ja: "ゴム製"}
+
+# Controller style (controller_params.controller_style, D-5); a style missing here (nominal) is not
+# narrated.
+styles:
+  cautious: {en: "with a cautious controller", ja: "慎重な制御で"}
+  aggressive: {en: "with an aggressive controller", ja: "攻撃的な制御で"}
 
 # Event clauses. quantity (optional): the number format of `magnitude`; the `_mag` variant is
 # used only when the magnitude is known, positive and does not round to zero. Magnitude units
@@ -164,9 +216,21 @@ failures:
   timeout: {en: "a timeout", ja: "タイムアウト"}
   divergence: {en: "simulation divergence", ja: "シミュレーションの発散"}
 
+# Per-task wording of a failure reason (overrides `failures` for that task type and mode; D-11).
+# `requires_collapse: true` (default false): used only when the episode's outcome monitor recorded
+# a scene collapse as the cause (CaptionFacts.scene_collapse); otherwise `failures` applies. A
+# `stack` drop is either the bases collapsing or the target falling from the gripper (review
+# P6-RV); a `push_slide` drop is always a topple (its monitor tracks no grasp), so unconditional.
+task_failures:
+  push_slide:
+    drop: {en: "the object toppling", ja: "物体の転倒"}
+  stack:
+    drop: {en: "the stack collapsing", ja: "積み上げの崩れ", requires_collapse: true}
+
 # Sentence and piece templates. The header is "{robot} {task}{pieces}." (EN) and
-# "{robot}による{task}{pieces}。" (JA); `pieces` wraps the object / surface / disturbance / phase
-# pieces (EN pieces carry their own leading space, JA pieces are joined by pieces_sep).
+# "{robot}による{task}{pieces}。" (JA); `pieces` wraps the object / support / surface / part /
+# style / disturbance / phase pieces in this order (EN pieces carry their own leading space or
+# comma, JA pieces are joined by pieces_sep).
 text:
   en:
     header: "{robot} {task}{pieces}."
@@ -179,6 +243,10 @@ text:
     object_multi_mass: " of an object ({mass}; {list} in the scene)"
     object_none_mass: " of an object ({mass})"
     surface: " on the {noun}"
+    material_noun: "{material} {noun}"
+    part_one: ", with {np}"
+    part_many: ", with {n} {plural}"
+    style: ", {style}"
     disturbance: " under a {value} disturbance"
     phase: " ({phase})"
     no_events: "No physics events are detected."
@@ -204,6 +272,10 @@ text:
     object_multi_mass: "{mass}の物体、シーン内の物体は{list}"
     object_none_mass: "{mass}の物体"
     surface: "{noun}上"
+    material_noun: "{material}の{noun}"
+    part_one: "{noun}あり"
+    part_many: "{noun}{n}個あり"
+    style: "{style}"
     disturbance: "外乱{value}"
     phase: "{phase}"
     no_events: "物理イベントは検出されなかった。"

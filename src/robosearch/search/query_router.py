@@ -2,9 +2,11 @@
 
 ``route(text)`` turns a Japanese / English query into a :class:`ParsedSearchPlan` using rules
 only: numeric bounds / ranges / units, enumerations (robot, task type, control mode, failure
-mode, outcome), event phrases with order and proximity, a lexical remainder expanded through the
-JA -> EN glossary (``configs/search/glossary_ja_en.yaml``, Japanese tokenized with sudachipy),
-the query vectors the plan needs, and the ranking profile. The router never embeds anything and
+mode, outcome), object words with MJCF entities (shapes and environment parts -> exact
+``mjcf_entities`` filters appended after all other filters; ADR-0021 D-11), event phrases with
+order and proximity, a lexical remainder expanded through the JA -> EN glossary
+(``configs/search/glossary_ja_en.yaml``, Japanese tokenized with sudachipy), the query vectors
+the plan needs, and the ranking profile. The router never embeds anything and
 never calls a model: ``vector_queries`` carry ``embed_text`` for the orchestrator to embed.
 
 Guarantees: the output always validates against ``ParsedSearchPlan``; invalid, empty,
@@ -90,6 +92,7 @@ _ENUM_FIELD: Final[dict[GlossaryCategory, str]] = {
     _C.outcome: "params.task_success",
 }
 _OR_FILLER: Final = re.compile(r" (?:a|an|the)$")
+_ENTITY_FIELD: Final = "mjcf_entities"  # list field (ADR-0021 D-8); object words filter it (D-11)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +135,8 @@ class _Enums:
     ctrl_modes: list[str] = field(default_factory=lambda: [])
     failure_modes: list[str] = field(default_factory=lambda: [])
     outcomes: list[bool] = field(default_factory=lambda: [])
+    # entity filter group -> entity names in mention order (one mjcf_entities filter per group)
+    entities: dict[str, list[str]] = field(default_factory=lambda: {})
     wrist: bool = False
     third: bool = False
     visual: bool = False
@@ -545,6 +550,11 @@ class QueryRouter:
             return self._cfg.quantities[self._cfg.qualifiers[m.entry.id].quantity].field
         if m.category is _C.task and not m.entry.filter:
             return None
+        if m.category is _C.object:
+            # one pseudo field per entity group: "box or cylinder" stays one `in`, while "box or
+            # bin" (two different filters) is a disjunction the plan cannot express
+            group = m.entry.entity_group
+            return None if group is None else f"{_ENTITY_FIELD}:{group}"
         return _ENUM_FIELD.get(m.category)
 
     def _is_or(self, gap: str) -> bool:
@@ -638,6 +648,12 @@ class QueryRouter:
                 enums.third = True
         elif cat is _C.visual_cue:
             enums.visual = True
+        elif cat is _C.object:
+            group = m.entry.entity_group
+            if group is not None:
+                names = enums.entities.setdefault(group, [])
+                for name in m.entry.entities:
+                    _add_unique(names, name)
         elif cat is _C.qualifier:
             qualifiers.append(m)
 
@@ -673,6 +689,10 @@ class QueryRouter:
             filters[:] = [f for f in filters if f.field != "params.failure_mode"]
             outcome = []
         add("params.task_success", outcome)
+        # object words (ADR-0021 D-11): shapes share one filter, each environment part has its own;
+        # appended last so plans without them keep their exact filter order
+        for names in enums.entities.values():
+            add(_ENTITY_FIELD, names)
 
     def _lexical(
         self,

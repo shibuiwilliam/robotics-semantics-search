@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator,
 
 from robosearch.schemas.channels import QueryVectorKey, RecallChannel
 from robosearch.schemas.ltr import RankingProfile
-from robosearch.schemas.search import RangeFilter
+from robosearch.schemas.search import LIST_FILTERABLE_FIELDS, RangeFilter
 from robosearch.search._router.embed_text import has_cjk
 
 __all__ = [
@@ -64,7 +64,8 @@ class ProfileSettings(_Frozen):
     default_filters: tuple[RangeFilter, ...] = ()
     """Hard filters merged into EVERY query of the profile (``orchestrator._run``): the profile's
     guarantee that a ranking model cannot give (e.g. no corrupted rollout for
-    ``training_data_mining``). A filter the query already has on the same field wins."""
+    ``training_data_mining``). A filter the query (or the use-case preset) already has on the
+    same scalar field wins; list-field filters are ANDed (``_orchestrator/defaults.py``)."""
 
     @field_validator("channels")
     @classmethod
@@ -76,7 +77,8 @@ class ProfileSettings(_Frozen):
     @field_validator("default_filters")
     @classmethod
     def _unique_default_filter_fields(cls, v: tuple[RangeFilter, ...]) -> tuple[RangeFilter, ...]:
-        fields = [f.field for f in v]
+        # one filter per SCALAR field; list-field filters (mjcf_entities) may repeat and are ANDed
+        fields = [f.field for f in v if f.field not in LIST_FILTERABLE_FIELDS]
         dup = sorted({f for f in fields if fields.count(f) > 1})
         if dup:
             raise ValueError(f"default_filters has more than one filter on {dup}")

@@ -1,0 +1,56 @@
+# Motion parameters and goal thresholds of the Phase 6 task programs (ADR-0021 D-2, D-3; owner
+# P6-A3). Loaded by robosearch.sim.controllers.tasks.load_task_library. NOT under a directory the
+# Pass 1 config identity hashes (ADR-0021 F1); scenario_config_sha256 (D-4) covers every file of
+# configs/sim/library/. The legacy goals (pick_and_place, lift_and_hold_with_disturbance) and the
+# shared grasp / slip / drop / collision thresholds stay in configs/sim/controllers/<robot>.yaml.
+# Units SI, frames world, angles in degrees where the key says _deg.
+version: 1
+description: "Scene-place and push programs: motion parameters and goal thresholds"
+
+bin_place:
+  release_clearance_m: 0.004     # lowered place pose: bin floor top + object rest offset + this
+  transit_hover_m: 0.10          # transit tool height above the lowered place pose (wall 0.06 m)
+  footprint_margin_m: 0.01       # success: centre inside the inner footprint shrunk by this
+
+shelf_place:
+  release_clearance_m: 0.003     # lowered place pose: board top + object rest offset + this
+  transit_hover_m: 0.06          # "max(lift height, shelf top + hover)"
+  place_tol_m: 0.04              # success: centre within this of the place point (board 0.20 x 0.16)
+  rest_height_tol_m: 0.01        # success: centre height = board top + rest offset within this
+
+stack:
+  release_clearance_m: 0.003     # lowered place pose: top base top + object rest offset + this
+  transit_hover_m: 0.06
+  centre_tol_m: 0.02             # success: centre within this of the top base centre (D-2: 20 mm)
+  rest_height_tol_m: 0.01
+  base_displacement_max_m: 0.02  # a base displaced >= this is a collapse (drop; D-2: 20 mm)
+  base_tilt_max_deg: 30.0        # a base tilted >= this is a collapse (D-2: 30 deg)
+
+push_slide:
+  close_dwell_sec: 0.6           # close the gripper before the approach
+  hover_height_m: 0.10           # approach height above the push pose
+  # push height (tool site z) = max(table top + tip_below_tool_m + table_clearance_m,
+  #                                 object top - palm_above_tool_m + palm_clearance_m):
+  # as low as the fingertips allow (less tipping torque), with the palm above the object top
+  table_clearance_m: 0.008
+  palm_clearance_m: 0.008
+  standoff_m: 0.03               # free gap between the pusher face and the object before pushing
+  # Closed fingers around the tool site, measured on the compiled scenes (gripper closed, tool
+  # down). The tool is yawed so the push runs along the fingers' narrow horizontal axis.
+  pushers:
+    franka_panda:                # fingers +-0.009..0.011 m along world y, palm +-0.02 (y)
+      narrow_axis_yaw_rad: 1.5707963267948966
+      face_half_width_m: 0.011
+      tip_below_tool_m: 0.009
+      palm_above_tool_m: 0.036
+    ur5e_2f85:                   # fingers +-0.011..0.019 m along world x, palm +-0.014 (x)
+      narrow_axis_yaw_rad: 0.0
+      face_half_width_m: 0.013
+      tip_below_tool_m: 0.018
+      palm_above_tool_m: 0.055
+  push_speed_fraction: 0.5       # push speed = this x approach_speed_mps
+  retreat_back_m: 0.03
+  retreat_height_m: 0.10
+  place_tol_m: 0.035             # success: centre within this of start + push vector
+  success_tilt_max_deg: 30.0     # success: tilt <= this (D-2)
+  topple_tilt_deg: 45.0          # tilt > this at any monitor sample = topple (drop; D-2)

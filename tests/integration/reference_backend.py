@@ -8,7 +8,10 @@ deliberately shares no code with ``robosearch.index.local_backend``.
 Behaviour (the contract, read conservatively; see the suite's module docstring):
 
 * hard filters: exact, applied before top-k, ``ValueError`` on a field outside
-  ``FILTERABLE_FIELDS`` (checked even on an empty index);
+  ``ALL_FILTERABLE_FIELDS`` (checked even on an empty index); the list field ``mjcf_entities``
+  (ADR-0021 D-8): ``eq`` = the list contains the value, ``in`` = it contains one of them, exact
+  and case-sensitive, a range (or a non-``str`` value) raises ``ValueError``; soft boosts are
+  scalar only (a boost on a list field raises ``ValueError``);
 * ``event_phrase``: recursive ordered match with a per-adjacent-pair gap bound;
 * ``sax_ngram`` / ``bm25f``: textbook BM25 (k1=1.2, b=0.75, lucene idf); ``bm25f`` reports raw
   (unboosted) per-field scores in ``components`` and scores with ``sum(boost * component)``;
@@ -27,12 +30,13 @@ import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from robosearch.schemas import (
-    FILTERABLE_FIELDS,
+    ALL_FILTERABLE_FIELDS,
     SAX_COMPONENT_KEY,
     VECTOR_KEY_TARGET_FIELD,
     FeedReport,
@@ -69,17 +73,32 @@ def _get_path(doc: SegmentDocument, path: str) -> object:
     return obj
 
 
-def _check_filter_fields(filters: Iterable[RangeFilter]) -> None:
+def _check_filter_fields(filters: Iterable[RangeFilter], *, allow_lists: bool = True) -> None:
     for f in filters:
-        if f.field not in FILTERABLE_FIELDS:
+        kind = ALL_FILTERABLE_FIELDS.get(f.field)
+        if kind is None:
             raise ValueError(f"unknown filter field {f.field!r}")
+        if kind is FilterKind.string_list:
+            if not allow_lists:
+                raise ValueError(f"soft boosts are scalar; {f.field!r} is a list field")
+            if f.gte is not None or f.lte is not None:
+                raise ValueError(f"{f.field!r} is a list field: eq / in only")
+            wanted = ([] if f.eq is None else [f.eq]) + list(f.in_ or ())
+            if not wanted or not all(isinstance(v, str) for v in wanted):
+                raise ValueError(f"{f.field!r} needs str values")
 
 
 def _passes(doc: SegmentDocument, f: RangeFilter) -> bool:
     value = _get_path(doc, f.field)
     if value is None:
         return False
-    kind = FILTERABLE_FIELDS[f.field]
+    kind = ALL_FILTERABLE_FIELDS[f.field]
+    if kind is FilterKind.string_list:
+        assert isinstance(value, tuple)
+        held = {str(v) for v in cast("tuple[object, ...]", value)}
+        eq_ok = f.eq is None or f.eq in held
+        in_ok = f.in_ is None or not held.isdisjoint(f.in_)
+        return eq_ok and in_ok
     if kind is FilterKind.numeric:
         assert isinstance(value, (int, float)) and not isinstance(value, bool)
         x = float(value)
@@ -286,7 +305,7 @@ class ReferenceIndexBackend:
         channel = request.channel
         hits: list[ScoredId]
         if channel is RecallChannel.param_only:
-            _check_filter_fields(b.filter for b in plan.soft_boosts)
+            _check_filter_fields((b.filter for b in plan.soft_boosts), allow_lists=False)
             hits = [
                 ScoredId(
                     segment_id=e.doc.segment_id,

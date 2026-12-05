@@ -3,30 +3,49 @@
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
+from robosearch.pipeline import annotator as annotator_module
 from robosearch.pipeline._annotate.config import (
     AnnotatorConfig,
     StatsConfig,
     VlmStageConfig,
+    annotation_identity,
+    identity_sha256,
     load_annotator_config,
 )
-from robosearch.pipeline.annotator import annotate_run, segment_id_of
-from robosearch.pipeline.segmenter import SlidingConfig, WindowingConfig
+from robosearch.pipeline._vlm.config import default_vlm_config
+from robosearch.pipeline.annotator import (
+    AnnotationContext,
+    annotate_episode,
+    annotate_run,
+    release_support_height_m,
+    segment_id_of,
+)
+from robosearch.pipeline.captioner_template import default_caption_templates
+from robosearch.pipeline.physics_events import default_physics_event_config
+from robosearch.pipeline.sax_encoder import DEFAULT_SAX_CONFIG
+from robosearch.pipeline.segmenter import DEFAULT_WINDOWING_CONFIG, SlidingConfig, WindowingConfig
+from robosearch.pipeline.vlm_captioner import VlmJob
 from robosearch.providers.base import CaptionRequest, CaptionResult, ProviderInfo
-from robosearch.schemas.episode import FailureMode
-from robosearch.schemas.events import PhysicsEventType
+from robosearch.schemas.episode import EpisodeRecord, FailureMode
+from robosearch.schemas.events import PhysicsEventType, TimedPhysicsEvent
 from robosearch.schemas.segment import SegmentType
+from robosearch.schemas.uri import uri_from_local_path
 from robosearch.settings import Tier
+from robosearch.sim.robot_descriptor import load_robot_descriptor
 from robosearch.storage.annotation_store import AnnotationRecord, AnnotationStore
 from robosearch.storage.catalog import Catalog
+from robosearch.storage.lake_paths import LakePaths
 from robosearch.storage.run_manifest import LATEST_NAME
 from tests.unit.pipeline.test_annotator_support import RUN_ID, TinyLake, episode_id, make_lake
 
@@ -370,3 +389,117 @@ def test_shipped_config_mirrors_the_model_defaults_and_rejects_unknown_keys(tmp_
     with pytest.raises(ValueError, match="model"):
         load_annotator_config(bad)
     assert AnnotatorConfig().vlm.enabled is False  # the VLM pass is opt-in
+
+
+# ---------------------------------------- release support and VLM wiring (P6-B1, D-068)
+def _ctx(*, vlm: bool = False) -> AnnotationContext:
+    cfg = load_annotator_config()
+    vlm_cfg = default_vlm_config().model_copy(update={"enabled": vlm})
+    events = default_physics_event_config()
+    templates = default_caption_templates()
+    identity = annotation_identity(
+        config=cfg, windowing=DEFAULT_WINDOWING_CONFIG, events=events, sax=DEFAULT_SAX_CONFIG,
+        templates=templates, vlm=vlm_cfg, captioner_identity=None,
+    )  # fmt: skip
+    return AnnotationContext(
+        config=cfg, windowing=DEFAULT_WINDOWING_CONFIG, events=events, sax=DEFAULT_SAX_CONFIG,
+        templates=templates, vlm=vlm_cfg, config_sha256=identity_sha256(identity),
+    )  # fmt: skip
+
+
+def _first(tiny: TinyLake) -> EpisodeRecord:
+    return min(Catalog(tiny.lake).query_episodes(run_id=RUN_ID), key=lambda e: e.episode_id)
+
+
+def test_release_support_is_place_height_above_the_table_top(tiny: TinyLake) -> None:
+    ep = _first(tiny)
+    table = load_robot_descriptor(ep.robot_model).table_top_z_m
+    assert release_support_height_m(ep) is None  # legacy: no place_height_m
+    for value, expected in ((0.52, 0.52 - table), (0.406, 0.406 - table), (1, 1.0 - table)):
+        scen = ep.model_copy(update={"controller_params": {"place_height_m": value}})
+        assert release_support_height_m(scen) == pytest.approx(expected, abs=1e-12)
+    for junk in (True, "0.5", None, [0.5], math.nan):
+        scen = ep.model_copy(update={"controller_params": {"place_height_m": junk}})
+        assert release_support_height_m(scen) is None
+    notes: list[str] = []
+    alien = ep.model_copy(
+        update={"robot_model": "no_such_robot", "controller_params": {"place_height_m": 0.5}}
+    )
+    assert release_support_height_m(alien, notes) is None and notes == ["support_unknown"]
+
+
+def test_annotator_passes_the_support_only_for_scenario_place_episodes(
+    tiny: TinyLake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float | None] = []
+    real = annotator_module.detect_episode_events
+
+    def spy(source: Any, config: Any = None, **kwargs: Any) -> list[TimedPhysicsEvent]:
+        seen.append(kwargs.get("support_height_m"))
+        return real(source, config, **kwargs)
+
+    monkeypatch.setattr(annotator_module, "detect_episode_events", spy)
+    ep = _first(tiny)
+    table = load_robot_descriptor(ep.robot_model).table_top_z_m
+    legacy = annotate_episode(ep, tiny.lake, _ctx()).record
+    shelf = ep.model_copy(
+        update={"controller_params": {"place_target": "shelf", "place_height_m": table + 0.15}}
+    )
+    annotate_episode(shelf, tiny.lake, _ctx())
+    assert seen[0] is None and seen[1] == pytest.approx(0.15, abs=1e-12)
+    monkeypatch.undo()
+    assert annotate_episode(ep, tiny.lake, _ctx()).record == legacy
+
+
+def test_vlm_pass_hands_the_episode_controller_params_to_the_captioner_jobs(
+    tiny: TinyLake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recomputed VLM template keeps the scenario words (P6-B2 follow-up)."""
+    jobs: list[VlmJob] = []
+    real = annotator_module.caption_segments_with_vlm
+
+    def spy(batch: Any, *args: Any, **kwargs: Any) -> Any:
+        listed = list(batch)
+        jobs.extend(listed)
+        return real(listed, *args, **kwargs)
+
+    monkeypatch.setattr(annotator_module, "caption_segments_with_vlm", spy)
+    params: dict[str, Any] = {"material_class": "wood", "controller_style": "cautious"}
+    ep = _first(tiny)
+    assert ep.rendered  # episode 0 is the rendered one
+    scen = ep.model_copy(update={"controller_params": params})
+    record = annotate_episode(scen, tiny.lake, _ctx(vlm=True), captioner=_FakeCaptioner()).record
+    assert jobs and all(job.controller_params == params for job in jobs)
+    accepted = {o.segment_id for o in record.vlm if o.status == "accepted"}
+    assert accepted
+    for seg in record.segments:
+        if seg.segment_id in accepted:
+            assert seg.caption_source.value == "vlm"
+            assert "wooden" in seg.auto_caption_en and "cautious" in seg.auto_caption_en
+
+
+_REPO_LAKE = Path(__file__).resolve().parents[3] / "data" / "lake"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    not (_REPO_LAKE / "catalog" / "episodes.parquet").is_file(), reason="data/lake is absent"
+)
+def test_bench_small_annotations_still_reproduce_with_the_release_support_code() -> None:
+    """Legacy identity after D-068 on 30 more real episodes (``bench-small`` sorted ids 24..53;
+    ``test_annotator_entities_p6`` covers 0..23): no legacy episode gets a support and the fresh
+    annotation equals the stored one segment for segment. Read-only."""
+    lake = LakePaths(root=uri_from_local_path(_REPO_LAKE))
+    store = AnnotationStore(lake)
+    episodes = sorted(
+        Catalog(lake).query_episodes(run_id="bench-small"), key=lambda e: e.episode_id
+    )
+    episodes = [e for e in episodes if store.has(e.episode_id)][24:54]
+    if not episodes:
+        pytest.skip("no annotated bench-small episodes in data/lake")
+    ctx = _ctx()
+    for ep in episodes:
+        assert release_support_height_m(ep) is None
+        stored = store.read(ep.episode_id)
+        assert stored is not None
+        assert annotate_episode(ep, lake, ctx).record.segments == stored.segments, ep.episode_id

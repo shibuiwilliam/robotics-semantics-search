@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 import types
 from collections.abc import Mapping
 from enum import StrEnum
@@ -51,6 +52,7 @@ class FilterKind(StrEnum):
     boolean = "boolean"
     enum = "enum"
     string = "string"
+    string_list = "string_list"  # list-valued field: eq = contains, in = contains any (ADR-0021)
 
 
 _FILTERABLE_TOP_LEVEL: Final[tuple[str, ...]] = (
@@ -63,7 +65,8 @@ _FILTERABLE_TOP_LEVEL: Final[tuple[str, ...]] = (
     "caption_source",
 )
 """Explicit allow-list of top-level ``SegmentDocument`` scalars (captions, token strings,
-vectors, uris and mjcf_entities are deliberately not filterable)."""
+vectors and uris are deliberately not filterable; the list field ``mjcf_entities`` is filterable
+through :data:`LIST_FILTERABLE_FIELDS`, not here)."""
 _NESTED_FILTERABLE: Final[tuple[str, ...]] = ("params", "sensor_stats")
 
 
@@ -116,9 +119,32 @@ def _derive_filterable() -> tuple[dict[str, FilterKind], dict[str, type[StrEnum]
 _KINDS, _ENUMS = _derive_filterable()
 
 FILTERABLE_FIELDS: Final[Mapping[str, FilterKind]] = types.MappingProxyType(_KINDS)
-"""Dotted ``SegmentDocument`` paths a filter may target, with their value kind. Built from an
-explicit allow-list of top-level names plus every ``params.*`` and ``sensor_stats.*`` field
-(kinds derived from the model annotations)."""
+"""Dotted ``SegmentDocument`` paths of the SCALAR filterable fields, with their value kind. Built
+from an explicit allow-list of top-level names plus every ``params.*`` and ``sensor_stats.*``
+field (kinds derived from the model annotations). Index backends and the segment catalog mirror
+exactly these paths as columns (ADR-0021 F4), so this mapping must not grow for list fields."""
+
+LIST_FILTERABLE_FIELDS: Final[Mapping[str, FilterKind]] = types.MappingProxyType(
+    {"mjcf_entities": FilterKind.string_list}
+)
+"""List-valued filterable fields (ADR-0021 D-8): ``eq: v`` = the list contains ``v``;
+``in: [a, b]`` = the list contains at least one of them; exact, case-sensitive; no ranges and no
+soft boosts. Kept apart from :data:`FILTERABLE_FIELDS` so mirrored column layouts stay unchanged."""
+
+ALL_FILTERABLE_FIELDS: Final[Mapping[str, FilterKind]] = types.MappingProxyType(
+    {**_KINDS, **LIST_FILTERABLE_FIELDS}
+)
+"""Every field a :class:`RangeFilter` may target: :data:`FILTERABLE_FIELDS` (in order) followed
+by :data:`LIST_FILTERABLE_FIELDS`. A backend raises ``ValueError`` for a field outside it."""
+
+if not set(_KINDS).isdisjoint(LIST_FILTERABLE_FIELDS):
+    raise RuntimeError("a list filter field must not also be a scalar filter field")
+if not all(name in SegmentDocument.model_fields for name in LIST_FILTERABLE_FIELDS):
+    raise RuntimeError("every list filter field must be a SegmentDocument field")
+
+ENTITY_NAME_PATTERN: Final[str] = r"^[A-Za-z0-9_]{1,64}$"
+"""Format of every value of a filter on a ``string_list`` field (an MJCF entity name)."""
+_ENTITY_NAME_RE: Final[re.Pattern[str]] = re.compile(ENTITY_NAME_PATTERN)
 
 FILTER_ENUM_VALUES: Final[Mapping[str, frozenset[str]]] = types.MappingProxyType(
     {path: frozenset(m.value for m in enum_cls) for path, enum_cls in _ENUMS.items()}
@@ -126,7 +152,7 @@ FILTER_ENUM_VALUES: Final[Mapping[str, frozenset[str]]] = types.MappingProxyType
 """Allowed string values of every ``enum``-kind filterable field."""
 
 
-_FIELD_SCHEMA_EXTRA: JsonDict = {"enum": [*sorted(_KINDS)]}
+_FIELD_SCHEMA_EXTRA: JsonDict = {"enum": [*sorted(ALL_FILTERABLE_FIELDS)]}
 """JSON-schema ``enum`` for ``RangeFilter.field`` (guides LLM structured output)."""
 
 
@@ -136,17 +162,21 @@ def _is_number(v: object) -> bool:
 
 # NB: the docstrings of RangeFilter, SoftBoost and EventQuery are part of the pinned
 # ParsedSearchPlan JSON schema (tests/unit/schemas/test_sweep.py) and of the router's structured
-# output prompt, so the backend-contract notes live in these comments (ADR-0010 addendum):
-# RangeFilter ``gte`` / ``lte`` are INCLUSIVE bounds (an exclusive bound is the router's job via
-# ``math.nextafter``); a backend raises ``ValueError`` for a field outside FILTERABLE_FIELDS even if
-# this validator was bypassed.
+# output prompt, so the backend-contract notes live in these comments (ADR-0010 addendum,
+# ADR-0021 D-8): RangeFilter ``gte`` / ``lte`` are INCLUSIVE bounds (an exclusive bound is the
+# router's job via ``math.nextafter``); a backend raises ``ValueError`` for a field outside
+# ALL_FILTERABLE_FIELDS even if this validator was bypassed. Several filters on one list field
+# are ANDed like any filters.
 class RangeFilter(BaseModel):
     """Exact filter on one indexed field.
 
-    ``field`` is a dotted path from :data:`FILTERABLE_FIELDS` (e.g. ``params.object_mass_kg``).
-    Numeric fields accept ``gte``/``lte`` ranges, ``eq`` or ``in`` (finite numbers); bool, enum
-    and str fields accept only ``eq`` / ``in`` with values of the matching type (enum values must
-    be members of the enum).
+    ``field`` is a dotted path from :data:`ALL_FILTERABLE_FIELDS` (e.g.
+    ``params.object_mass_kg``). Numeric fields accept ``gte``/``lte`` ranges, ``eq`` or ``in``
+    (finite numbers); bool, enum and str fields accept only ``eq`` / ``in`` with values of the
+    matching type (enum values must be members of the enum). The list field ``mjcf_entities``
+    accepts only ``eq`` / ``in`` with entity names (``[A-Za-z0-9_]``, 1 to 64 characters):
+    ``eq`` matches a document whose list contains the value, ``in`` one whose list contains at
+    least one of the values; matching is exact and case-sensitive.
     """
 
     model_config = ConfigDict(
@@ -165,9 +195,11 @@ class RangeFilter(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> RangeFilter:
-        kind = FILTERABLE_FIELDS.get(self.field)
+        kind = ALL_FILTERABLE_FIELDS.get(self.field)
         if kind is None:
-            close = difflib.get_close_matches(self.field, list(FILTERABLE_FIELDS), n=3, cutoff=0.5)
+            close = difflib.get_close_matches(
+                self.field, list(ALL_FILTERABLE_FIELDS), n=3, cutoff=0.5
+            )
             hint = f"; close matches: {close}" if close else ""
             raise ValueError(f"unknown filter field {self.field!r}{hint}")
         has_range = self.gte is not None or self.lte is not None
@@ -200,10 +232,15 @@ class RangeFilter(BaseModel):
             members = FILTER_ENUM_VALUES[self.field]
             if v not in members:
                 raise ValueError(f"{self.field!r}: {v!r} is not one of {sorted(members)}")
+        elif kind is FilterKind.string_list and _ENTITY_NAME_RE.fullmatch(v) is None:
+            raise ValueError(
+                f"{self.field!r} needs entity names matching {ENTITY_NAME_PATTERN}, got {v!r}"
+            )
 
 
 # Only the ``param_only`` recall channel applies soft boosts (score = sum of the weights of the
-# matched boosts); every other channel ignores them (ADR-0010 D-010).
+# matched boosts); every other channel ignores them (ADR-0010 D-010). Soft boosts are scalar: a
+# boost on a LIST_FILTERABLE_FIELDS field raises ``ValueError`` (ADR-0021 D-8).
 class SoftBoost(BaseModel):
     """A non-exclusive preference: docs matching ``filter`` get ``weight`` added in fusion."""
 
@@ -211,6 +248,14 @@ class SoftBoost(BaseModel):
 
     filter: RangeFilter
     weight: FiniteFloat = Field(default=1.0, gt=0.0)
+
+    @model_validator(mode="after")
+    def _scalar_only(self) -> SoftBoost:
+        if self.filter.field in LIST_FILTERABLE_FIELDS:
+            raise ValueError(
+                f"soft boosts accept scalar fields only; {self.filter.field!r} is a list field"
+            )
+        return self
 
 
 # EventQuery semantics (ADR-0010 addendum A1, A2): ``max_gap`` is the maximum number of intervening
@@ -249,7 +294,22 @@ class VectorQuery(BaseModel):
         return self
 
 
+USECASE_NAME_PATTERN: Final[str] = r"^[a-z][a-z0-9_]{0,63}$"
+"""Format of a use-case preset name (= the stem of ``configs/search/usecases/<name>.yaml``)."""
+
+UseCaseName = Annotated[str, StringConstraints(pattern=USECASE_NAME_PATTERN)]
+
+
 class SearchRequest(BaseModel):
+    """A search request.
+
+    ``usecase`` names a preset (``schemas.usecase.UseCasePreset``); ``max_per_episode`` and
+    ``exclude_same_episode`` shape the displayed results (ADR-0021 D-9). Precedence: a field
+    counts as given iff it is in ``model_fields_set``; a given value beats the preset's, which
+    beats today's default. All three default to ``None`` (= not given), which with no preset
+    reproduces today's behaviour (no cap, no exclusion).
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
@@ -259,6 +319,9 @@ class SearchRequest(BaseModel):
     ranking_profile: RankingProfile | None = None
     top_k: int = Field(default=20, ge=1, le=1000)
     debug: bool = False
+    usecase: UseCaseName | None = None
+    max_per_episode: int | None = Field(default=None, ge=1, le=1000)
+    exclude_same_episode: bool | None = None
 
     @model_validator(mode="after")
     def _has_query(self) -> SearchRequest:

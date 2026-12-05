@@ -38,6 +38,13 @@
         <label for="top-k">Results</label>
         <input id="top-k" type="number" min="1" max="50" step="1" value="10">
       </div>
+      <div class="row">
+        <label for="usecase">Use case</label>
+        <select id="usecase">
+          <option value="">none (plain search)</option>
+        </select>
+        <span id="usecase-description" class="meta"></span>
+      </div>
       <details id="filters">
         <summary>Parameter filters (exact)</summary>
         <div class="filter-grid">

@@ -1,0 +1,18 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: controller_debug
+description: >-
+  Controls engineer: unstable behaviour by waveform and events.
+ranking_profile: sensor_anomaly_debug
+default_filters: []
+top_k: 20
+mmr_lambda: null
+max_per_episode: 2
+exclude_same_episode: true
+keep: []
+vary: []
+outcome: null
+example_queries:
+  - {en: "slip while lifting a heavy object", ja: "重い物体を持ち上げ中に滑った"}
+  - {en: "force spike during stacking", ja: "積み上げ中の力覚スパイク"}

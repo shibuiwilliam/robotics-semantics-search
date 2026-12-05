@@ -1,0 +1,18 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: sim_to_real_match
+description: >-
+  Simulation that matches real conditions (robot, object, friction, mass).
+ranking_profile: sim_config_match
+default_filters: []
+top_k: 20
+mmr_lambda: null
+max_per_episode: 1
+exclude_same_episode: true
+keep: []
+vary: []
+outcome: null
+example_queries:
+  - {en: "UR5e picking a cylinder with friction 0.4 and mass 0.8 kg", ja: "摩擦0.4、質量0.8kgの円柱をUR5eでつかむ"}
+  - {en: "Franka pushing a sphere on a low-friction table", ja: "低摩擦のテーブルでFrankaが球体を押す"}

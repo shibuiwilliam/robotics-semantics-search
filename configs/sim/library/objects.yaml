@@ -1,0 +1,50 @@
+# Target-object shapes of the Phase 6 scenario scenes (ADR-0021 D-3; owner P6-A2).
+# Loaded by robosearch.sim._mjcf.scenario_parts.load_object_library. NOT under a directory the
+# Pass 1 config identity hashes (ADR-0021 F1); the scenario identity (scenario_config_sha256,
+# ADR-0021 D-4) covers every file of configs/sim/library/.
+#
+# Every shape is a MuJoCo primitive defined inline in the episode's model.xml (no file, no
+# download: asset_manifest_sha256 is unchanged). The target body, joint and geom are named
+# object_<shape>, object_<shape>_joint, object_<shape>_geom.
+#
+#   geom_type: the MuJoCo geom type (equal to the shape name)
+#   size_m:    the MuJoCo geom `size` (box: half-extents x y z; cylinder: radius, half-height;
+#              sphere: radius; capsule: radius, half-length of the cylinder part, axis vertical;
+#              ellipsoid: semi-axes x y z). Fixed per shape (no size DR in Phase 6).
+#   upright_axis: geom-local axis that points along world z (default z). The geom, not the body,
+#              is rotated, so the body starts at the identity orientation. The ellipsoid rests on
+#              its smallest semi-axis (0.028, local y): resting on 0.03 (local z) is an unstable
+#              equilibrium (curvature radius 0.028^2 / 0.03 < 0.03) and it rolls away by itself.
+#   slot:      which template home pose of the base scene (configs/sim/robots/*.yaml `objects`)
+#              the target starts at; its height is recomputed so the shape rests on the table.
+#   rgba:      colour of the material object_<shape>_mat (box and cylinder: the base scene's).
+version: 1
+rest_clearance_m: 0.0005          # gap between the resting shape and the table top at t = 0 (legacy value)
+max_closing_width_m: 0.07         # widest horizontal extent allowed (finger closing axis), checked at load
+shapes:
+  box:
+    geom_type: box
+    size_m: [0.03, 0.03, 0.03]
+    slot: box
+    rgba: [0.2, 0.45, 0.8, 1.0]
+  cylinder:
+    geom_type: cylinder
+    size_m: [0.03, 0.04]
+    slot: cylinder
+    rgba: [0.8, 0.25, 0.2, 1.0]
+  sphere:
+    geom_type: sphere
+    size_m: [0.03]
+    slot: box
+    rgba: [0.25, 0.7, 0.3, 1.0]
+  capsule:
+    geom_type: capsule
+    size_m: [0.025, 0.03]
+    slot: cylinder
+    rgba: [0.85, 0.65, 0.15, 1.0]
+  ellipsoid:
+    geom_type: ellipsoid
+    size_m: [0.035, 0.028, 0.03]
+    upright_axis: y
+    slot: box
+    rgba: [0.6, 0.3, 0.75, 1.0]

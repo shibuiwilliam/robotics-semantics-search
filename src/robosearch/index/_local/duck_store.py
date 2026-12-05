@@ -35,6 +35,7 @@ from .columns import (
     NUMERIC_COLUMNS,
     ColumnValue,
 )
+from .entities import entities_of_blob
 from .errors import IndexCorruptedError
 from .events import EVENT_NAMES
 from .text import TextFields
@@ -381,6 +382,25 @@ class DuckStore:
             run = raw[int(offsets[0]) : int(offsets[m])]
             block = run.view(np.float16).reshape(-1, dims)
             data[a + np.flatnonzero(valid)] = block
+
+    def load_entities(self, chunk_rows: int = 20_000) -> dict[str, list[int]]:
+        """``entity name -> ascending alive ordinals`` read back from the stored documents
+        (``doc_z``): the exact ``mjcf_entities`` membership (ADR-0021 D-8). Read-only."""
+        n = self.n_rows()
+        grouped: dict[str, list[int]] = {}
+        for a in range(0, n, chunk_rows):
+            tbl = self._table(
+                "SELECT ordinal, doc_z FROM docs WHERE ordinal >= ? AND ordinal < ? "
+                "AND ordinal NOT IN (SELECT ordinal FROM tombstones) ORDER BY ordinal",
+                [a, a + chunk_rows],
+            )
+            ordinals: list[int] = tbl.column("ordinal").to_pylist()
+            blobs: list[bytes] = tbl.column("doc_z").to_pylist()
+            for ordinal, blob in zip(ordinals, blobs, strict=True):
+                for name in dict.fromkeys(entities_of_blob(blob)):
+                    grouped.setdefault(name, []).append(ordinal)
+            del tbl, blobs
+        return grouped
 
     def iter_alive_batches(
         self, batch_rows: int

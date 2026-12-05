@@ -13,6 +13,10 @@ all match; a query with ``alts`` passes if any reading does.
   token it does not contain) may not rise above the measured ceilings.
 
 The scorer is a faithful port of ``data/reports/p2-s4/common.py`` (which is git-ignored data).
+
+ADR-0021 D-11: the 10 queries that name a box, cube or cylinder expect, in addition, their
+``mjcf_entities`` filter (the documented mechanical rule ``gold_support.P6_SHAPE_RULE``, applied
+to every reading); the frozen block, its sha256, the floors and the ceilings are unchanged.
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ import yaml
 
 from robosearch.schemas.search import FILTERABLE_FIELDS, FilterKind, ParsedSearchPlan, RangeFilter
 from robosearch.search.query_router import QueryRouter
+
+from .gold_support import P6_SHAPE_RULE, load_gold, shape_entities
 
 HARD_PATH = Path(__file__).resolve().parents[3] / "configs" / "search" / "hard_queries.yaml"
 FROZEN_SHA256 = "7e1f686957769804c8f88dfdb7eb005df8d4c5f7ccfeba43e46a3282c1fef63d"
@@ -179,12 +185,27 @@ def _document() -> dict[str, Any]:
     return cast("dict[str, Any]", yaml.safe_load(HARD_PATH.read_text(encoding="utf-8")))
 
 
-def load_hard() -> list[HardQuery]:
+def _p6_amended(qid: str, variant: Variant) -> Variant:
+    """ADR-0021 D-11 shape rule: a query naming a shape also expects its ``mjcf_entities`` filter.
+
+    Applied to every reading (``alts`` too); the frozen block itself is never edited and the
+    hallucination ceilings stay as measured (gold_support.P6_SHAPE_RULE documents the rule).
+    """
+    entities = P6_SHAPE_RULE.get(qid)
+    if entities is None:
+        return variant
+    added = Item("mjcf_entities", vals=frozenset(entities))
+    return Variant([*variant.hard, added], variant.soft, variant.ev)
+
+
+def load_hard(*, p6_rule: bool = True) -> list[HardQuery]:
     doc = _document()
     split = {i: name for name, ids in doc["splits"].items() for i in ids}
     out: list[HardQuery] = []
     for q in doc["queries"]:
         variants = (_variant(q), *(_variant(a) for a in q.get("alts", [])))
+        if p6_rule:
+            variants = tuple(_p6_amended(q["id"], v) for v in variants)
         out.append(
             HardQuery(
                 id=q["id"],
@@ -259,6 +280,15 @@ def test_the_frozen_block_is_byte_identical_to_the_original() -> None:
     start = text.index(BEGIN) + len(BEGIN)
     frozen = text[start : text.index(END)]
     assert hashlib.sha256(frozen.encode("utf-8")).hexdigest() == FROZEN_SHA256
+
+
+def test_the_p6_shape_rule_table_matches_an_independent_surface_scan() -> None:
+    """``P6_SHAPE_RULE`` names exactly the frozen gold / hard queries that mention a shape."""
+    texts = {q.id: q.text for q in load_gold()}
+    texts.update({q.id: q.text for q in load_hard(p6_rule=False)})
+    assert len(texts) == 145 + 119  # the ids of the two sets are disjoint
+    scanned = {qid: found for qid, text in texts.items() if (found := shape_entities(text))}
+    assert scanned == P6_SHAPE_RULE
 
 
 def test_the_set_has_119_queries_and_a_complete_split(queries: list[HardQuery]) -> None:

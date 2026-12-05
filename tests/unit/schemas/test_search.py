@@ -6,9 +6,13 @@ import pytest
 from pydantic import ValidationError
 
 from robosearch.schemas import (
+    ALL_FILTERABLE_FIELDS,
     C_CANON,
+    ENTITY_NAME_PATTERN,
     FILTER_ENUM_VALUES,
     FILTERABLE_FIELDS,
+    LIST_FILTERABLE_FIELDS,
+    USECASE_NAME_PATTERN,
     EventQuery,
     FilterKind,
     ParsedSearchPlan,
@@ -146,7 +150,7 @@ def test_filterable_fields_exact_set_is_pinned() -> None:
 
 
 def test_filter_kind_names_and_enum_values() -> None:
-    assert [k.value for k in FilterKind] == ["numeric", "boolean", "enum", "string"]
+    assert [k.value for k in FilterKind] == ["numeric", "boolean", "enum", "string", "string_list"]
     assert FILTER_ENUM_VALUES["params.ctrl_mode"] == {"position", "velocity", "torque", "impedance"}
     assert set(FILTER_ENUM_VALUES) == {
         p for p, k in FILTERABLE_FIELDS.items() if k is FilterKind.enum
@@ -170,7 +174,8 @@ def test_range_filter_in_alias_and_default_alias_serialization() -> None:
 
 def test_range_filter_field_json_schema_lists_filterable_fields() -> None:
     schema = RangeFilter.model_json_schema()
-    assert schema["properties"]["field"]["enum"] == sorted(FILTERABLE_FIELDS)
+    assert schema["properties"]["field"]["enum"] == sorted(ALL_FILTERABLE_FIELDS)
+    assert "mjcf_entities" in schema["properties"]["field"]["enum"]
 
 
 def test_valid_filters_of_every_kind_roundtrip() -> None:
@@ -232,6 +237,99 @@ def test_soft_boost_validates_filter() -> None:
         SoftBoost.model_validate({"filter": {"field": "nope", "eq": 1}})
     sb = SoftBoost(filter=RangeFilter(field="params.task_success", eq=True), weight=2.0)
     assert SoftBoost.model_validate_json(sb.model_dump_json()) == sb
+
+
+# --------------------------------------------------------------------------- list fields (ADR-0021)
+def test_list_filterable_fields_are_separate_from_scalar_fields() -> None:
+    assert dict(LIST_FILTERABLE_FIELDS) == {"mjcf_entities": FilterKind.string_list}
+    assert "mjcf_entities" not in FILTERABLE_FIELDS  # mirrored column layouts unchanged (F4)
+    assert len(FILTERABLE_FIELDS) == 29
+    assert list(ALL_FILTERABLE_FIELDS) == [*FILTERABLE_FIELDS, *LIST_FILTERABLE_FIELDS]
+    assert all(ALL_FILTERABLE_FIELDS[k] is v for k, v in FILTERABLE_FIELDS.items())
+    assert set(FILTER_ENUM_VALUES) <= set(FILTERABLE_FIELDS)
+    assert ENTITY_NAME_PATTERN == r"^[A-Za-z0-9_]{1,64}$"
+    for mapping in (LIST_FILTERABLE_FIELDS, ALL_FILTERABLE_FIELDS):
+        with pytest.raises(TypeError):
+            mapping["x"] = FilterKind.string  # pyright: ignore[reportIndexIssue]  # read-only
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"field": "mjcf_entities", "eq": "object_box"},
+        {"field": "mjcf_entities", "eq": "Object_Box_2"},
+        {"field": "mjcf_entities", "in": ["obstacle_1", "obstacle_2"]},
+        {"field": "mjcf_entities", "in": ["shelf_board"]},
+        {"field": "mjcf_entities", "eq": "a" * 64},
+    ],
+)
+def test_list_filter_accepts_eq_and_in_with_entity_names(payload: dict[str, object]) -> None:
+    f = RangeFilter.model_validate(payload)
+    assert RangeFilter.model_validate_json(f.model_dump_json()) == f
+    assert ParsedSearchPlan(hard_filters=(f,)).hard_filters == (f,)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"field": "mjcf_entities", "gte": 1.0},
+        {"field": "mjcf_entities", "lte": 1.0},
+        {"field": "mjcf_entities", "gte": 0.0, "lte": 1.0},
+        {"field": "mjcf_entities", "eq": "object_box", "in": ["bin"]},
+        {"field": "mjcf_entities", "in": []},
+        {"field": "mjcf_entities"},
+        {"field": "mjcf_entities", "eq": 1},
+        {"field": "mjcf_entities", "eq": True},
+        {"field": "mjcf_entities", "eq": 1.5},
+        {"field": "mjcf_entities", "in": ["object_box", 2]},
+        {"field": "mjcf_entities", "eq": ""},
+        {"field": "mjcf_entities", "eq": "object box"},
+        {"field": "mjcf_entities", "eq": "object-box"},
+        {"field": "mjcf_entities", "eq": "object_box\n"},
+        {"field": "mjcf_entities", "eq": "箱"},
+        {"field": "mjcf_entities", "eq": "a" * 65},
+        {"field": "mjcf_entities", "in": ["bin", "shelf board"]},
+        {"field": "mjcf_entities.0", "eq": "object_box"},
+        {"field": "mjcf_entity", "eq": "object_box"},
+    ],
+)
+def test_list_filter_rejections(payload: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        RangeFilter.model_validate(payload)
+
+
+def test_list_filter_range_message_names_the_kind() -> None:
+    with pytest.raises(ValidationError, match="string_list; only eq/in are allowed"):
+        RangeFilter(field="mjcf_entities", gte=1.0)
+
+
+def test_unknown_field_close_matches_include_list_fields() -> None:
+    with pytest.raises(ValidationError, match="mjcf_entities"):
+        RangeFilter(field="mjcf_entity", eq="object_box")
+
+
+def test_several_list_filters_in_one_plan_are_allowed() -> None:
+    plan = ParsedSearchPlan(
+        hard_filters=(
+            RangeFilter(field="mjcf_entities", eq="object_box"),
+            RangeFilter.model_validate({"field": "mjcf_entities", "in": ["bin", "shelf_board"]}),
+            RangeFilter(field="params.task_type", eq="bin_place"),
+        )
+    )
+    assert ParsedSearchPlan.model_validate_json(plan.model_dump_json()) == plan
+
+
+def test_soft_boost_refuses_list_fields() -> None:
+    with pytest.raises(ValidationError, match="scalar fields only"):
+        SoftBoost(filter=RangeFilter(field="mjcf_entities", eq="object_box"))
+    with pytest.raises(ValidationError, match="scalar fields only"):
+        SoftBoost.model_validate({"filter": {"field": "mjcf_entities", "in": ["bin"]}})
+    with pytest.raises(ValidationError, match="scalar fields only"):
+        ParsedSearchPlan.model_validate(
+            {"soft_boosts": [{"filter": {"field": "mjcf_entities", "eq": "bin"}}]}
+        )
+    # scalar boosts are unaffected
+    SoftBoost(filter=RangeFilter(field="params.robot_model", eq="ur5e_2f85"), weight=0.5)
 
 
 # ----------------------------------------------------------------------------- other plan parts
@@ -332,6 +430,68 @@ def test_request_roundtrip_and_validation() -> None:
         SearchRequest(text="   ")
     with pytest.raises(ValidationError):
         SearchRequest(text="x", top_k=0)
+
+
+# --------------------------------------------------------------------------- request shaping fields
+def test_request_new_fields_default_to_not_given() -> None:
+    req = SearchRequest(text="slip")
+    assert req.usecase is None
+    assert req.max_per_episode is None
+    assert req.exclude_same_episode is None
+    assert {"usecase", "max_per_episode", "exclude_same_episode"}.isdisjoint(req.model_fields_set)
+    # a legacy JSON body (without the new keys) validates to the same request
+    legacy: dict[str, object] = {"text": "slip", "filters": [], "top_k": 20, "debug": False}
+    assert SearchRequest.model_validate(legacy) == req
+
+
+def test_request_new_fields_given_are_in_fields_set() -> None:
+    req = SearchRequest.model_validate(
+        {
+            "text": "slip",
+            "usecase": "qa_failure_triage",
+            "max_per_episode": 1,
+            "exclude_same_episode": False,
+        }
+    )
+    assert req.usecase == "qa_failure_triage"
+    assert req.max_per_episode == 1
+    assert req.exclude_same_episode is False
+    assert {"usecase", "max_per_episode", "exclude_same_episode"} <= req.model_fields_set
+    assert SearchRequest.model_validate_json(req.model_dump_json()) == req
+    # an explicit null is "given" too (precedence reads model_fields_set)
+    explicit_none = SearchRequest.model_validate({"text": "x", "max_per_episode": None})
+    assert "max_per_episode" in explicit_none.model_fields_set
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"max_per_episode": 0},
+        {"max_per_episode": 1001},
+        {"max_per_episode": 1.5},
+        {"usecase": ""},
+        {"usecase": "QA"},
+        {"usecase": "1abc"},
+        {"usecase": "qa-failure"},
+        {"usecase": "a" * 65},
+        {"usecase": "../etc"},
+        {"exclude_same_episode": "maybe"},
+    ],
+)
+def test_request_new_field_rejections(patch: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SearchRequest.model_validate({"text": "x"} | patch)
+
+
+def test_usecase_name_pattern() -> None:
+    assert USECASE_NAME_PATTERN == r"^[a-z][a-z0-9_]{0,63}$"
+    for good in ("a", "device_recall", "qa_failure_triage", "x" * 64, "a1_2"):
+        assert SearchRequest(text="x", usecase=good).usecase == good
+
+
+def test_request_list_filter_roundtrip() -> None:
+    req = SearchRequest(filters=(RangeFilter(field="mjcf_entities", eq="object_sphere"),))
+    assert SearchRequest.model_validate_json(req.model_dump_json()) == req
 
 
 def _hit(**patch: Any) -> SearchHit:

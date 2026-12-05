@@ -18,6 +18,7 @@ from typing import Final
 
 from robosearch.schemas import (
     FILTERABLE_FIELDS,
+    LIST_FILTERABLE_FIELDS,
     FilterKind,
     IndexManifest,
     SaxField,
@@ -32,6 +33,7 @@ __all__ = [
     "CONTENT_CLUSTER",
     "LEXICAL_FIELD_NAMES",
     "LEXICAL_SOURCES",
+    "LIST_FILTER_ATTRIBUTES",
     "MAX_HITS",
     "MAX_QUERY_ITEMS",
     "META_NAMESPACE",
@@ -87,6 +89,15 @@ LEXICAL_SOURCES: Final[Mapping[str, str]] = MappingProxyType(
 LEXICAL_FIELD_NAMES: Final[tuple[str, ...]] = tuple(LEXICAL_SOURCES)
 BM25F_FIELDS: Final[tuple[str, ...]] = ("task", "events", "caption_en", "caption_ja", "entities")
 SAX_LEXICAL_FIELDS: Final[tuple[str, ...]] = tuple(f"sax_{f.value}" for f in SaxField)
+
+LIST_FILTER_ATTRIBUTES: Final[Mapping[str, str]] = MappingProxyType(
+    {"mjcf_entities": "entities_set"}
+)
+"""List filter field (``LIST_FILTERABLE_FIELDS``) -> its ``array<string>`` attribute (ADR-0021
+D-8): exact, case-sensitive (``match: cased``), ``fast-search``, not indexed; ``eq`` is
+``contains``, ``in`` an ``or`` of ``contains``."""
+if set(LIST_FILTER_ATTRIBUTES) != set(LIST_FILTERABLE_FIELDS):
+    raise RuntimeError("every list filter field needs a Vespa attribute")
 
 SUMMARY_IDS: Final[str] = "rs_ids"
 SUMMARY_EVENTS: Final[str] = "rs_events"
@@ -195,6 +206,8 @@ def segment_field_mapping() -> dict[str, tuple[str, ...]]:
         if kind is FilterKind.numeric:
             names.append("boost_num")
         names.append("boost_cat")
+    for path, attribute in LIST_FILTER_ATTRIBUTES.items():
+        out.setdefault(path, []).append(attribute)
     for name, path in LEXICAL_SOURCES.items():
         out.setdefault(path, []).extend((f"lex_{name}", f"tf_{name}", f"len_{name}"))
     out["event_sequence_tokens"].append("events")  # raw tokens for the event-order DP

@@ -495,6 +495,37 @@ def test_very_long_in_lists(opener: Opener) -> None:
     assert backend.delete(strings) == 7
 
 
+def test_entity_list_filter_on_the_server(opener: Opener) -> None:
+    """ADR-0021 D-8 on the live ``entities_set`` attribute: whole names, case-sensitive (also for
+    names a word-matching index would split), ``in`` lists of many names, ANDed with scalars."""
+    backend = opener()
+    names: tuple[list[str], ...] = (
+        ["object_box", "table_top"],
+        ["object_box_2", "table_top"],
+        ["Object_box", "table_top"],
+        ["object", "box"],
+        ["OBJECT_BOX"],
+        [],
+    )
+    docs = [make_doc(40 + i, overrides={"mjcf_entities": n}) for i, n in enumerate(names)]
+    feed_ok(backend, docs)
+    by_name = {sid: set(n) for sid, n in zip((d.segment_id for d in docs), names, strict=True)}
+
+    def ids(flt: RangeFilter, *more: RangeFilter) -> list[str]:
+        hits = backend.recall(make_request("param_only", hard_filters=[flt, *more]))
+        return [h.segment_id for h in hits]
+
+    for value in ("object_box", "object_box_2", "Object_box", "OBJECT_BOX", "object", "box"):
+        flt = RangeFilter(field="mjcf_entities", eq=value)
+        assert ids(flt) == sorted(s for s, n in by_name.items() if value in n), value
+    assert ids(RangeFilter(field="mjcf_entities", eq="object_bo")) == []
+    many = [f"part_{i}" for i in range(2_000)] + ["Object_box", "box"]
+    flt = RangeFilter.model_validate({"field": "mjcf_entities", "in": many})
+    assert ids(flt) == sorted(s for s, n in by_name.items() if n & set(many))
+    both = RangeFilter(field="mjcf_entities", eq="table_top")
+    assert ids(both, RangeFilter(field="segment_id", eq=docs[1].segment_id)) == [docs[1].segment_id]
+
+
 def test_event_candidate_limit_is_an_error_on_the_server_too(opener: Opener) -> None:
     backend = opener(config=VespaBackendConfig(max_event_candidates=3))
     feed_ok(

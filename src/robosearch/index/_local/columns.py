@@ -4,6 +4,10 @@ Every filterable field is mirrored in three places (ADR-0002 decision 1, schema 
 9.2): a DuckDB column (persistence), a tantivy fast field (filter-first lexical queries) and the
 in-memory column of this module (exact boolean masks for the vector, event and ``param_only``
 paths). Numerics are ``float64`` everywhere so that comparisons at a bound equal Python's.
+
+The list field ``mjcf_entities`` (``LIST_FILTERABLE_FIELDS``, ADR-0021 D-8) is NOT mirrored as a
+column: its exact membership lives in the in-memory :class:`~.entities.EntityStore` that the
+column store carries alongside (derived from the stored documents, see :mod:`.entities`).
 """
 
 from __future__ import annotations
@@ -17,9 +21,16 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from robosearch.schemas import FILTERABLE_FIELDS, FilterKind, RangeFilter, SegmentDocument
+from robosearch.schemas import (
+    FILTERABLE_FIELDS,
+    LIST_FILTERABLE_FIELDS,
+    FilterKind,
+    RangeFilter,
+    SegmentDocument,
+)
 
 from .arrays import GrowArray
+from .entities import EntityStore, EntityView, check_list_filter, entity_mask, is_list_filter
 
 BoolArray = NDArray[np.bool_]
 F64Array = NDArray[np.float64]
@@ -120,13 +131,15 @@ class CategoricalColumn:
 
 @dataclass(frozen=True, slots=True)
 class ColumnView:
-    """Immutable per-snapshot view of the filter columns (``n`` rows each)."""
+    """Immutable per-snapshot view of the filter columns (``n`` rows each) and of the exact
+    entity membership of the list field ``mjcf_entities``."""
 
     n: int
     numeric: Mapping[str, F64Array]
     boolean: Mapping[str, BoolArray]
     codes: Mapping[str, I32Array]
     lookups: Mapping[str, Mapping[str, int]]
+    entities: EntityView
 
 
 class ColumnStore:
@@ -142,11 +155,19 @@ class ColumnStore:
         self.categorical: dict[str, CategoricalColumn] = {
             c.path: CategoricalColumn() for c in CATEGORICAL_COLUMNS
         }
+        self.entities = EntityStore()
         self.size = 0
 
-    def append_rows(self, rows: Sequence[Sequence[ColumnValue]]) -> None:
-        """Append rows given in ``FILTER_COLUMNS`` order."""
+    def append_rows(
+        self,
+        rows: Sequence[Sequence[ColumnValue]],
+        entities: Sequence[Sequence[str]] | None = None,
+    ) -> None:
+        """Append rows given in ``FILTER_COLUMNS`` order, with each row's ``mjcf_entities``
+        (``None``: no entities for any of them)."""
         m = len(rows)
+        if entities is not None and len(entities) != m:
+            raise ValueError(f"{len(entities)} entity lists for {m} rows")
         for j, col in enumerate(FILTER_COLUMNS):
             values = [row[j] for row in rows]
             if col.kind is FilterKind.numeric:
@@ -160,6 +181,7 @@ class ColumnStore:
                 self.categorical[col.path].append(
                     [v if isinstance(v, str) else None for v in values]
                 )
+        self.entities.append(entities if entities is not None else [()] * m)
         self.size += m
 
     def view(self, n: int) -> ColumnView:
@@ -169,21 +191,38 @@ class ColumnStore:
             boolean={p: a.view(n) for p, a in self.boolean.items()},
             codes={p: c.codes.view(n) for p, c in self.categorical.items()},
             lookups={p: c.lookup for p, c in self.categorical.items()},
+            entities=self.entities.view(n),
         )
 
 
 # ------------------------------------------------------------------------------ filter semantics
 def check_filter(f: RangeFilter) -> FilterColumn:
-    """The mirrored column of ``f``; ``ValueError`` for a field outside ``FILTERABLE_FIELDS``
-    (also when the ``RangeFilter`` validator was bypassed with ``model_construct``)."""
+    """The mirrored column of a SCALAR filter ``f``; ``ValueError`` for a field outside
+    ``FILTERABLE_FIELDS`` (also when the ``RangeFilter`` validator was bypassed with
+    ``model_construct``), including a list field: soft boosts are scalar (ADR-0021 D-8), and
+    hard filters go through :func:`check_hard_filter`."""
     col = COLUMN_BY_PATH.get(f.field)
     if col is None:
+        if f.field in LIST_FILTERABLE_FIELDS:
+            raise ValueError(
+                f"{f.field!r} is a list field; it is only valid as a hard filter (eq/in)"
+            )
         raise ValueError(f"unknown filter field {f.field!r}")
     if col.kind is not FilterKind.numeric and (f.gte is not None or f.lte is not None):
         raise ValueError(f"{f.field!r} is {col.kind.value}; only eq/in are allowed")
     if f.gte is None and f.lte is None and f.eq is None and f.in_ is None:
         raise ValueError(f"filter on {f.field!r} has no condition (gte/lte, eq or in)")
     return col
+
+
+def check_hard_filter(f: RangeFilter) -> FilterColumn | None:
+    """Validate a HARD filter: the mirrored column of a scalar filter, or ``None`` for a valid
+    list-field filter; ``ValueError`` for a field outside ``ALL_FILTERABLE_FIELDS`` or a
+    condition the field's kind does not allow."""
+    if is_list_filter(f):
+        check_list_filter(f)
+        return None
+    return check_filter(f)
 
 
 def number_of(field: str, v: object) -> float:
@@ -205,8 +244,11 @@ def bool_of(field: str, v: object) -> bool:
 
 
 def filter_mask(view: ColumnView, f: RangeFilter) -> BoolArray:
-    """Exact boolean mask of the rows of ``view`` that satisfy ``f`` (bounds inclusive)."""
-    col = check_filter(f)
+    """Exact boolean mask of the rows of ``view`` that satisfy ``f`` (bounds inclusive; list
+    fields: contains / contains any)."""
+    col = check_hard_filter(f)
+    if col is None:
+        return entity_mask(view.entities, f)
     n = view.n
     mask = np.ones(n, dtype=np.bool_)
     if col.kind is FilterKind.numeric:
@@ -248,7 +290,7 @@ def combine_filters(
 ) -> BoolArray:
     """``alive`` AND every filter (a conjunction; no filters returns ``alive`` itself)."""
     for f in filters:  # validate every filter even on an empty index
-        check_filter(f)
+        check_hard_filter(f)
     if view.n == 0:
         return alive
     mask: BoolArray | None = None

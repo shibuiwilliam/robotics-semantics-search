@@ -1,0 +1,67 @@
+# Phase 6 corpus `bench-diverse` (ADR-0021 D-7): 6,000 scenario episodes for the G6 checks
+# Pure data, loaded by robosearch.sim.corpus.load_corpus_config; the file name is the corpus name
+# and the Pass 1 run_id. `pass1` is a Pass1Config (scenario corpus: `scenario_mix` + `families`,
+# ADR-0021 D-6), `pass2` a Pass2Config (sim/pass2_render.py).
+# Rebuild: `robosearch corpus build bench-diverse` (idempotent, resumable; heavy lock); same config
+# + same platform => identical corpus fingerprint. Changing anything but worker counts changes the
+# corpus identity, and so does any edit of configs/sim/scenarios/*.yaml or
+# configs/sim/library/*.yaml (scenario_library_sha256).
+#
+# 4,880 independent episodes (scenario_mix) + 1,120 family members (18.7 %):
+#   twins (robot_model, 2 members):            pick_and_place 60, cluttered_pick 40, push_slide 40,
+#                                              stack 30 bases                         -> 340
+#   surface_friction sweep (7 members):        push_slide 20, pick_and_place 15 bases  -> 245
+#   object_mass_kg sweep (7 members):          lift_and_hold_with_disturbance 20,
+#                                              shelf_place 10 bases                    -> 210
+#   target_object sweep (5 members):           pick_and_place 20, bin_place 15 bases   -> 175
+#   controller_style sweep (3 members):        stack 25, cluttered_pick 25 bases       -> 150
+# Per-scenario totals: pick_and_place 965, lift_and_hold_with_disturbance 780, cluttered_pick 955,
+# bin_place 775, shelf_place 770, stack 835, push_slide 920 (= 6,000). 600 rendered (10 %).
+name: bench-diverse
+description: "bench-diverse: 6,000 scenario episodes (600 rendered), 7 scenarios, 1,120 variation-family members"
+
+pass1:
+  robot_models: [franka_panda, ur5e_2f85]
+  scenario_mix:
+    - {spec: configs/sim/scenarios/pick_and_place.yaml, n_episodes: 640}
+    - {spec: configs/sim/scenarios/lift_and_hold_with_disturbance.yaml, n_episodes: 640}
+    - {spec: configs/sim/scenarios/cluttered_pick.yaml, n_episodes: 800}
+    - {spec: configs/sim/scenarios/bin_place.yaml, n_episodes: 700}
+    - {spec: configs/sim/scenarios/shelf_place.yaml, n_episodes: 700}
+    - {spec: configs/sim/scenarios/stack.yaml, n_episodes: 700}
+    - {spec: configs/sim/scenarios/push_slide.yaml, n_episodes: 700}
+  families:
+    # twins: axis robot_model, one member per robot_models entry
+    - {kind: twin, scenario: pick_and_place, n_bases: 60}
+    - {kind: twin, scenario: cluttered_pick, n_bases: 40}
+    - {kind: twin, scenario: push_slide, n_bases: 40}
+    - {kind: twin, scenario: stack, n_bases: 30}
+    # one-factor sweeps
+    - {kind: sweep, scenario: push_slide, axis: surface_friction, values: [0.2, 0.35, 0.5, 0.7, 0.9, 1.2, 1.5], n_bases: 20}
+    - {kind: sweep, scenario: pick_and_place, axis: surface_friction, values: [0.2, 0.35, 0.5, 0.7, 0.9, 1.2, 1.5], n_bases: 15}
+    - {kind: sweep, scenario: lift_and_hold_with_disturbance, axis: object_mass_kg, values: [0.05, 0.08, 0.2, 0.4, 0.7, 1.0, 1.5], n_bases: 20}
+    - {kind: sweep, scenario: shelf_place, axis: object_mass_kg, values: [0.05, 0.08, 0.2, 0.4, 0.7, 1.0, 1.5], n_bases: 10}
+    - {kind: sweep, scenario: pick_and_place, axis: target_object, values: [box, cylinder, sphere, capsule, ellipsoid], n_bases: 20}
+    - {kind: sweep, scenario: bin_place, axis: target_object, values: [box, cylinder, sphere, capsule, ellipsoid], n_bases: 15}
+    - {kind: sweep, scenario: stack, axis: controller_style, values: [cautious, nominal, aggressive], n_bases: 25}
+    - {kind: sweep, scenario: cluttered_pick, axis: controller_style, values: [cautious, nominal, aggressive], n_bases: 25}
+  n_episodes: 6000
+  run_seed: 6001        # pinned (D-7): differs from every earlier corpus seed
+  shard_size: 8
+  catalog_batch_size: 32
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    # 10% render budget (600 of 6000 episodes; max_render of the CLI can only lower it)
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40
+    # workers: null -> min(max_workers, ROBOSEARCH_WORKERS)

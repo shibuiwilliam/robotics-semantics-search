@@ -13,6 +13,11 @@ Design (ADR-0002, ADR-0010 and its addendum; contract suite ``tests/integration`
   filters, ``param_only`` and the vector / event paths; **float16 vectors** are scanned exactly
   in float32 chunks and rescored in float64; **event order** is a vectorised minimum-total-gap DP
   over a token matrix (never tantivy slop).
+* **Entity membership** (the list field ``mjcf_entities``, ADR-0021 D-8) is an in-memory
+  ``entity -> ordinals`` index derived at open from the stored documents (``doc_z``) and extended
+  on every feed; nothing new is persisted, so an index built before ADR-0021 opens unchanged and
+  filters exactly. The mask paths AND its mask in; the tantivy paths add a const-score term set
+  over the ``ordinal`` field.
 * **Snapshots**: one immutable snapshot per publish (row-count watermark, alive-mask copy, column
   views, tantivy searcher). Every ``recall`` reads exactly one snapshot, lock-free; a single writer
   (``flock``) appends and publishes under a short lock, so a replaced document never disappears.
@@ -71,6 +76,7 @@ from ._local.columns import (
     ColumnValue,
     ColumnView,
     check_filter,
+    check_hard_filter,
     combine_filters,
     extract_row,
     filter_mask,
@@ -176,6 +182,7 @@ class _Prepared:
 
     segment_id: str
     row: list[ColumnValue]
+    entities: tuple[str, ...]
     texts: TextFields
     events: list[int]
     vectors: dict[str, F16Array | None]
@@ -249,6 +256,7 @@ class LocalIndexBackend:
             self._cols.boolean[path].extend(flags)
         for path, (codes, dictionary) in state.categorical.items():
             self._cols.categorical[path].load(codes, dictionary)
+        self._cols.entities.load(n, self._duck.load_entities())
         self._cols.size = n
         for field, column in self._vec.items():
             column.load_with(
@@ -357,6 +365,7 @@ class LocalIndexBackend:
         return _Prepared(
             segment_id=sid,
             row=extract_row(doc),
+            entities=tuple(dict.fromkeys(doc.mjcf_entities)),
             texts=texts,
             events=encode_events(doc.event_sequence_tokens),
             vectors=vectors,
@@ -391,7 +400,7 @@ class LocalIndexBackend:
             raise
         # Durable everywhere; now the in-memory projection and the publish.
         try:
-            self._cols.append_rows(rows)
+            self._cols.append_rows(rows, [p.entities for p in prepared])
             for field, column in self._vec.items():
                 column.append([p.vectors[field] for p in prepared])
             self._events.append([p.events for p in prepared])
@@ -522,7 +531,7 @@ class LocalIndexBackend:
         snap = self._current()
         plan = request.plan
         for f in plan.hard_filters:
-            check_filter(f)
+            check_hard_filter(f)
         channel = request.channel
         if channel is RecallChannel.param_only:
             return self._recall_param(snap, request)
@@ -590,7 +599,9 @@ class LocalIndexBackend:
         request: RecallRequest,
         fields: dict[str, tuple[Sequence[str], float]],
     ) -> list[tuple[int, dict[str, float]]]:
-        filters = self._tantivy.filter_clauses(request.plan.hard_filters)
+        filters = self._tantivy.filter_clauses(
+            request.plan.hard_filters, snap.columns.entities, snap.alive
+        )
         found = self._tantivy.ranked(snap.searcher, fields, filters, request.k)
         return [(o, c) for o, c in found if o < snap.n and bool(snap.alive[o])]
 

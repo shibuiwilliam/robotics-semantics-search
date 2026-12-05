@@ -5,6 +5,10 @@ The client validates every filter first (an unknown field or a wrong value type 
 with ``repr(float)`` on ``double`` attributes, which is exact (``nextafter`` bounds included). A
 condition no stored value can satisfy (an empty or unholdable string, an empty ``in``, a
 non-finite number) is reported as ``None`` instead of being sent.
+
+The list field ``mjcf_entities`` (ADR-0021 D-8) is the ``array<string>`` attribute
+``entities_set`` (``match: cased``): ``eq: v`` is ``entities_set contains "v"`` (an element equals
+``v``, exactly and case-sensitively) and ``in`` an ``or`` of such conditions.
 """
 
 from __future__ import annotations
@@ -15,11 +19,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from robosearch.index._local.columns import bool_of, check_filter, number_of, string_of
+from robosearch.index._local.columns import (
+    bool_of,
+    check_filter,
+    check_hard_filter,
+    number_of,
+    string_of,
+)
+from robosearch.index._local.entities import entity_conditions
 from robosearch.schemas import FilterKind, RangeFilter
 
 from .encoding import boost_label, normalise_zero, server_holds
-from .layout import column_name
+from .layout import LIST_FILTER_ATTRIBUTES, column_name
 
 __all__ = ["BoostInputs", "boost_inputs", "filter_clause", "filter_clauses", "quote"]
 
@@ -87,9 +98,25 @@ def _bounds(column: str, gte: float | None, lte: float | None) -> str | None:
     return f"range({column}, {_number(lo)}, {_number(hi)})"
 
 
+def _list_clause(f: RangeFilter) -> str | None:
+    """``contains`` on the multi-value attribute of a list field (validated like the local
+    backend); ``None`` when no document can satisfy it."""
+    attribute = LIST_FILTER_ATTRIBUTES[f.field]
+    parts: list[str] = []
+    for names in entity_conditions(f):
+        held = [name for name in names if name and server_holds(name)]
+        clause = _any_of([f"{attribute} contains {quote(name)}" for name in held])
+        if clause is None:
+            return None
+        parts.append(clause)
+    return " and ".join(parts)
+
+
 def filter_clause(f: RangeFilter) -> str | None:
     """The YQL condition of one filter, or ``None`` when no document can satisfy it."""
-    col = check_filter(f)
+    col = check_hard_filter(f)
+    if col is None:
+        return _list_clause(f)
     column = column_name(col.path)
     parts: list[str | None] = []
     if col.kind is FilterKind.numeric:

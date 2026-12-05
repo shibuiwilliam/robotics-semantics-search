@@ -1,0 +1,18 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: device_recall
+description: >-
+  A robot recalls past cases like its current segment (over /v1/similar).
+ranking_profile: sim_config_match   # RRF-served, lowest latency target, motion and param_only legs
+default_filters: []
+top_k: 10
+mmr_lambda: null
+max_per_episode: 1
+exclude_same_episode: true
+keep: [robot_model, task_type]      # applied only with a seed segment (/v1/similar)
+vary: []
+outcome: null
+example_queries:                    # text form; keep is ignored without a seed
+  - {en: "UR5e stacking boxes", ja: "UR5eで箱を積む"}
+  - {en: "Franka push and slide", ja: "Frankaで押して滑らせる"}

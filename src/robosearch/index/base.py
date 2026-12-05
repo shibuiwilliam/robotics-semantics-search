@@ -102,10 +102,20 @@ class IndexBackend(Protocol):
         * Hard filters: ``request.plan.hard_filters`` are applied EXACTLY on every channel. A
           document outside any filter is NEVER returned, however high its score (CLAUDE.md
           section 3.2 step 2). Filters are applied before top-k selection, not after. A filter
-          on an unknown field raises ``ValueError`` (also when the ``RangeFilter`` validator
-          was bypassed). ``gte`` / ``lte`` are inclusive; an exclusive bound is the router's
-          job (``math.nextafter``). Filters never change BM25 collection statistics: a document
-          scores the same with and without a filter (ADR-0010 addendum A10).
+          on a field outside ``ALL_FILTERABLE_FIELDS`` raises ``ValueError`` (also when the
+          ``RangeFilter`` validator was bypassed). ``gte`` / ``lte`` are inclusive; an exclusive
+          bound is the router's job (``math.nextafter``). Filters never change BM25 collection
+          statistics: a document scores the same with and without a filter (ADR-0010 addendum
+          A10). All filters of a plan are ANDed.
+        * List fields (``LIST_FILTERABLE_FIELDS``, kind ``string_list``; today only
+          ``mjcf_entities``; ADR-0021 D-8): ``eq: v`` keeps a document whose list contains
+          ``v``; ``in: [a, b]`` keeps one whose list contains at least one of them. Matching is
+          exact and case-sensitive on whole entity names (``object_box`` never matches
+          ``object_box_2`` or ``Object_box``); ``gte`` / ``lte`` on a list field raise
+          ``ValueError``. Several filters on one list field are ANDed like any filters. List
+          filters obey every rule above (exact on every channel, before top-k, no effect on
+          scores). Only ``FILTERABLE_FIELDS`` are mirrored as filter columns; how a backend
+          evaluates list membership is backend-specific (ADR-0021 D-8).
         * Result membership (addendum A3/A4): the lexical channels (``bm25f``, ``event_phrase``,
           ``sax_ngram``) return ONLY documents with a positive match; ANN channels return the
           top ``k`` of all filter-passing documents that have the vector; ``param_only`` returns
@@ -140,7 +150,8 @@ class IndexBackend(Protocol):
         * Soft boosts: ``plan.soft_boosts`` are applied ONLY by the ``param_only`` channel, whose
           score is the sum of the weights of the boosts a document matches (over documents that
           pass the hard filters; ties by ``segment_id``). Every other channel ignores soft
-          boosts; fusion happens in L4.
+          boosts; fusion happens in L4. Soft boosts are scalar (the ``SoftBoost`` validator
+          refuses a list field).
         """
         ...
 

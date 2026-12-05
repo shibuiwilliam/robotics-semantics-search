@@ -91,7 +91,7 @@ _COPIED: Final[tuple[str, ...]] = (
 class HostArrays:
     """Host (numpy) copies of one MJX result. Names follow ``mjx.Data`` / ``Contact``."""
 
-    state: dict[str, Array]  # every name of _COPIED plus geom_xmat and site_xmat (n, 3, 3)
+    state: dict[str, Array]  # every name of _COPIED plus xmat, geom_xmat, site_xmat (n, 3, 3)
     contact: dict[str, Array]  # padded: dist, pos, frame (n,3,3), includemargin, friction,
     #                            solref, solreffriction, solimp, dim, geom (n,2), efc_address
     efc: dict[str, Array]  # padded: J (nefc, nv), force, type, pos, margin, D, aref,
@@ -134,7 +134,7 @@ class HostViewWriter:
         view = self._view
         for name in _COPIED:
             getattr(view, name)[...] = arrays.state[name]
-        for name in ("geom_xmat", "site_xmat"):
+        for name in ("xmat", "geom_xmat", "site_xmat"):
             target = getattr(view, name)
             target[...] = arrays.state[name].reshape(target.shape)
         view.time = time_sec

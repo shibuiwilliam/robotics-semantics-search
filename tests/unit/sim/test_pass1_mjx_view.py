@@ -39,6 +39,7 @@ _STATE = (
     "sensordata",
     "xpos",
     "xipos",
+    "xmat",
     "geom_xpos",
     "geom_xmat",
     "site_xpos",

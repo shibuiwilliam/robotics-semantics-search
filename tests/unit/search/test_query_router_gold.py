@@ -6,7 +6,15 @@ import pytest
 
 from robosearch.search.query_router import QueryRouter
 
-from .gold_support import GoldQuery, Verdict, accuracy_by_subset, check, load_gold
+from .gold_support import (
+    P6_SHAPE_RULE,
+    GoldQuery,
+    Verdict,
+    accuracy_by_subset,
+    amend_for_p6,
+    check,
+    load_gold,
+)
 
 THRESHOLDS = {
     "numeric": 0.95,
@@ -25,10 +33,11 @@ def gold() -> list[GoldQuery]:
 
 @pytest.fixture(scope="module")
 def verdicts(gold: list[GoldQuery], router: QueryRouter) -> list[Verdict]:
+    # the frozen expectations get the ADR-0021 D-11 shape rule (gold_support.P6_SHAPE_RULE)
     out: list[Verdict] = []
     for query in gold:
         plan, diag = router.route_with_diagnostics(query.text)
-        out.append(check(query, plan, safe_default=diag.safe_default))
+        out.append(check(amend_for_p6(query), plan, safe_default=diag.safe_default))
     return out
 
 
@@ -73,3 +82,10 @@ def test_event_subset_orders_and_slop(verdicts: list[Verdict]) -> None:
     events = [v for v in verdicts if v.query.subset == "event"]
     wrong = [v.query.id for v in events if any(f.startswith("event_query") for f in v.failures)]
     assert not wrong, wrong
+
+
+def test_the_shape_rule_is_exact_on_the_gold_set(verdicts: list[Verdict]) -> None:
+    """The 10 amended gold queries match with the added filter, i.e. exactly as before plus it."""
+    amended = [v for v in verdicts if v.query.id in P6_SHAPE_RULE]
+    assert len(amended) == 10
+    assert all(v.ok for v in amended), [(v.query.id, v.failures) for v in amended if not v.ok]

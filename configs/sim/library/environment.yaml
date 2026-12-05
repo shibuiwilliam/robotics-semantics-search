@@ -1,0 +1,70 @@
+# Environment parts of the Phase 6 scenario scenes (ADR-0021 D-3; owner P6-A2).
+# Loaded by robosearch.sim._mjcf.scenario_parts.load_environment_library. Body names are the
+# mjcf_entities names: bin, shelf_board, obstacle_<n>, distractor_<n>, stack_base_<n> (numbering
+# starts at 1 and is dense). All parts are MuJoCo primitives inline in model.xml.
+#
+# Placement is a pure function of the resolved scenario parameters and the layout generator
+# np.random.default_rng(np.random.SeedSequence(episode_seed, spawn_key=(LAYOUT_TAG,)))
+# (scenario_parts.layout_rng). Distances are world-frame xy distances in metres; footprints are
+# circles of the part's horizontal bounding radius, except bin and shelf (axis-aligned rectangles).
+version: 1
+
+# Work surface shared by both base scenes (table body at (0.45, 0, 0.2), half-extents 0.55 0.5 0.2).
+table_xy_bounds_m: [[-0.10, 1.00], [-0.50, 0.50]]
+table_margin_m: 0.03               # every footprint stays this far inside the table edge
+clearance_m: 0.01                  # minimum gap between any two footprints
+rest_clearance_m: 0.0005           # gap between a free part and its support at t = 0
+max_tries: 400                     # rejection-sampling attempts per part before the layout fails
+
+# The robot base (robot_mount) sits at the origin of both scenes.
+robot:
+  base_xy_m: [0.0, 0.0]
+  keepout_radius_m: 0.22           # no footprint closer than this to the base centre
+
+# Where the unchanged pick-and-place program may put the object when the layout has no explicit
+# place point (place_target table): an annular sector from the target, mirroring the
+# `motion.place_*` values of configs/sim/controllers/*.yaml (read-only here; both robots equal).
+# The side (sign of y) follows the target's y as in sim/controllers/pick_place.py.
+table_place_region:
+  offset_max_m: 0.20
+  direction_x: -0.7
+  direction_y: 0.7
+  spread_rad: 0.3
+
+bin:                                # static, one body: floor + 4 walls; bin_place
+  inner_half_m: [0.08, 0.08]        # inner 0.16 x 0.16 m
+  wall_height_m: 0.06               # above the floor top
+  wall_thickness_m: 0.006
+  floor_thickness_m: 0.006
+  friction: 0.8
+  rgba: [0.35, 0.35, 0.4, 1.0]
+
+shelf:                              # static, one board geom; shelf_place
+  half_size_m: [0.10, 0.08, 0.005]  # 0.20 x 0.16 x 0.01 m
+  friction: 0.8
+  rgba: [0.55, 0.4, 0.25, 1.0]
+
+obstacle:                           # static upright box or cylinder; cluttered_pick
+  shapes: [box, cylinder]
+  half_width_m: [0.03, 0.05]
+  height_m: [0.08, 0.15]
+  ring_m: [0.11, 0.24]              # centre distance from the target start
+  path_clearance_m: 0.06            # gap to the base->target corridor and to the transport region
+  friction: 0.8
+  rgba: [0.3, 0.3, 0.3, 1.0]
+
+distractor:                         # free box, cylinder or sphere; cluttered_pick
+  shapes: [box, cylinder, sphere]
+  half_size_m: [0.02, 0.03]         # box half-extent / radius; cylinder half-height = radius
+  ring_m: [0.07, 0.15]              # centre distance from the target start
+  avoid_place_region: true          # prefer spots off the transport region (fallback: any free spot)
+  place_clearance_m: 0.02
+  density_kg_m3: 700.0
+  friction: 0.8
+  rgba: [0.75, 0.75, 0.7, 1.0]
+
+stack_base:                         # free boxes stacked at the place point; stack
+  half_size_m: 0.03
+  density_kg_m3: 600.0
+  friction: 0.8
+  rgba: [0.9, 0.55, 0.2, 1.0]

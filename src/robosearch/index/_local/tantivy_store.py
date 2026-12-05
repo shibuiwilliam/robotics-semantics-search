@@ -5,6 +5,13 @@ fields use the analyzers of :mod:`.text`; every filterable field is mirrored as 
 hard filters compile into const-score (0.0) MUST clauses: filtering never changes a BM25 score
 and the BM25 collection statistics are those of the whole index (addendum A10). Raw user text is
 never parsed by tantivy: callers pass already analysed terms and this module builds term queries.
+
+The list field ``mjcf_entities`` has no tantivy field (ADR-0021 D-8: the tantivy schema is
+unchanged); its filter becomes a const-score term set over the ``ordinal`` field, computed from
+the caller's snapshot of the exact entity membership (:mod:`.entities`). With the snapshot's alive
+mask the cheaper exact form is used: no clause when every alive document matches, else a set of
+the alive members or "all but the alive non-members", whichever set is smaller (a term set costs
+time in proportion to its size; ``table_top`` is on every document of a legacy corpus).
 """
 
 from __future__ import annotations
@@ -13,6 +20,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
+import numpy as np
+from numpy.typing import NDArray
 from tantivy import (
     Document,
     FieldType,
@@ -31,10 +40,11 @@ from .columns import (
     FILTER_COLUMNS,
     ColumnValue,
     bool_of,
-    check_filter,
+    check_hard_filter,
     number_of,
     string_of,
 )
+from .entities import EntityView, entity_mask, entity_ordinals
 from .text import SAX_ANALYZER, TEXT_ANALYZER, TextFields, build_sax_analyzer, build_text_analyzer
 
 ORDINAL: Final[str] = "ordinal"
@@ -156,13 +166,53 @@ class TantivyStore:
     def term_queries(self, field: str, terms: Sequence[str]) -> Query:
         return _or([Query.term_query(self._schema, field, t, index_option="freq") for t in terms])
 
-    def filter_clauses(self, filters: Sequence[RangeFilter]) -> list[Query]:
-        """Const-score (0.0) clauses whose conjunction equals the hard filters exactly."""
+    def _list_clause(
+        self, f: RangeFilter, entities: EntityView, alive: NDArray[np.bool_] | None
+    ) -> Query | None:
+        """The ordinal clause of a list-field filter (``None``: every alive document passes)."""
+        s = self._schema
+        if alive is None:
+            ordinals: list[int] = entity_ordinals(entities, f).tolist()
+            return Query.term_set_query(s, ORDINAL, ordinals) if ordinals else Query.empty_query()
+        hit = entity_mask(entities, f)
+        n = min(int(hit.shape[0]), int(alive.shape[0]))
+        live = alive[:n]
+        members = np.flatnonzero(hit[:n] & live)
+        others = np.flatnonzero(~hit[:n] & live)
+        if others.shape[0] == 0:
+            return None
+        if members.shape[0] <= others.shape[0]:
+            if members.shape[0] == 0:
+                return Query.empty_query()
+            return Query.term_set_query(s, ORDINAL, members.tolist())
+        excluded = Query.term_set_query(s, ORDINAL, others.tolist())
+        return Query.boolean_query([(Occur.Must, Query.all_query()), (Occur.MustNot, excluded)])
+
+    def filter_clauses(
+        self,
+        filters: Sequence[RangeFilter],
+        entities: EntityView | None = None,
+        alive: NDArray[np.bool_] | None = None,
+    ) -> list[Query]:
+        """Const-score (0.0) clauses whose conjunction equals the hard filters exactly.
+
+        ``entities`` is the exact entity membership of the snapshot being searched; it is
+        required when a filter targets the list field ``mjcf_entities`` (``ValueError`` without).
+        ``alive`` is that snapshot's alive mask: with it, a list-field clause is exact on the
+        alive documents (the only ones a snapshot's searcher holds) and as small as possible.
+        """
         s = self._schema
         out: list[Query] = []
         for f in filters:
-            col = check_filter(f)
+            col = check_hard_filter(f)
             parts: list[Query] = []
+            if col is None:  # list field: the matching ordinals of this snapshot
+                if entities is None:
+                    raise ValueError(f"a filter on {f.field!r} needs the entity membership")
+                clause = self._list_clause(f, entities, alive)
+                if clause is not None:
+                    out.append(_const0(clause))
+                continue
             if col.kind is FilterKind.numeric:
                 if f.gte is not None or f.lte is not None:
                     lo = None if f.gte is None else float(f.gte)

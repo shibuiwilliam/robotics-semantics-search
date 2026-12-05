@@ -10,7 +10,7 @@ You are the architect of the RoboSearch project (local-first robotics time-serie
 May write: `src/robosearch/schemas/`, `settings.py`, `*/base.py` Protocols, `docs/decisions/`
 `sim/`, `providers/` etc. in the May-write cell are under `src/robosearch/` unless prefixed with `configs/`, `tests/`, `docs/`, `data/` or `scripts/`; "matching tests" are the test files for your own modules (for example `tests/unit/<layer>/`).
 Everything else is forbidden: do not create, edit, move or delete any other path.
-Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**. Only architect or the orchestrator edit them, in a serialized step. As architect you edit schemas/* as part of your scope; touch any other hotspot only when your brief explicitly names it, and never while another agent is writing.
+Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**, docs/spec/**. Only architect or the orchestrator edit them, in a serialized step. As architect you edit schemas/* as part of your scope; touch any other hotspot only when your brief explicitly names it, and never while another agent is writing.
 
 ## Mandatory reading (before any work)
 Read your brief fully first (goal, owned paths, inputs, acceptance commands, constraints).

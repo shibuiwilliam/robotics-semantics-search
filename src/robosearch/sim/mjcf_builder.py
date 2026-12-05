@@ -17,6 +17,13 @@ module docstring there lists exactly which elements change) and injecting camera
 and sensors (``_mjcf.sensors``). Nothing is mutated on a compiled model and nothing is written to
 disk. ``disturbance_force_n`` is deliberately absent: it is a runtime force of the controller.
 
+Scenario scenes (ADR-0021 D-3): ``build_scene(..., layout=ScenarioLayout)`` builds the Phase 6
+scene of a planned layout (:func:`plan_layout`; target ``object_<shape>`` of five shapes, bin,
+shelf, obstacles, distractors, stack bases; all inline primitives, so the asset manifest is
+unchanged). ``layout=None`` (the default) is the legacy code path and produces byte-identical
+text (pinned by ``tests/unit/sim/test_builder_legacy_pins.py``). :func:`scenario_descriptor` gives
+the descriptor whose ``objects`` names the layout's target, for controllers and recorders.
+
 :func:`load_model` compiles a stored text again (placeholder resolved against a checkout at the
 pinned commit); MuJoCo is imported lazily through ``robosearch.sim.import_mujoco``.
 """
@@ -57,6 +64,15 @@ from ._mjcf.params import (
     CameraConfig,
     SceneParams,
 )
+from ._mjcf.scenario_parts import (
+    LEGACY_SHAPES,
+    LayoutError,
+    PartPlacement,
+    ScenarioLayout,
+    TargetPlacement,
+    plan_layout,
+    scenario_descriptor,
+)
 from ._mjcf.sensors import (
     SENSOR_DIMS,
     CameraEntry,
@@ -85,15 +101,21 @@ __all__ = [
     "BuiltScene",
     "CameraConfig",
     "CameraEntry",
+    "LayoutError",
     "LightingPreset",
     "MenagerieCommitError",
     "MenagerieCommitMismatch",
+    "PartPlacement",
+    "ScenarioLayout",
     "SceneParams",
     "SensorSlice",
+    "TargetPlacement",
     "build_scene",
     "compute_asset_manifest_sha256",
     "load_model",
+    "plan_layout",
     "read_menagerie_head",
+    "scenario_descriptor",
 ]
 
 MENAGERIE_ROOT_PLACEHOLDER: Final[str] = PLACEHOLDER
@@ -156,6 +178,7 @@ def build_scene(
     cameras: Mapping[str, CameraConfig] | None = None,
     menagerie_root: Path | None = None,
     observed_menagerie_commit: str | None = None,
+    layout: ScenarioLayout | None = None,
 ) -> BuiltScene:
     """Build the MJCF and identity of one episode.
 
@@ -170,14 +193,27 @@ def build_scene(
             ``asset_manifest_sha256``.
         observed_menagerie_commit: HEAD to assume instead of reading ``menagerie_root/.git``
             (tests; the caller vouches for it).
+        layout: scenario scene (ADR-0021 D-3; ``params.object_shape`` must equal
+            ``layout.target.shape``). ``None`` builds the legacy scene, byte-identical to the
+            pre-Phase-6 builder; it accepts only the template shapes ``box`` and ``cylinder``.
 
     Raises:
-        ValueError: unknown ``robot_model`` / camera, invalid parameters.
+        ValueError: unknown ``robot_model`` / camera, invalid parameters, a shape without a
+            template body and no layout, a layout whose target differs from ``object_shape``.
         MenagerieCommitMismatch: checkout HEAD is not the descriptor's pinned commit.
         MenagerieCommitError: HEAD cannot be determined and was not provided.
     """
     desc = _descriptor(robot_model)
     scene_params = SceneParams() if params is None else params
+    if layout is None and scene_params.object_shape not in LEGACY_SHAPES:
+        raise ValueError(
+            f"object_shape {scene_params.object_shape!r} has no template body; "
+            "it needs a scenario layout (layout=plan_layout(...))"
+        )
+    if layout is not None and layout.target.shape != scene_params.object_shape:
+        raise ValueError(
+            f"object_shape {scene_params.object_shape!r} != layout target {layout.target.shape!r}"
+        )
     camera_cfg = dict(cameras or {})
     unknown = sorted(set(camera_cfg) - set(CAMERA_NAMES))
     if unknown:
@@ -193,21 +229,26 @@ def build_scene(
     touch = inject_touch_sites(tree, desc.robot_model)
     camera_entries = inject_cameras(tree, desc, camera_cfg)
     applied = apply_params(
-        tree, desc, scene_params, info, [camera_cfg.get(n, CameraConfig()) for n in CAMERA_NAMES]
+        tree,
+        desc,
+        scene_params,
+        info,
+        [camera_cfg.get(n, CameraConfig()) for n in CAMERA_NAMES],
+        layout,
     )
-    layout = inject_sensors(tree, desc, touch, applied.object_body)
+    sensors = inject_sensors(tree, desc, touch, applied.object_body)
 
     xml_text = to_canonical_xml(tree)
     asset_dirs = _asset_dirs_in_checkout(desc)
     _check_assets_are_covered(xml_text, asset_dirs)
-    nsensordata = layout[-1].adr + layout[-1].dim
+    nsensordata = sensors[-1].adr + sensors[-1].dim
     return BuiltScene(
         robot_model=desc.robot_model,
         xml_text=xml_text,
         mjcf_sha256=hashlib.sha256(xml_text.encode("utf-8")).hexdigest(),
         asset_manifest_sha256=compute_asset_manifest_sha256(asset_dirs, root),
         menagerie_commit=desc.menagerie_commit,
-        sensor_layout=layout,
+        sensor_layout=sensors,
         nsensordata=nsensordata,
         camera_names=tuple(e.name for e in camera_entries),
         cameras=camera_entries,

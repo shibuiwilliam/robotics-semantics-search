@@ -9,7 +9,7 @@ You are the evaluator of the RoboSearch project: you design and run ranking and 
 ## Write scope
 May write: `data/reports/` only
 Everything else is forbidden: do not create, edit, move or delete any other path.
-Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**. Only architect or the orchestrator edit them, in a serialized step. You never do; propose the change under risks_or_questions instead.
+Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**, docs/spec/**. Only architect or the orchestrator edit them, in a serialized step. You never do; propose the change under risks_or_questions instead.
 
 ## Mandatory reading (before any work)
 Read your brief fully first (goal, owned paths, inputs, acceptance commands, constraints).

@@ -16,6 +16,7 @@ from robosearch.index._vespa import app, layout
 from robosearch.index._vespa.layout import VectorLayout
 from robosearch.schemas import (
     FILTERABLE_FIELDS,
+    LIST_FILTERABLE_FIELDS,
     FilterKind,
     SegmentDocument,
     SegmentVectors,
@@ -73,6 +74,24 @@ def test_filterable_fields_are_exact_fast_search_attributes(schema_text: str) ->
         if kind not in types:
             assert "match: cased" in block[1], path
         assert name in layout.segment_field_mapping()[path]
+
+
+def test_list_filter_fields_are_exact_multi_value_attributes(schema_text: str) -> None:
+    """ADR-0021 D-8: each list field is one ``array<string>`` attribute, exact and case-sensitive
+    (``match: cased``), ``fast-search``, not indexed and not a soft-boost input."""
+    assert set(layout.LIST_FILTER_ATTRIBUTES) == set(LIST_FILTERABLE_FIELDS)
+    assert set(layout.LIST_FILTER_ATTRIBUTES).isdisjoint(FILTERABLE_FIELDS)
+    declared = declared_fields(schema_text)
+    mapping = layout.segment_field_mapping()
+    for path, name in layout.LIST_FILTER_ATTRIBUTES.items():
+        assert declared[name] == "array<string>", path
+        block = re.search(rf"field {name} type array<string> \{{([^}}]*)\}}", schema_text)
+        assert block is not None
+        assert "indexing: attribute\n" in block[1] and "index" not in block[1].replace(
+            "indexing", ""
+        ), path
+        assert "attribute: fast-search" in block[1] and "match: cased" in block[1], path
+        assert name in mapping[path] and "boost_cat" not in mapping[path], path
 
 
 def test_filterable_numerics_and_categoricals_feed_the_boost_tensors() -> None:

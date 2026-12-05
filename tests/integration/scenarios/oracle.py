@@ -23,10 +23,10 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from robosearch.schemas import (
-    FILTERABLE_FIELDS,
+    ALL_FILTERABLE_FIELDS,
     VECTOR_KEY_TARGET_FIELD,
     FilterKind,
     ParsedSearchPlan,
@@ -41,6 +41,7 @@ from tests.integration.scenarios.specs import (
     get_scenario,
     intended_plan,
 )
+from tests.p6_fixtures import list_filter_matches
 
 ORDERED_LEGS: Final[frozenset[str]] = frozenset({"param_only", "event_phrase"})
 _WORD: Final = re.compile(r"[a-z0-9]+")
@@ -83,11 +84,15 @@ def _value(doc: SegmentDocument, dotted: str) -> object:
 
 
 def passes_filter(doc: SegmentDocument, rf: RangeFilter) -> bool:
-    """Independent exact filter semantics (``gte`` / ``lte`` inclusive)."""
+    """Independent exact filter semantics (``gte`` / ``lte`` inclusive; the list field
+    ``mjcf_entities``: contains / contains any, ADR-0021 D-8)."""
     value = _value(doc, rf.field)
     if value is None:
         return False
-    kind = FILTERABLE_FIELDS[rf.field]
+    kind = ALL_FILTERABLE_FIELDS[rf.field]
+    if kind is FilterKind.string_list:
+        assert isinstance(value, tuple)
+        return list_filter_matches(cast("tuple[str, ...]", value), rf)
     if kind is FilterKind.numeric:
         assert isinstance(value, (int, float)) and not isinstance(value, bool)
         x = float(value)

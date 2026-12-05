@@ -12,6 +12,8 @@ from robosearch.schemas.search import ParsedSearchPlan
 from robosearch.search._router.config import load_router_config
 from robosearch.search.query_router import QueryRouter
 
+from .gold_support import shape_entities, shape_rule_filter
+
 # the "heavy" bound baked into tests/fixtures/plans/ja_numeric_filter_drop.json
 FIXTURE_HEAVY_GTE = 1.5
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -48,6 +50,11 @@ def test_ja_numeric_filter_plan_is_reproduced(router: QueryRouter) -> None:
         for f in expected.hard_filters
     ]
     assert calibrated != list(expected.hard_filters)  # the substitution really happened
+    # ADR-0021 D-11 shape rule: the query names a box, so its mjcf_entities filter is appended
+    # (after every pre-Phase-6 filter); the MANIFEST-pinned fixture itself is not edited
+    entities = shape_entities(query)
+    assert entities == ("object_box",)
+    calibrated.append(shape_rule_filter(entities))
     assert actual.hard_filters == tuple(calibrated)  # order included
     assert actual.soft_boosts == expected.soft_boosts
     assert actual.event_query == expected.event_query

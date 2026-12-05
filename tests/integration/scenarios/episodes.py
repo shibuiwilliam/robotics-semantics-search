@@ -9,7 +9,13 @@ Rules that keep the facts clean (verified by ``test_scenarios_selfcheck.py``):
   most 0.85, no background episode is a drop failure;
 * a scenario episode's non-payload segments are neutral (no events, neutral caption);
 * params are flattened onto every segment of an episode (so a parameter filter selects whole
-  episodes), content (events, captions, SAX, concepts) is per segment.
+  episodes), content (events, captions, SAX, concepts) is per segment;
+* ``mjcf_entities`` are per EPISODE and follow the real lake convention (``EpSpec.entities``; read
+  from ``model.xml`` by ``pipeline/_annotate/entities.py``): the target body ``object_<shape>``
+  (ADR-0021 D-3), the surface ``table_top``, then environment bodies such as ``obstacle_1``. The
+  router turns a shape word into an exact ``mjcf_entities`` filter on these names (ADR-0021 D-11),
+  so the S1 box and S4 cylinder episodes carry ``object_box`` / ``object_cylinder``; every other
+  episode uses a shape no scenario query names.
 """
 
 from __future__ import annotations
@@ -27,6 +33,16 @@ BG_EVENT_TOKENS: Final[tuple[str, ...]] = (
     "GRASP_ACQUIRED",
     "TORQUE_SATURATION",
     "JOINT_LIMIT_HIT",
+)
+
+TABLE_ENTITY: Final = "table_top"
+DEFAULT_ENTITIES: Final[tuple[str, ...]] = ("object_capsule", TABLE_ENTITY)
+BOX_ENTITIES: Final[tuple[str, ...]] = ("object_box", TABLE_ENTITY)
+CYLINDER_ENTITIES: Final[tuple[str, ...]] = ("object_cylinder", TABLE_ENTITY)
+BACKGROUND_ENTITIES: Final[tuple[tuple[str, ...], ...]] = (
+    ("object_sphere", TABLE_ENTITY),
+    ("object_capsule", TABLE_ENTITY),
+    ("object_ellipsoid", TABLE_ENTITY),
 )
 
 _PHASES: Final[tuple[str, ...]] = (
@@ -60,6 +76,7 @@ class EpSpec:
     third: bool = False
     robot: bool = False
     background: bool = False
+    entities: tuple[str, ...] = DEFAULT_ENTITIES  # per episode, like model.xml
 
 
 def _segments(
@@ -114,12 +131,11 @@ def background_segments(duration_sec: float) -> tuple[SegSpec, ...]:
 _S1_PAYLOAD_K = 2
 
 
-def _s1_content(robot_entity: str) -> dict[str, object]:
+def _s1_content() -> dict[str, object]:
     return {
         "event_sequence_tokens": "CONTACT_START GRASP_ACQUIRED GRASP_LOSS OBJECT_DROP",
         "auto_caption_en": "Arm: heavy box drop at low friction",
         "auto_caption_ja": "アーム、低摩擦で重い箱を落とした",
-        "mjcf_entities": (robot_entity, "box"),
         "sensor_stats.peak_contact_force_n": 30.0,
         "sensor_stats.peak_slip_velocity_mps": 0.08,
     }
@@ -130,24 +146,24 @@ def _s1_episode(
     role: str,
     params: Mapping[str, object],
     *,
-    robot_entity: str = "franka",
     n_sliding: int = 4,
     n_phase: int = 1,
     lookalike: bool = False,
 ) -> EpSpec:
     payload: dict[int, tuple[Mapping[str, object], Mapping[str, str]]] = {
-        _S1_PAYLOAD_K: (_s1_content(robot_entity), {"text_emb": "heavy_box_drop"})
+        _S1_PAYLOAD_K: (_s1_content(), {"text_emb": "heavy_box_drop"})
     }
     if lookalike:
         payload[3] = (
             {
                 "auto_caption_en": "Resting box beside the pallet",
                 "auto_caption_ja": "パレットの横で静止する物体",
-                "mjcf_entities": ("franka", "box"),
             },
             {},
         )
-    return EpSpec(ref, "S1", role, params, _segments(n_sliding, n_phase, payload))
+    return EpSpec(
+        ref, "S1", role, params, _segments(n_sliding, n_phase, payload), entities=BOX_ENTITIES
+    )
 
 
 # Calibrated "heavy" band of configs/search/router.yaml (qualifiers.heavy.gte = p75 of the DR mass
@@ -188,7 +204,6 @@ def _s1() -> list[EpSpec]:
             "S01E04",
             "negative: identical but robot ur5e_2f85",
             {**p, "robot_model": "ur5e_2f85"},
-            robot_entity="ur5e",
         ),
         _s1_episode(
             "S01E05",
@@ -364,10 +379,23 @@ def _s4() -> list[EpSpec]:
             "near-duplicate sliding windows (stride 0.5 s) around one anomaly",
             params,
             e01,
+            entities=CYLINDER_ENTITIES,
         ),
-        EpSpec("S04E02", "S4", "phase pair with IoU exactly 0.3 (both must survive)", params, e02),
         EpSpec(
-            "S04E03", "S4", "phase pair with IoU 0.31 (the lower one must collapse)", params, e03
+            "S04E02",
+            "S4",
+            "phase pair with IoU exactly 0.3 (both must survive)",
+            params,
+            e02,
+            entities=CYLINDER_ENTITIES,
+        ),
+        EpSpec(
+            "S04E03",
+            "S4",
+            "phase pair with IoU 0.31 (the lower one must collapse)",
+            params,
+            e03,
+            entities=CYLINDER_ENTITIES,
         ),
         EpSpec(
             "S04E04",
@@ -375,6 +403,7 @@ def _s4() -> list[EpSpec]:
             "other episode: window identical to S04E01:003 (both survive)",
             params,
             e04,
+            entities=CYLINDER_ENTITIES,
         ),
     ]
 
@@ -386,8 +415,11 @@ def _s5_episode(
     params: Mapping[str, object],
     over: Mapping[str, object],
     concepts: Mapping[str, str],
+    entities: tuple[str, ...] = DEFAULT_ENTITIES,
 ) -> EpSpec:
-    return EpSpec(ref, "S5", role, params, _segments(8, 2, {2: (over, concepts)}))
+    return EpSpec(
+        ref, "S5", role, params, _segments(8, 2, {2: (over, concepts)}), entities=entities
+    )
 
 
 def _s5() -> list[EpSpec]:
@@ -395,7 +427,6 @@ def _s5() -> list[EpSpec]:
         "event_sequence_tokens": "CONTACT_START COLLISION_UNEXPECTED CONTACT_END",
         "auto_caption_en": "UR5e arm hits an unexpected obstacle: collision at joint three",
         "auto_caption_ja": "UR5eが予期しない障害物に衝突した",
-        "mjcf_entities": ("ur5e", "obstacle"),
         "sensor_stats.peak_contact_force_n": 80.0,
     }
     base: dict[str, object] = {
@@ -406,6 +437,7 @@ def _s5() -> list[EpSpec]:
         "failure_mode": "collision",
         "physics_stability_score": 0.45,
     }
+    obstacle = (*DEFAULT_ENTITIES, "obstacle_1")
     return [
         _s5_episode(
             "S05E01",
@@ -413,6 +445,7 @@ def _s5() -> list[EpSpec]:
             base,
             collision,
             {"text_emb": "ur5e_collision"},
+            obstacle,
         ),
         _s5_episode(
             "S05E02",
@@ -420,6 +453,7 @@ def _s5() -> list[EpSpec]:
             {**base, "robot_model": "franka_panda"},
             collision,
             {"text_emb": "ur5e_collision"},
+            obstacle,
         ),
         _s5_episode(
             "S05E03",
@@ -428,7 +462,6 @@ def _s5() -> list[EpSpec]:
             {
                 "auto_caption_en": "Collision check passed: clear path to the tray",
                 "auto_caption_ja": "衝突チェック通過、トレイまで経路は空き",
-                "mjcf_entities": ("ur5e", "tray"),
             },
             {},
         ),
@@ -507,7 +540,6 @@ def _s7() -> list[EpSpec]:
             over={
                 "auto_caption_en": "Gripper closes on the tray",
                 "auto_caption_ja": "グリッパがトレイを掴む",
-                "mjcf_entities": ("ur5e", "tray"),
             },
             concepts={"text_emb": "gripper_view", "motion_sensor_emb_robot": "ur5e_arm_motion"},
         )
@@ -520,7 +552,6 @@ def _s7() -> list[EpSpec]:
             over={
                 "auto_caption_en": "Gripper view of the tray",
                 "auto_caption_ja": "トレイのグリッパ視点",
-                "mjcf_entities": ("franka", "tray"),
             },
             concepts={
                 "text_emb": "gripper_view",

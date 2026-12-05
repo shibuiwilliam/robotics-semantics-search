@@ -8,7 +8,7 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [handoff.md](handoff.md) | Resume here: current state, blocked rows, waiting decisions, resume commands, local-only state; rewritten at the end of each session | orchestrator |
 | [process.md](process.md) | Status vocabulary, task row format, orchestrator loop, Definition of Done | orchestrator |
 | [assumptions.md](assumptions.md) | Assumptions in force | orchestrator |
-| [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-5.md](tasks-phase-5.md) | Task board per phase: rows and gate checklist | orchestrator |
+| [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-6.md](tasks-phase-6.md) | Task board per phase: rows and gate checklist | orchestrator |
 | [backlog.md](backlog.md) | Unscheduled ideas | orchestrator |
 | [decisions.md](decisions.md) | Decisions and spec issues found during planning | orchestrator |
 | [decisions-2.md](decisions-2.md) | Decisions continued (D-058 onwards; decisions.md is full) | orchestrator |

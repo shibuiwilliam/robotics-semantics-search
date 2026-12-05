@@ -1,0 +1,28 @@
+# Controller styles of the Phase 6 scenario layer (ADR-0021 D-5; loaded by sim/scenario.py).
+# A style is a named sub-range of existing controller knobs; no controller code differs. A scenario
+# spec samples `controller_style` (categorical) and one unit coordinate per knob (continuous on
+# [0, 1)); the resolver maps each coordinate into the style's range:
+#   linear: low + u * (high - low)        log: exp(log(low) + u * (log(high) - log(low)))
+# Knob <- coordinate: approach_speed_mps <- u_approach_speed, lift_speed_mps <- u_lift_speed,
+# ik_gain_per_sec <- u_ik_gain, controller_kp_scale <- u_kp_scale, controller_kd_scale <- u_kd_scale.
+# `nominal` equals the ranges of configs/sim/dr/default.yaml. A3 may retune these ranges (D-5).
+description: "Controller styles (named sub-ranges of speeds, IK gain and servo scales)"
+styles:
+  cautious:
+    approach_speed_mps: {low: 0.12, high: 0.22, scale: linear}
+    lift_speed_mps: {low: 0.06, high: 0.12, scale: linear}
+    ik_gain_per_sec: {low: 3.0, high: 5.0, scale: linear}
+    controller_kp_scale: {low: 0.6, high: 0.9, scale: log}
+    controller_kd_scale: {low: 1.1, high: 1.6, scale: log}
+  nominal:
+    approach_speed_mps: {low: 0.22, high: 0.40, scale: linear}
+    lift_speed_mps: {low: 0.12, high: 0.30, scale: linear}
+    ik_gain_per_sec: {low: 4.0, high: 8.0, scale: linear}
+    controller_kp_scale: {low: 0.6, high: 1.6, scale: log}
+    controller_kd_scale: {low: 0.6, high: 1.6, scale: log}
+  aggressive:
+    approach_speed_mps: {low: 0.40, high: 0.60, scale: linear}
+    lift_speed_mps: {low: 0.30, high: 0.45, scale: linear}
+    ik_gain_per_sec: {low: 8.0, high: 12.0, scale: linear}
+    controller_kp_scale: {low: 1.2, high: 1.6, scale: log}
+    controller_kd_scale: {low: 0.6, high: 0.9, scale: log}

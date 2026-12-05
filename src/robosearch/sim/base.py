@@ -59,9 +59,11 @@ CONSUMED_VIEW_FIELDS: Final[tuple[str, ...]] = (
     "mocap_quat",
     "actuator_force",
     "sensordata",
-    # kinematics (controllers incl. mj_jacSite, outcomes, canonical channels)
+    # kinematics (controllers incl. mj_jacSite, outcomes incl. the scenario tilt checks,
+    # canonical channels)
     "xpos",
     "xipos",
+    "xmat",
     "site_xpos",
     "site_xmat",
     "cvel",

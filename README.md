@@ -4,7 +4,7 @@ RoboSearch generates synthetic robot-manipulation episodes with MuJoCo (500 Hz t
 
 ## Status
 
-Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented. **Gate G3 is closed** (2026-12-04, with a valid latency measurement). **Gate G4 is passed** (2026-12-04, second iteration); `sensor_anomaly_debug` serves a model and the other profiles serve the RRF order. Phase 5 (optional scale-out) is described below. The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
+Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented. **Gate G3 is closed** (2026-12-04, with a valid latency measurement). **Gate G4 is passed** (2026-12-04, second iteration); `sensor_anomaly_debug` serves a model and the other profiles serve the RRF order. Phase 5 (optional scale-out) is described below. Phase 6 (scenario diversity and use-case search) is **complete**: gate G6 passed on 2026-12-05 (a deterministic checklist, ADR-0021), and no served model changed; the guide is [docs/phase6-scenarios.md](docs/phase6-scenarios.md). The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quickstart (works today)
 
@@ -47,6 +47,21 @@ Run `uv run robosearch <command> --help` for the options of each command.
 - `train`, `eval`: per-profile LightGBM LambdaMART training and ranking evaluation
 - `simulate`, `retrain`, `promote`: feedback sessions, candidate training and the promotion gate
 
+## Phase 6: scenarios and use-case search
+
+Phase 6 adds seven task scenarios, five object shapes, environment parts, variation families, six use-case presets and keep/vary search. Without `--usecase`, search behaves as before. The guide is [docs/phase6-scenarios.md](docs/phase6-scenarios.md).
+
+```bash
+uv run python scripts/heavy_lock.py -- uv run robosearch corpus build bench-diverse-tiny
+uv run python scripts/heavy_lock.py -- uv run robosearch annotate --run-id bench-diverse-tiny
+uv run python scripts/heavy_lock.py -- uv run robosearch index --run-id bench-diverse-tiny --index-name bench-diverse-tiny
+uv run robosearch search "failed shelf placements" --index-name bench-diverse-tiny --usecase qa_failure_triage
+uv run robosearch search "pick up a capsule" --index-name bench-diverse-tiny  # a shape word becomes an exact mjcf_entities filter
+uv run robosearch similar "<segment_id>" --index-name bench-diverse-tiny --keep robot_model,task_type --vary object
+```
+
+Presets: `qa_failure_triage`, `controller_debug`, `dataset_curation`, `sim_to_real_match`, `scene_browse` and `device_recall` (`GET /v1/usecases` lists them). `--max-per-episode` and `--exclude-same-episode` shape the displayed results.
+
 ## Local-first by default
 
 The default is local-first: no Docker, no network and no API key are needed for development or the planned local runs (CLAUDE.md sections 2.1 and 2.2). Calls to cloud LLM APIs are opt-in, allowlisted and budgeted (CLAUDE.md section 2.2). An API call needs all of the following:
@@ -66,7 +81,8 @@ Phase 5 adds optional backends and services: a Vespa index backend, an S3-compat
 
 | Document | What it contains |
 | :--- | :--- |
-| [CLAUDE.md](CLAUDE.md) | Engineering spec: targets, architecture, invariants, gates, commands |
+| [CLAUDE.md](CLAUDE.md) | Engineering spec entry point: targets, local-first rules, layers, invariants, harness, commands |
+| [docs/spec/](docs/spec/README.md) | Detailed spec split from CLAUDE.md (same section numbers): data model and generation, retrieval and LTR, Phase 6 scenarios, repository and dependencies, build blueprint and gates, harness details, measured capacity, deviations |
 | [PLAN.md](PLAN.md) | Plan hub: dashboard, roadmap, ADR registry |
 | [docs/plans/](docs/plans/README.md) | Task boards per phase, decisions, risks, progress logs |
 | [IDEATION.md](IDEATION.md) | Background and rationale (CLAUDE.md is authoritative where they differ, section 12) |
@@ -80,5 +96,6 @@ Phase 5 adds optional backends and services: a Vespa index backend, an S3-compat
 | [docs/phase4-feedback.md](docs/phase4-feedback.md) | Phase 4: feedback loop and promotion gate results |
 | [docs/phase4-iteration-2.md](docs/phase4-iteration-2.md) | Why gate G4 failed and the options for a second iteration |
 | [docs/phase5-scaleout.md](docs/phase5-scaleout.md) | Phase 5: optional scale-out guide and limitations |
+| [docs/phase6-scenarios.md](docs/phase6-scenarios.md) | Phase 6: scenarios, shapes, variation families, use-case presets, keep and vary search, G6 results and limitations |
 
 License: see [LICENSE](LICENSE).

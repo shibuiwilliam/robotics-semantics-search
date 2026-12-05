@@ -29,6 +29,8 @@ from robosearch.schemas import (
     RankingProfile,
     SearchResult,
     SegmentIdStr,
+    UseCaseName,
+    UseCasePreset,
 )
 from robosearch.schemas.episode import UlidStr
 from robosearch.schemas.raw import C_CANON
@@ -72,10 +74,16 @@ __all__ = [
     "ShipHealth",
     "SkippedModelHealth",
     "SuppressionInfo",
+    "UseCasesBody",
     "VectorFieldHealth",
 ]
 
 QueryStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+MAX_PER_EPISODE: Final[int] = 1000
+"""Upper bound of ``max_per_episode`` (== ``SearchRequest.max_per_episode``; a test pins it)."""
+
+_PresetName = Annotated[UseCaseName, Field(description="A use-case preset (`GET /v1/usecases`).")]
 
 
 def _check_waveform(wave: Waveform) -> None:
@@ -92,6 +100,13 @@ class SearchBody(BaseModel):
     At least one of ``query``, ``plan``, ``example_segment_id``, ``example_waveform`` or
     ``filters`` is required. ``plan`` (a ``ParsedSearchPlan``) skips the router; ``profile``
     overrides the plan's ranking profile; ``debug`` echoes the full plan and the suppression log.
+
+    ADR-0021 D-9: ``usecase`` names a preset; ``max_per_episode`` caps the displayed hits per
+    episode and ``exclude_same_episode`` hides the example segment's episode. A field counts as
+    given iff its key is in the JSON (``model_fields_set``; an explicit ``null`` is given and
+    means today's default); a given value beats the preset's, which beats today's default
+    (``top_k`` 20, the router's profile, no cap, no exclusion). Without these keys the request
+    behaves exactly as before.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -106,6 +121,9 @@ class SearchBody(BaseModel):
     example_waveform: Waveform | None = None
     filters: tuple[RangeFilter, ...] = ()
     debug: bool = False
+    usecase: _PresetName | None = None
+    max_per_episode: int | None = Field(default=None, ge=1, le=MAX_PER_EPISODE)
+    exclude_same_episode: bool | None = None
 
     @model_validator(mode="after")
     def _has_query(self) -> SearchBody:
@@ -146,6 +164,10 @@ class ExampleBody(BaseModel):
     segment's own slice, a clip overrides its stored video vector of ``camera``). ``profile``
     (also ``ranking_profile``) defaults to the orchestrator's example default; ``include_example``
     ``None`` is the configured default (the example's own segment is returned).
+
+    ``usecase``, ``max_per_episode`` and ``exclude_same_episode`` as for :class:`SearchBody`
+    (ADR-0021 D-9; the preset's ``ranking_profile`` replaces the example default when
+    ``profile`` is not given; its keep / vary / outcome are ignored here with a response note).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -161,6 +183,9 @@ class ExampleBody(BaseModel):
     include_example: bool | None = None
     filters: tuple[RangeFilter, ...] = ()
     debug: bool = False
+    usecase: _PresetName | None = None
+    max_per_episode: int | None = Field(default=None, ge=1, le=MAX_PER_EPISODE)
+    exclude_same_episode: bool | None = None
 
     @model_validator(mode="after")
     def _has_example(self) -> ExampleBody:
@@ -246,6 +271,15 @@ class SearchResponseBody(SearchResult):
     diagnostics: SearchDiagnostics = Field(default_factory=SearchDiagnostics)
     timings_ms: dict[str, FiniteFloat] = Field(default_factory=lambda: {})
     debug: SearchDebug | None = None
+
+
+class UseCasesBody(BaseModel):
+    """``GET /v1/usecases``: every use-case preset of the server, in name order (ADR-0021 D-10),
+    each exactly as validated from ``configs/search/usecases/<name>.yaml``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    usecases: tuple[UseCasePreset, ...]
 
 
 class FeedbackBody(BaseModel):

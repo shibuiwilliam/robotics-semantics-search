@@ -187,6 +187,8 @@ def test_stored_document_round_trips() -> None:
         ({"params.task_type": "bad\x1bname"}, "params.task_type"),
         ({"params.lighting_preset": "bad\ufffename"}, "params.lighting_preset"),
         ({"segment_id": "s" * (MAX_SEGMENT_ID_BYTES + 1)}, "segment_id"),
+        ({"mjcf_entities": ["object_box", "bad\x00part"]}, "mjcf_entities"),
+        ({"mjcf_entities": ["bad\ufffepart"]}, "mjcf_entities"),
     ],
 )
 def test_documents_the_backend_cannot_hold_are_rejected(
@@ -318,6 +320,51 @@ def test_where_joins_filters_and_reports_nothing() -> None:
                 RangeFilter.model_construct(field="nope", eq=1),
             )
         )
+
+
+# ------------------------------------------------------------------------- list field (D-8)
+def test_entities_are_fed_as_the_exact_multi_value_attribute() -> None:
+    """``entities_set`` holds the raw names (not the analysed text), distinct, in order."""
+    doc = rich_doc(mjcf_entities=["object_box_2", "Object_box", "table_top", "object_box_2"])
+    fields = fields_of(doc)
+    assert fields["entities_set"] == ["object_box_2", "Object_box", "table_top"]
+    assert fields_of(rich_doc(mjcf_entities=[]))["entities_set"] == []
+    assert decode_document(fields["doc"]).mjcf_entities == doc.mjcf_entities
+
+
+def test_list_filters_are_contains_on_the_attribute() -> None:
+    f = "mjcf_entities"
+    assert clause(field=f, eq="object_box") == 'entities_set contains "object_box"'
+    assert clause(field=f, in_=["bin", "shelf_board", "bin"]) == (
+        '(entities_set contains "bin" or entities_set contains "shelf_board")'
+    )
+    assert clause(field=f, in_=["Object_box"]) == 'entities_set contains "Object_box"'
+    both = built(f, eq="table_top", in_=("bin", "x"))
+    assert both == (
+        'entities_set contains "table_top" and '
+        '(entities_set contains "bin" or entities_set contains "x")'
+    )
+    assert built(f, in_=()) is None
+    assert built(f, eq="") is None and built(f, eq="a\x00b") is None
+    assert built(f, in_=("", "ok")) == 'entities_set contains "ok"'
+    assert built(f, eq='a"b') == 'entities_set contains "a\\"b"'
+    for bad in (
+        {"field": f, "gte": 1.0},
+        {"field": f, "lte": 1.0, "eq": "bin"},
+        {"field": f, "eq": 3},
+        {"field": f, "in_": ("bin", False)},
+        {"field": f},
+    ):
+        with pytest.raises(ValueError):
+            yql.filter_clause(unchecked(bad))
+    assert yql.filter_clauses(
+        (RangeFilter(field=f, eq="bin"), RangeFilter(field="params.task_success", eq=True))
+    ) == ('entities_set contains "bin"', "c_params__task_success = true")
+
+
+def test_soft_boost_on_a_list_field_is_refused() -> None:
+    with pytest.raises(ValueError, match="list field"):
+        yql.boost_inputs(RangeFilter(field="mjcf_entities", eq="bin"))
 
 
 # ------------------------------------------------------------------------------------ boosts

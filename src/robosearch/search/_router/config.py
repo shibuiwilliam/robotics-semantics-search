@@ -22,10 +22,15 @@ from pydantic import (
 from robosearch.schemas.episode import CtrlMode, FailureMode
 from robosearch.schemas.events import PhysicsEventType
 from robosearch.schemas.ltr import RankingProfile
-from robosearch.schemas.search import FILTERABLE_FIELDS, FilterKind
+from robosearch.schemas.search import ENTITY_NAME_PATTERN, FILTERABLE_FIELDS, FilterKind
+from robosearch.schemas.usecase import OBJECT_ENTITY_PREFIX
 
 from .embed_text import CJK_EMBED_TEXT_DEFAULT, CjkEmbedText
 from .text import normalize_text
+
+ENTITY_GROUP_TARGET: Final[str] = "target_object"
+"""Filter group shared by every glossary entry whose entities are target-object bodies."""
+_ENTITY_NAME_RE: Final[re.Pattern[str]] = re.compile(ENTITY_NAME_PATTERN)
 
 
 class RouterConfigError(ValueError):
@@ -408,12 +413,79 @@ _AUTO_ID_ALIAS: Final[frozenset[GlossaryCategory]] = frozenset(
 )
 
 
+def _check_entity_name(value: str) -> str:
+    if _ENTITY_NAME_RE.fullmatch(value) is None:
+        raise ValueError(f"entity name {value!r} does not match {ENTITY_NAME_PATTERN}")
+    return value
+
+
+EntityName = Annotated[str, AfterValidator(_check_entity_name)]
+
+
+def _extends_beyond_overlap(context: str, surface: str) -> bool:
+    """``context`` shares a non-empty aligned overlap with ``surface`` and is not inside it.
+
+    Covers a context containing the surface (``押す力`` / ``押す``), ending in its head
+    (``外乱で押`` / ``押して``) or starting with its tail. A partial overlap is accepted only over
+    non-ASCII text (an English context must contain the whole word). A context equal to or inside a
+    surface would silence the surface everywhere and is rejected.
+    """
+    lc, ls = len(context), len(surface)
+    for offset in range(-ls + 1, lc):  # surface starts at ``offset`` within the context
+        lo, hi = max(0, offset), min(lc, offset + ls)
+        if offset <= 0 and offset + ls >= lc:
+            continue  # the context lies inside the surface
+        part = context[lo:hi]
+        if part != surface[lo - offset : hi - offset]:
+            continue
+        if hi - lo == ls or not any(c.isascii() and c.isalnum() for c in part):
+            return True
+    return False
+
+
 class GlossaryEntry(_Frozen):
     id: str = Field(min_length=1)
     en: Surface
     ja: Surfaces = ()
     en_aliases: Surfaces = ()
     filter: bool = True
+    # object only (ADR-0021 D-11): the MJCF entity names a mention of this entry filters on
+    # (``mjcf_entities``); empty = lexical only. Entries whose entities are all target-object
+    # bodies (``object_*``) share ONE filter (several shape words -> one ``in``); any other entry
+    # (an environment part) gets a filter of its own.
+    entities: tuple[EntityName, ...] = ()
+    # compound phrases in which a surface of this entry is NOT a mention (task P6-RV): a hit whose
+    # span overlaps an occurrence of one of them is ignored and its words stay free text, exactly
+    # as if the surface did not exist ("押す力" / "pushed by a disturbance" are not push_slide).
+    # Each phrase must overlap a surface and reach beyond it (see ``_check_stop_contexts``).
+    stop_contexts: Surfaces = ()
+
+    @field_validator("entities")
+    @classmethod
+    def _unique_entities(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError(f"duplicate entity names in {list(value)}")
+        return value
+
+    @model_validator(mode="after")
+    def _check_stop_contexts(self) -> GlossaryEntry:
+        own = (*self.ja, *self.en_aliases, self.en)
+        for context in self.stop_contexts:
+            if not any(_extends_beyond_overlap(context, s) for s in own):
+                raise ValueError(
+                    f"{self.id!r}: stop context {context!r} must overlap one of its surfaces and"
+                    " extend beyond it"
+                )
+        return self
+
+    @property
+    def entity_group(self) -> str | None:
+        """Filter group of the entry's entities (``None``: the entry is not an entity filter)."""
+        if not self.entities:
+            return None
+        if all(e.startswith(OBJECT_ENTITY_PREFIX) for e in self.entities):
+            return ENTITY_GROUP_TARGET
+        return self.id
 
     def surfaces(self, category: GlossaryCategory) -> tuple[str, ...]:
         """Normalized, de-duplicated surface forms (ja, aliases, en, auto id alias)."""
@@ -449,6 +521,10 @@ class Glossary(_Frozen):
             for entry in entries:
                 if allowed is not None and entry.id not in allowed:
                     raise ValueError(f"{category.value}: id {entry.id!r} not in {sorted(allowed)}")
+                if entry.entities and category is not GlossaryCategory.object:
+                    raise ValueError(
+                        f"{category.value}: {entry.id!r} has entities; only object entries may"
+                    )
                 for surface in entry.surfaces(category):
                     prev = owner.get(surface)
                     if prev is None:

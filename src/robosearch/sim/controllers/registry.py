@@ -3,6 +3,11 @@
 Entries map ``(robot_model, task_type)`` to a controller class and a per-robot config file in
 ``configs/sim/controllers/``. A new embodiment (P1-07b) registers its entries; the state
 machines themselves stay robot-agnostic.
+
+Phase 6 scenarios (ADR-0021 D-2) register ``cluttered_pick``, ``bin_place``, ``shelf_place``,
+``stack`` and ``push_slide`` for both arms with the same per-robot config files (their task
+thresholds live in ``configs/sim/library/tasks.yaml``). A scenario episode passes its in-memory
+descriptor (``desc=``, objects = the layout's target) and its scene facts (``scene=``).
 """
 
 from __future__ import annotations
@@ -18,7 +23,15 @@ from robosearch.sim.controllers.config import ControllerConfig, load_controller_
 from robosearch.sim.controllers.fsm import ProgramController
 from robosearch.sim.controllers.lift_hold import LiftHoldController
 from robosearch.sim.controllers.pick_place import PickPlaceController
-from robosearch.sim.robot_descriptor import load_robot_descriptor
+from robosearch.sim.controllers.push_slide import PushSlideController
+from robosearch.sim.controllers.scene_place import (
+    BinPlaceController,
+    ClutteredPickController,
+    ShelfPlaceController,
+    StackController,
+)
+from robosearch.sim.controllers.tasks import SceneTask
+from robosearch.sim.robot_descriptor import RobotDescriptor, load_robot_descriptor
 
 __all__ = [
     "controller_config_for",
@@ -68,12 +81,18 @@ def make_controller(
     params: Mapping[str, object] | ControllerParams,
     rng: np.random.Generator | None = None,
     config_dir: Path | None = None,
+    *,
+    desc: RobotDescriptor | None = None,
+    scene: SceneTask | None = None,
 ) -> Controller:
     """Build the registered controller for ``(robot_model, task_type)``.
 
     ``params`` is the sampler parameter dict (validated by
     :meth:`ControllerParams.from_sampled`; physical keys are ignored) or a ready
-    :class:`ControllerParams`. ``rng`` may be bound here or passed to ``reset``.
+    :class:`ControllerParams`. ``rng`` may be bound here or passed to ``reset``. ``desc``
+    replaces the descriptor loaded for ``robot_model`` (a scenario episode's in-memory
+    descriptor, whose ``robot_model`` must match) and ``scene`` carries a scenario episode's scene
+    facts (required by the scene-place and push programs).
 
     Raises:
         KeyError: no controller for the pair (message lists the registered pairs).
@@ -86,9 +105,14 @@ def make_controller(
     parsed = (
         params if isinstance(params, ControllerParams) else ControllerParams.from_sampled(params)
     )
-    desc = load_robot_descriptor(robot_model)
+    if desc is None:
+        desc = load_robot_descriptor(robot_model)
+    elif desc.robot_model != robot_model:
+        raise ValueError(f"descriptor is for {desc.robot_model!r}, not {robot_model!r}")
     cfg = load_controller_config(entry.config_file, config_dir)
-    return entry.cls(desc, cfg, parsed, rng)
+    if scene is None:
+        return entry.cls(desc, cfg, parsed, rng)
+    return entry.cls(desc, cfg, parsed, rng, scene=scene)
 
 
 register_controller("franka_panda", "pick_and_place", PickPlaceController, "franka.yaml")
@@ -99,3 +123,14 @@ register_controller("ur5e_2f85", "pick_and_place", PickPlaceController, "ur5e_2f
 register_controller(
     "ur5e_2f85", "lift_and_hold_with_disturbance", LiftHoldController, "ur5e_2f85.yaml"
 )
+
+_SCENARIO_CONTROLLERS: tuple[tuple[str, type[ProgramController]], ...] = (
+    ("cluttered_pick", ClutteredPickController),
+    ("bin_place", BinPlaceController),
+    ("shelf_place", ShelfPlaceController),
+    ("stack", StackController),
+    ("push_slide", PushSlideController),
+)
+for _robot, _config in (("franka_panda", "franka.yaml"), ("ur5e_2f85", "ur5e_2f85.yaml")):
+    for _task, _cls in _SCENARIO_CONTROLLERS:
+        register_controller(_robot, _task, _cls, _config)

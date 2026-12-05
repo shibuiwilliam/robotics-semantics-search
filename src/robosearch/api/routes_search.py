@@ -3,6 +3,8 @@
 ``POST /v1/search``                    query / plan / example / filters -> ``SearchResponseBody``
 ``POST /v1/search/example``            query by a stored segment, a waveform and/or a clip
 ``GET  /v1/similar/{segment_id}``      segments similar to a stored one -> ``SearchResponseBody``
+                                       (variation: ``keep`` / ``vary`` / ``outcome``)
+``GET  /v1/usecases``                  the use-case presets, in name order -> ``UseCasesBody``
 ``GET  /v1/segments/{segment_id}``     one document (vectors only with ``?vectors=true``)
 ``GET  /v1/health``                    index manifest summary + the serving block (reranker mode
                                        per profile, DTW cache, feature-log counters, feedback,
@@ -13,6 +15,28 @@ model that scored this query (``SearchResponse.model_version``; ``null``: the RR
 candidate) and, for a profile with an A/B experiment, ``experiment {experiment_id, arm}``
 (ADR-0013 D-11; the arm is a pure function of the experiment and the server-generated query id).
 ``X-RoboSearch-Variant`` is accepted, validated and echoed in the ``debug`` block, never acted on.
+
+Use-case presets, result shaping and variation (ADR-0021 D-9, D-10): the three search routes take
+``usecase``, ``max_per_episode`` and ``exclude_same_episode``; ``/v1/similar`` also takes ``keep``,
+``vary`` (axis names, comma-separated and/or repeated: ``keep=robot_model,task_type`` equals
+``keep=robot_model&keep=task_type``; an empty value, ``keep=``, is given and means "no axis",
+which overrides the preset's) and ``outcome`` (``same`` | ``opposite`` | ``any``). A body field
+counts as given iff its JSON key is present, a query parameter iff it is present; a given value
+beats the preset's, which beats today's default. ``POST /v1/search`` without a ``plan`` runs
+``SearchOrchestrator.search_request``; a ``plan`` body and ``/v1/search/example`` resolve the
+same precedence here (:func:`_resolve_preset`); ``/v1/similar`` runs
+``SearchOrchestrator.similar_request``. A request without any of these fields is served exactly
+as before (``/v1/similar`` without ``top_k`` shows the profile's ``top_k``, 20 for every
+profile). ``ApiConfig.max_top_k`` bounds the EFFECTIVE ``top_k`` (422 ``top_k_out_of_range``,
+as for a sent value), resolved in the route before the search runs: ``/v1/search`` the sent /
+defaulted body value or the preset's; ``/v1/search/example`` the sent value or the preset's (the
+profile's default, used when neither is set, is not checked, as before); ``/v1/similar`` the
+sent value, the preset's or the resolved profile's (so a plain call under a lowered cap is 422 as
+before). Errors: an unknown preset is 422 ``unknown_usecase`` (the detail lists the known
+names), an unknown axis 422 ``invalid_variation``, an invalid axis combination 422
+``invalid_variation``, ``seed_has_no_object`` and ``variation_conflicts_filter`` are 422 with
+those codes. The reranker, the feature log and the impression are unchanged: shaping only
+decides what is displayed.
 
 The three search routes record one impression of the displayed hits in the feedback sink after the
 response body is built (ADR-0013 D-3), with the assignment when an experiment is active; there is no
@@ -36,7 +60,8 @@ import base64
 import binascii
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Set
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final
 
@@ -45,12 +70,14 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from numpy.typing import NDArray
+from pydantic import ValidationError
 
 from robosearch.api.ab import VARIANT_HEADER, VARIANT_PATTERN, Assignment, assignment_of
 from robosearch.api.config import MAX_TOP_K, ApiConfig
 from robosearch.api.errors import ApiError, scrub
 from robosearch.api.guards import is_remote_connection, may_record_search
 from robosearch.api.models import (
+    MAX_PER_EPISODE,
     ClipBody,
     DtwHealth,
     ExampleBody,
@@ -73,6 +100,7 @@ from robosearch.api.models import (
     ShipHealth,
     SkippedModelHealth,
     SuppressionInfo,
+    UseCasesBody,
     VectorFieldHealth,
 )
 from robosearch.api.recording import recording
@@ -88,13 +116,19 @@ from robosearch.api.serving import (
 from robosearch.api.state import AppState, Services
 from robosearch.schemas import (
     SEGMENT_ID_PATTERN,
+    USECASE_NAME_PATTERN,
     EntryPoint,
     ImpressionItem,
     ImpressionRecord,
     ManifestMismatchError,
+    OutcomeRelation,
     ParsedSearchPlan,
     RangeFilter,
     RankingProfile,
+    ResultShaping,
+    SearchRequest,
+    UseCasePreset,
+    VariationAxis,
 )
 from robosearch.schemas.uri import uri_scheme
 from robosearch.search.orchestrator import (
@@ -102,8 +136,11 @@ from robosearch.search.orchestrator import (
     ExampleQuery,
     ExampleSegmentNotFoundError,
     SearchError,
+    SearchOrchestrator,
     SearchResponse,
+    VariationError,
 )
+from robosearch.search.usecases import UnknownUseCaseError, UseCaseConfigError, preset_shaping
 
 __all__ = ["build_search_router", "public_uri"]
 
@@ -254,6 +291,18 @@ def _translate(exc: Exception) -> ApiError:
     if isinstance(exc, SearchError):
         _log.error("search failed", exc_info=exc)
         return ApiError(500, "search_failed", "the search failed; see the server log")
+    if isinstance(exc, UnknownUseCaseError):  # the message lists the known names (exc.known)
+        return ApiError(422, "unknown_usecase", scrub(str(exc)))
+    if isinstance(exc, UseCaseConfigError):  # a server-side configuration error, not the client's
+        _log.error("the use-case presets cannot be loaded: %s", scrub(str(exc)))
+        return ApiError(
+            500, "usecase_config_invalid", "the use-case presets are invalid; see the server log"
+        )
+    if isinstance(exc, VariationError):  # seed_has_no_object, variation_conflicts_filter, ...
+        return ApiError(422, exc.code, scrub(str(exc)))
+    if isinstance(exc, ValidationError) and exc.title == "VariationRequest":
+        reasons = "; ".join(str(e["msg"]) for e in exc.errors())
+        return ApiError(422, "invalid_variation", scrub(reasons))
     if isinstance(exc, ValueError):  # includes pydantic.ValidationError
         return ApiError(422, "invalid_search", scrub(str(exc)))
     raise exc
@@ -262,6 +311,47 @@ def _translate(exc: Exception) -> ApiError:
 def _check_top_k(top_k: int, config: ApiConfig) -> None:
     if top_k > config.max_top_k:
         raise ApiError(422, "top_k_out_of_range", f"top_k must be in [1, {config.max_top_k}]")
+
+
+def _preset_of(orchestrator: SearchOrchestrator, usecase: str | None) -> UseCasePreset | None:
+    """The named preset (``None`` without ``usecase``: the registry is not touched); an unknown
+    name is 422 ``unknown_usecase``, an unloadable registry 500 ``usecase_config_invalid``."""
+    if usecase is None:
+        return None
+    try:
+        return orchestrator.usecases.get(usecase)
+    except (UnknownUseCaseError, UseCaseConfigError) as exc:
+        raise _translate(exc) from exc
+
+
+def _search_top_k(body: SearchBody, preset: UseCasePreset | None) -> int:
+    """The effective ``top_k`` of ``POST /v1/search`` (both forms): the precedence of
+    ``SearchOrchestrator.search_request`` and :func:`_resolve_preset` (a given value, else the
+    preset's, else the body default)."""
+    if preset is not None and "top_k" not in body.model_fields_set and preset.top_k is not None:
+        return preset.top_k
+    return body.top_k
+
+
+def _similar_top_k(
+    orchestrator: SearchOrchestrator,
+    preset: UseCasePreset | None,
+    *,
+    top_k: int | None,
+    profile: RankingProfile | None,
+) -> int:
+    """The effective ``top_k`` of ``GET /v1/similar`` (the precedence of
+    ``SearchOrchestrator.similar_request``): the sent value, else the preset's, else the
+    ``top_k`` of the resolved profile (sent > preset's > ``similar_to_segment.default_profile``)."""
+    if top_k is not None:
+        return top_k
+    if preset is not None:
+        if preset.top_k is not None:
+            return preset.top_k
+        if profile is None:
+            profile = preset.ranking_profile
+    profiles = orchestrator.profiles
+    return profiles.get(profile if profile is not None else profiles.similar.default_profile).top_k
 
 
 def _too_long(limit: int) -> ApiError:
@@ -319,7 +409,8 @@ def _check_plan(plan: ParsedSearchPlan, extra_filters: int, state: AppState) -> 
 
 def _check_body(body: SearchBody, state: AppState) -> None:
     config = state.config
-    _check_top_k(body.top_k, config)
+    if "top_k" in body.model_fields_set:  # the default (or a preset's) value: _search_top_k
+        _check_top_k(body.top_k, config)
     if body.query is not None and len(body.query) > state.max_query_chars:
         raise ApiError(
             422,
@@ -340,6 +431,130 @@ def _check_body(body: SearchBody, state: AppState) -> None:
                 "waveform_too_long",
                 f"a waveform is limited to {config.max_waveform_rows} rows (50 Hz)",
             )
+
+
+@dataclass(frozen=True, slots=True)
+class _Resolved:
+    """The preset and the parameters a route passes to the orchestrator (ADR-0021 D-9)."""
+
+    preset: UseCasePreset | None
+    profile: RankingProfile | None
+    top_k: int | None
+    shaping: ResultShaping
+
+
+def _resolve_preset(
+    orchestrator: SearchOrchestrator,
+    *,
+    given: Set[str],
+    usecase: str | None,
+    profile: RankingProfile | None,
+    top_k: int | None,
+    max_per_episode: int | None,
+    exclude_same_episode: bool | None,
+) -> _Resolved:
+    """ADR-0021 D-9 precedence for the bodies ``SearchOrchestrator.search_request`` cannot take
+    (a ``plan`` on ``/v1/search``; ``/v1/search/example``), with its exact rule: a field named in
+    ``given`` (the body's ``model_fields_set``; ``profile`` is the body's field name) wins, else
+    the preset's value, else today's default (``profile`` ``None``: the plan's / the endpoint's;
+    ``top_k`` as sent or defaulted by the body; no cap; no exclusion). An explicit ``null`` is
+    given. Raises ``UnknownUseCaseError`` for an unknown preset.
+    """
+    preset = None if usecase is None else orchestrator.usecases.get(usecase)
+    base = ResultShaping()
+    if preset is not None:
+        if "profile" not in given:
+            profile = preset.ranking_profile
+        if "top_k" not in given and preset.top_k is not None:
+            top_k = preset.top_k
+        base = preset_shaping(preset)
+    cap = max_per_episode if "max_per_episode" in given else base.max_per_episode
+    exclude = (
+        bool(exclude_same_episode) if "exclude_same_episode" in given else base.exclude_same_episode
+    )
+    return _Resolved(
+        preset=preset,
+        profile=profile,
+        top_k=top_k,
+        shaping=ResultShaping(max_per_episode=cap, exclude_same_episode=exclude),
+    )
+
+
+_REQUEST_FIELD: Final[dict[str, str]] = {
+    "profile": "ranking_profile",
+    "top_k": "top_k",
+    "usecase": "usecase",
+    "max_per_episode": "max_per_episode",
+    "exclude_same_episode": "exclude_same_episode",
+}
+"""``SearchBody`` fields whose presence matters (D-9) -> their ``SearchRequest`` names."""
+
+
+def _search_request(body: SearchBody) -> SearchRequest:
+    """``body`` (without a ``plan``) as the L1 ``SearchRequest``; the D-9 fields are passed only
+    when given, so the request's ``model_fields_set`` is the body's."""
+    payload: dict[str, object] = {
+        "text": body.query,
+        "example_segment_id": body.example_segment_id,
+        "example_waveform": body.example_waveform,
+        "filters": body.filters,
+    }
+    given = body.model_fields_set
+    for name, target in _REQUEST_FIELD.items():
+        if name in given:
+            payload[target] = getattr(body, name)
+    return SearchRequest.model_validate(payload)
+
+
+def _search_call(body: SearchBody, orchestrator: SearchOrchestrator) -> SearchResponse:
+    """Run ``POST /v1/search``: ``search_request`` without a plan, else the plan with the same
+    precedence resolved by :func:`_resolve_preset`."""
+    if body.plan is None:
+        return orchestrator.search_request(_search_request(body))
+    resolved = _resolve_preset(
+        orchestrator,
+        given=body.model_fields_set,
+        usecase=body.usecase,
+        profile=body.profile,
+        top_k=body.top_k,
+        max_per_episode=body.max_per_episode,
+        exclude_same_episode=body.exclude_same_episode,
+    )
+    return orchestrator.search(
+        body.query,
+        plan=body.plan,
+        top_k=resolved.top_k,
+        example_segment_id=body.example_segment_id,
+        profile=resolved.profile,
+        waveform=body.example_waveform,
+        filters=body.filters,
+        shaping=resolved.shaping,
+        usecase=resolved.preset,
+    )
+
+
+_AXIS_NAMES: Final[str] = ", ".join(a.value for a in VariationAxis)
+
+
+def _axes(values: list[str] | None, name: str) -> tuple[VariationAxis, ...] | None:
+    """The axes of the ``keep`` / ``vary`` query parameter: ``None`` when absent (not given);
+    comma-separated and repeated values combine in order; empty items are skipped, so ``keep=``
+    is given and empty. An unknown axis is 422 ``invalid_variation`` (the value is not echoed)."""
+    if values is None:
+        return None
+    out: list[VariationAxis] = []
+    for value in values:
+        for item in value.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                out.append(VariationAxis(item))
+            except ValueError:
+                raise ApiError(
+                    422, "invalid_variation", f"`{name}` names an unknown axis; axes: {_AXIS_NAMES}"
+                ) from None
+    return tuple(out)
 
 
 def _run(call: Callable[[], SearchResponse]) -> SearchResponse:
@@ -656,19 +871,12 @@ def build_search_router(config: ApiConfig) -> APIRouter:
         _check_body(body, state)
         services = _services(state)
         orchestrator = services.orchestrator
+        _check_top_k(_search_top_k(body, _preset_of(orchestrator, body.usecase)), state.config)
         return _serve(
             state,
             services,
             request,
-            lambda: orchestrator.search(
-                body.query,
-                plan=body.plan,
-                top_k=body.top_k,
-                example_segment_id=body.example_segment_id,
-                profile=body.profile,
-                waveform=body.example_waveform,
-                filters=body.filters,
-            ),
+            lambda: _search_call(body, orchestrator),
             entry_point=EntryPoint.search,
             variant=variant,
             debug=body.debug,
@@ -680,12 +888,25 @@ def build_search_router(config: ApiConfig) -> APIRouter:
     ) -> SearchResponseBody:
         _check_example_body(body, state)
         services = _services(state)
+        orchestrator = services.orchestrator
+        try:
+            resolved = _resolve_preset(
+                orchestrator,
+                given=body.model_fields_set,
+                usecase=body.usecase,
+                profile=body.profile,
+                top_k=body.top_k,
+                max_per_episode=body.max_per_episode,
+                exclude_same_episode=body.exclude_same_episode,
+            )
+        except (UnknownUseCaseError, UseCaseConfigError) as exc:
+            raise _translate(exc) from exc
+        if resolved.top_k is not None:  # None: the profile's default, unchecked as before
+            _check_top_k(resolved.top_k, state.config)
         clip = None if body.clip is None else _decode_clip(body.clip, services)
-        return _serve(
-            state,
-            services,
-            request,
-            lambda: services.orchestrator.search_by_example(
+
+        def call() -> SearchResponse:
+            return orchestrator.search_by_example(
                 ExampleQuery(
                     segment_id=body.segment_id,
                     waveform=None
@@ -693,12 +914,20 @@ def build_search_router(config: ApiConfig) -> APIRouter:
                     else np.asarray(body.waveform, dtype=np.float32),
                     clip=clip,
                     camera=body.camera,
-                    profile=body.profile,
-                    top_k=body.top_k,
+                    profile=resolved.profile,
+                    top_k=resolved.top_k,
                     filters=tuple(body.filters),
                     include_example=body.include_example,
-                )
-            ),
+                ),
+                shaping=resolved.shaping,
+                usecase=resolved.preset,
+            )
+
+        return _serve(
+            state,
+            services,
+            request,
+            call,
             entry_point=EntryPoint.example,
             variant=variant,
             debug=body.debug,
@@ -710,22 +939,58 @@ def build_search_router(config: ApiConfig) -> APIRouter:
         state: StateDep,
         segment_id: Annotated[str, Path(pattern=SEGMENT_ID_PATTERN)],
         variant: VariantDep,
-        top_k: Annotated[int, Query(ge=1, le=MAX_TOP_K)] = 20,
+        top_k: Annotated[int | None, Query(ge=1, le=MAX_TOP_K)] = None,
         profile: RankingProfile | None = None,
         debug: bool = False,
+        usecase: Annotated[str | None, Query(pattern=USECASE_NAME_PATTERN)] = None,
+        keep: Annotated[list[str] | None, Query()] = None,
+        vary: Annotated[list[str] | None, Query()] = None,
+        outcome: OutcomeRelation | None = None,
+        max_per_episode: Annotated[int | None, Query(ge=1, le=MAX_PER_EPISODE)] = None,
+        exclude_same_episode: bool | None = None,
     ) -> SearchResponseBody:
-        _check_top_k(top_k, state.config)
+        """Every parameter is optional and "not given" when absent (ADR-0021 D-9): ``top_k`` >
+        the preset's > the profile's; ``keep`` / ``vary`` / ``outcome`` each > the preset's >
+        none / ``any``; the seed segment itself is never returned."""
+        if top_k is not None:
+            _check_top_k(top_k, state.config)
+        keep_axes = _axes(keep, "keep")
+        vary_axes = _axes(vary, "vary")
         services = _services(state)
         orchestrator = services.orchestrator
+        effective = _similar_top_k(
+            orchestrator, _preset_of(orchestrator, usecase), top_k=top_k, profile=profile
+        )
+        _check_top_k(effective, state.config)  # a plain call under a lowered cap: 422 as before
         return _serve(
             state,
             services,
             request,
-            lambda: orchestrator.similar_to_segment(segment_id, top_k=top_k, profile=profile),
+            lambda: orchestrator.similar_request(
+                segment_id,
+                usecase=usecase,
+                keep=keep_axes,
+                vary=vary_axes,
+                outcome=outcome,
+                top_k=top_k,
+                profile=profile,
+                max_per_episode=max_per_episode,
+                exclude_same_episode=exclude_same_episode,
+            ),
             entry_point=EntryPoint.similar,
             variant=variant,
             debug=debug,
         )
+
+    @router.get("/usecases", response_model=UseCasesBody)
+    def usecases(state: StateDep) -> UseCasesBody:
+        """The use-case presets of this server in name order (ADR-0021 D-10)."""
+        orchestrator = _services(state).orchestrator
+        try:
+            registry = orchestrator.usecases
+        except UseCaseConfigError as exc:
+            raise _translate(exc) from exc
+        return UseCasesBody(usecases=registry.presets)
 
     @router.get("/segments/{segment_id}")
     def get_segment(

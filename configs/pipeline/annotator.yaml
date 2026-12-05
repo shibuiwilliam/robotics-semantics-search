@@ -31,6 +31,15 @@ vlm:
 mjcf:
   object_body_prefix: object_  # <body name="object_..."> are the manipulated objects
   surface_names: [table_top]   # appended when present in the model
+  # Phase 6 scenario environment parts (ADR-0021 D-3, D-11): full-match regexes over body names,
+  # appended after the surfaces in document order. [] is exactly the pre-Phase-6 rule; no legacy
+  # scene has such a body, so legacy entities are unchanged.
+  environment_body_patterns:
+    - bin
+    - shelf_board
+    - "obstacle_[0-9]+"
+    - "distractor_[0-9]+"
+    - "stack_base_[0-9]+"
 
 pointers:                      # cameras behind the segment media pointers of a rendered episode
   wrist_camera: wrist_cam

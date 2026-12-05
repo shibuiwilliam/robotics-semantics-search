@@ -1,0 +1,33 @@
+# Material classes of the Phase 6 scenario layer (ADR-0021 D-3; loaded by sim/scenario.py).
+# A scenario spec samples `material_class` (categorical) and the unit coordinates `u_friction`,
+# `u_density` (continuous on [0, 1)); the resolver maps them linearly into the class ranges below:
+#   surface_friction = friction[0] + u_friction * (friction[1] - friction[0])   (object sliding
+#     coefficient; recorded as Episode.surface_friction with today's semantics, it also sets the table)
+#   density_kg_m3   = density_kg_m3[0] + u_density * (density_kg_m3[1] - density_kg_m3[0])
+#   object_mass_kg  = density_kg_m3 * volume of the target shape (m^3)
+# An episode carries `controller_params.material_class` only if its final friction and density both
+# lie in the sampled class's ranges (inclusive); a variation-family override can move them out.
+# Class definitions are fixed by ADR-0021 (A3 may not retune them). Caption words are the D-3 /
+# D-11 vocabulary (EN canonical, JA for the template captions).
+description: "Material classes (friction and density ranges) of the scenario layer"
+materials:
+  wood:
+    friction: [0.5, 0.8]
+    density_kg_m3: [400.0, 800.0]
+    caption_en: wooden
+    caption_ja: 木製
+  plastic:
+    friction: [0.3, 0.5]
+    density_kg_m3: [900.0, 1400.0]
+    caption_en: plastic
+    caption_ja: プラスチック製
+  metal:
+    friction: [0.2, 0.4]
+    density_kg_m3: [2700.0, 7800.0]
+    caption_en: metal
+    caption_ja: 金属製
+  rubber:
+    friction: [1.0, 1.5]
+    density_kg_m3: [1000.0, 1300.0]
+    caption_en: rubber
+    caption_ja: ゴム製

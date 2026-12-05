@@ -35,9 +35,10 @@ ALLOWED_C_CALLS: tuple[str, ...] = (
     "mj_forward",  # controller reset: writes the view (the engine owns the state)
     "mj_jacSite",  # differential IK: reads cdof, subtree_com, site_xpos (all in the tuple)
 )
-NOT_READ_FROM_PYTHON = {"cdof", "mocap_pos", "mocap_quat"}
+NOT_READ_FROM_PYTHON = {"cdof", "mocap_pos", "mocap_quat", "xmat"}
 """Listed fields these episodes do not read in Python: ``cdof`` is read inside ``mj_jacSite``;
-the project scenes have no mocap body."""
+the project scenes have no mocap body; ``xmat`` is read only by the scenario goals (recorded in
+``test_scenario_view_contract.py``)."""
 
 
 class RecordingView:

@@ -17,7 +17,7 @@ Review rows (`RV-n`) and gate rows (`G-n`) are tasks too. A review that finds de
 4. On return: check `git status`/diff, have `test-runner (H)` re-run the acceptance commands, read the raw output. Only then set `DONE` and log the evidence (command + result + date).
 5. Run `python3 scripts/plan_status.py --update` (refreshes the dashboard) and `--check` (must exit 0) after every edit of this file.
 6. Plan changes: add rows with new IDs; mark obsolete rows `DROPPED`; never silently delete. Record spec changes in [decisions.md](decisions.md) and `CLAUDE.md` in the same change.
-7. When a gate row turns `DONE`: update the status line in `CLAUDE.md`, replace estimates with measured numbers (CLAUDE.md §2.4, `docs/benchmarks.md`), and suggest a commit to the user (commits only when asked).
+7. When a gate row turns `DONE`: update the status line in `CLAUDE.md`, replace estimates with measured numbers (`docs/spec/capacity.md` = CLAUDE.md §2.4, `docs/benchmarks.md`), and suggest a commit to the user (commits only when asked).
 
 ## 0.4 Definition of Done (every task)
 - Acceptance column met and **verified** (not merely claimed by the agent).

@@ -185,7 +185,7 @@ def test_s1_japanese_and_english_queries_both_retrieve_the_planted_hit(
     assert_all_legs_ok(response)
     shown = refs(planted, response)
     assert "S01E01:002" in shown[:3], shown
-    assert shown[0] == "S01E01:002"  # the only document passing five filters + events + words
+    assert shown[0] == "S01E01:002"  # the only document passing six filters + events + words
     # single-fault twins carry the same payload and vector: only exact hard filters keep them out
     assert not [r for r in shown if r.split(":")[0] in {"S01E02", "S01E03", "S01E04", "S01E05"}]
     # scene_discovery text queries also run the text-to-video legs (B-30, profiles.yaml video_legs)
@@ -323,9 +323,16 @@ def test_s4_final_top_k_has_no_same_episode_pair_above_the_iou_threshold(
 ) -> None:
     response = orchestrator.search(query("s4_nms_windows", lang), top_k=TOP_K)
     docs = [c.segment for c in response.candidates]
-    assert len(docs) > 10
-    assert_no_same_episode_overlap(docs, 0.3)
+    # the routed shape filter (ADR-0021 D-11: mjcf_entities contains object_cylinder) pools
+    # exactly the 14 S4 segments; each one is either shown or named by NMS (none silently lost).
+    # NMS geometry keeps 6..7 of them (E01 >= 2 of 8 windows, E02 both, E03 one, E04 one).
+    pool = set(planted.resolve_all(["S04E01:*", "S04E02:*", "S04E03:*", "S04E04:*"]))
+    assert len(pool) == 14
     shown = set(response.displayed_ids)
+    nms = {s.segment_id for s in response.suppressed if s.reason == "nms_overlap"}
+    assert {d.segment_id for d in docs} <= pool and shown | nms == pool
+    assert 6 <= len(docs) <= 7 and nms
+    assert_no_same_episode_overlap(docs, 0.3)
     by_id = {c.segment_id: c.segment for c in response.candidates}
     by_id.update({d.segment_id: d for d in planted.docs})
     for s in response.suppressed:

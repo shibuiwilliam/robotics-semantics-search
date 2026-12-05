@@ -15,6 +15,11 @@
 | R-10 | MPS vs CPU numerical differences break parity tests | L / M | Parity tests pin device cpu; features use stored vectors | P3-09 |
 | R-11 | Disk growth beyond budget | L / M | Capacity numbers measured at G1; corpus caps in configs | P1-15 |
 | R-12 | PLAN.md drifts from reality | M / M | Single writer; `plan_status.py --check` after each edit; evidence-based DONE | orchestrator |
+| R-13 | Phase 6 changes break legacy corpora, indexes or the G3/G4 evidence | L / H | D-063: no document schema or manifest change (only `mjcf_entities` becomes filterable); new index names only; legacy fingerprint and top-10 regression checks in G6 | P6-01, P6-03 |
+| R-14 | New tasks give a poor success/failure balance or unstable contacts (insertion, stacking) | M / M | 40-episode probe per task in the acceptance; quotas and coverage report; tune ranges before `bench-diverse` | P6-A3, P6-D2 |
+| R-15 | More axes and vocabulary raise router misparses (shapes, materials, negations) | M / M | Hard query set (60 EN, 60 JA) written before the code; negations kept as notes | P6-C2 |
+| R-16 | Variation-family ground truth leaks into ranking features and inflates metrics | L / M | D-063: no LTR work in Phase 6; family ids live only in `controller_params` and never become features (B-69 must keep this) | P6-01 |
+| R-17 | `bench-diverse` exceeds the time or disk budget (estimate about 1 h and 19 GB) | M / M | Size and budget approved at `P6-00`; CI-scale `bench-diverse-tiny` first; measure and record before scaling | P6-F1, P6-F2 |
 
 ## Blockers (BLOCKED tasks)
 As of 2026-12-01 (details and resume commands in [handoff.md](handoff.md)):
@@ -43,3 +48,4 @@ G4 is no longer blocked: the second iteration is open (D-048), and it still depe
 | Q-13 | ADR-0019 "Open and needs the user". To confirm before implementation: item 5 (appending the new corpus to the shared catalog, bench-medium rows unchanged, is not a modification; otherwise `P4-16` waits for G3) and item 6 (code refuses restoring a demoted mining model, also by the user). Items 1 to 4 and 7 keep their stated defaults unless changed | before P4-14 | **answered 2026-12-02 (D-055): item 6 confirmed, item 5 settled by order** |
 | Q-4 | Commit/branch workflow (A-7): commit/branch workflow: Phases 0 and 1 committed and merged to main on 2026-11-28; one branch per phase (`phase-2-annotation-search` now); commits and pushes only on the user's request | resolved | commit only on request |
 
+| Q-14 | Phase 6 go (D-062): scope, the 8-scenario catalog, the 6 use-case presets, the `bench-diverse` size and job budget (about 1 h and 19 GB estimated), and whether Docker Vespa may be started for the `P6-C1` contract run | before `P6-00` | **answered 2026-12-05: approved with the lean directive (D-063)** |

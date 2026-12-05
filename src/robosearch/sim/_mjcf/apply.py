@@ -32,6 +32,15 @@ Which elements change, exactly
   ``ValueError`` (a value inherited from a ``<default>`` class would be scaled wrongly).
 * ``lighting_preset``: ``diffuse``/``specular`` of the descriptor's lights, the headlight.
 * ``disturbance_force_n`` is NOT applied: it is a runtime force applied by the controller.
+
+Scenario scenes (``layout`` given, ADR-0021 D-3) replace only the object step: the template body
+of ``layout.target.slot`` is renamed ``object_<shape>`` (joint ``object_<shape>_joint``, geom
+``object_<shape>_geom``, material ``object_<shape>_mat``), re-shaped to the library primitive and
+moved to its resting start pose; the other template body is removed; mass, sliding friction and
+priority are applied to the target geom and the table exactly as above; the environment parts are
+appended to ``<worldbody>`` (after every existing body) and the ``home`` keyframe gets the target's
+start pose in its slot and one free-joint ``qpos`` block per free part, in part order. Every other
+step is identical. Without a layout the code path, and therefore the text, is the legacy one.
 """
 
 from __future__ import annotations
@@ -49,6 +58,12 @@ from .flatten import ensure_section
 from .introspect import BaseInfo
 from .lighting import LIGHTING_PRESETS
 from .params import CameraConfig, SceneParams
+from .scenario_parts import (
+    ScenarioLayout,
+    free_part_qpos,
+    part_body_element,
+    upright_geom_quat,
+)
 from .xmlutil import find_named, fmt_float, fmt_vec
 
 __all__ = [
@@ -135,6 +150,84 @@ def _apply_objects(
     del qpos[adr : adr + _QPOS_PER_FREE_JOINT]
     key.set("qpos", " ".join(qpos))
     return active.body, active.geom, inactive.body
+
+
+def _apply_scenario_objects(
+    root: ET.Element,
+    desc: RobotDescriptor,
+    params: SceneParams,
+    info: BaseInfo,
+    layout: ScenarioLayout,
+) -> tuple[str, str, str]:
+    """Target surgery and environment parts of a scenario scene (module docstring)."""
+    target = layout.target
+    if params.object_shape != target.shape:
+        raise ValueError(
+            f"SceneParams.object_shape {params.object_shape!r} != layout target {target.shape!r}"
+        )
+    slot = desc.objects[target.slot]
+    other_shape = "box" if target.slot == "cylinder" else "cylinder"
+    other = desc.objects[other_shape]
+
+    world = root.find("worldbody")
+    if world is None:
+        raise ValueError("scene has no <worldbody>")
+    world.remove(find_named(root, "body", other.body))
+
+    body = find_named(root, "body", slot.body)
+    joint = find_named(body, "joint", slot.joint)
+    geom = find_named(body, "geom", slot.geom)
+    body.set("name", target.body)
+    body.set("pos", fmt_vec(target.pos_m))
+    joint.set("name", target.joint)
+    geom.set("name", target.geom)
+    geom.set("type", target.shape)
+    geom.set("size", fmt_vec(target.size_m))
+    for attr in ("quat", "euler", "axisangle", "xyaxes", "zaxis", "fromto", "pos"):
+        if geom.get(attr) is not None:
+            raise ValueError(
+                f"template geom {slot.geom!r} has {attr}; expected a body-centred geom"
+            )
+    quat = upright_geom_quat(target.upright_axis)
+    if quat is not None:
+        geom.set("quat", fmt_vec(quat))
+    geom.set("material", target.material)
+    geom.set("mass", fmt_float(params.object_mass_kg))
+    _set_sliding_friction(geom, params.surface_friction)
+    geom.set("priority", str(OBJECT_CONTACT_PRIORITY))
+    _set_sliding_friction(find_named(root, "geom", desc.table_geom), params.surface_friction)
+
+    asset = ensure_section(root, "asset")
+    mats = [m for m in asset.iter("material") if m.get("name") == target.material]
+    mat = mats[0] if mats else ET.SubElement(asset, "material", {"name": target.material})
+    mat.set("rgba", fmt_vec(target.rgba))
+
+    for part in layout.parts:
+        world.append(part_body_element(part))
+
+    key = find_named(root, "key", desc.home_keyframe)
+    for attr in ("qvel", "act", "mpos", "mquat"):
+        if key.get(attr) is not None:
+            raise ValueError(
+                f"keyframe {desc.home_keyframe!r} has {attr}; scenario scenes need none"
+            )
+    qpos = _tokens(key.get("qpos"))
+    if len(qpos) != info.nq:
+        raise ValueError(
+            f"keyframe {desc.home_keyframe!r} has {len(qpos)} qpos, model has {info.nq}"
+        )
+    other_adr = info.object_qpos_adr[other_shape]
+    slot_adr = info.object_qpos_adr[target.slot]
+    del qpos[other_adr : other_adr + _QPOS_PER_FREE_JOINT]
+    if other_adr < slot_adr:
+        slot_adr -= _QPOS_PER_FREE_JOINT
+    qpos[slot_adr : slot_adr + _QPOS_PER_FREE_JOINT] = [
+        fmt_float(v) for v in (*target.pos_m, 1.0, 0.0, 0.0, 0.0)
+    ]
+    for part in layout.free_parts:
+        qpos.extend(free_part_qpos(part))
+    key.set("qpos", " ".join(qpos))
+    return target.body, target.geom, other.body
 
 
 def _apply_damping(
@@ -261,11 +354,18 @@ def apply_params(
     params: SceneParams,
     info: BaseInfo,
     cameras: Sequence[CameraConfig],
+    layout: ScenarioLayout | None = None,
 ) -> AppliedParams:
-    """Apply every builder parameter to ``root`` (in place); see the module docstring."""
+    """Apply every builder parameter to ``root`` (in place); see the module docstring.
+
+    ``layout=None`` is the legacy path (byte-identical text); a layout builds a scenario scene.
+    """
     gravity = (0.0, 0.0, -params.gravity_mps2)
     ensure_section(root, "option").set("gravity", fmt_vec(gravity))
-    body, geom, removed = _apply_objects(root, desc, params, info)
+    if layout is None:
+        body, geom, removed = _apply_objects(root, desc, params, info)
+    else:
+        body, geom, removed = _apply_scenario_objects(root, desc, params, info, layout)
     damping = _apply_damping(root, desc, params, info)
     apply_ctrl_mode(root, desc, params.ctrl_mode, info)
     gripper_scale, scaled_gripper = _apply_gripper_force_scale(root, desc)

@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 from robosearch.schemas import IndexManifest, SegmentDocument
 from tests.integration.contract_support import base_manifest, replace_vector_field
 from tests.integration.scenarios.episodes import (
+    BACKGROUND_ENTITIES,
     BG_EVENT_TOKENS,
     EpSpec,
     SegSpec,
@@ -232,7 +233,6 @@ def _neutral(tag: str, k: int, *, background: bool) -> dict[str, Any]:
     return {
         "auto_caption_en": f"The arm {verb} a {_OBJ_EN[obj]} {_MANNER_EN[manner]}",
         "auto_caption_ja": f"アームが{_OBJ_JA[obj]}を{_MANNER_JA[manner]}運ぶ",
-        "mjcf_entities": ["arm", _OBJ_EN[obj]],
         "event_sequence_tokens": events,
         "sax_tokens_force": _sax(rng),
         "sax_tokens_slip": _sax(rng),
@@ -270,7 +270,10 @@ def _segment_doc(
         "params": params,
         "caption_source": "template",
         **_neutral(ep.ref, k, background=ep.background),
+        "mjcf_entities": list(ep.entities),  # per episode (model.xml), never per segment
     }
+    if "mjcf_entities" in seg.over:
+        raise ValueError(f"{segment_id}: mjcf_entities are per episode (EpSpec.entities)")
     for dotted, value in seg.over.items():
         if dotted.startswith("sensor_stats.") or dotted.startswith("params."):
             _set_path(data, dotted, value)
@@ -325,6 +328,7 @@ def _background_specs() -> list[EpSpec]:
                 third=bool(rng.random() < 0.6),
                 robot=bool(rng.random() < 0.5),
                 background=True,
+                entities=BACKGROUND_ENTITIES[i % len(BACKGROUND_ENTITIES)],
             )
         )
     return specs

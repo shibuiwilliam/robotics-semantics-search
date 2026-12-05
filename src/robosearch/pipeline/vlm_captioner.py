@@ -18,7 +18,11 @@ batch):
 5. **Result**: accepted -> ``auto_caption_en = template_en + " " + vlm_text``,
    ``caption_source = vlm`` (the Japanese caption stays the template); rejected or failed -> the
    template caption only, ``caption_source = template``. The template caption is recomputed from
-   the facts (never read back from the document), so re-running a segment is idempotent.
+   the facts (never read back from the document), so re-running a segment is idempotent. The
+   episode's ``controller_params`` (catalog only; :class:`VlmJob` / the ``controller_params``
+   keyword) feed the Phase 6 scenario facts of that template exactly as in the annotator
+   (ADR-0021 D-4, D-11: material and controller-style words); without them, or for a legacy
+   episode that has none of those keys, the template is the legacy caption byte for byte.
 
 The stage is OFF by default (``configs/pipeline/vlm_captioner.yaml``: ``enabled: false``).
 """
@@ -27,7 +31,7 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
@@ -248,9 +252,12 @@ def _template_en(
     segment: SegmentDocument,
     events: Sequence[TimedPhysicsEvent],
     templates: CaptionTemplateConfig | None,
+    controller_params: Mapping[str, object] | None = None,
 ) -> str:
     try:
-        facts = CaptionFacts.from_segment(segment, list(events) if events else None)
+        facts = CaptionFacts.from_segment(
+            segment, list(events) if events else None, controller_params=controller_params
+        )
         return caption_segment(facts, language="en", config=templates)
     except Exception:
         return segment.auto_caption_en  # never fail the fallback on a template problem
@@ -291,6 +298,7 @@ def caption_segment_with_vlm(
     rendered: bool | None = None,
     config: VlmCaptionerConfig | None = None,
     templates: CaptionTemplateConfig | None = None,
+    controller_params: Mapping[str, object] | None = None,
 ) -> VlmCaptionResult:
     """Caption one segment with the VLM, or fall back to the template caption.
 
@@ -303,6 +311,10 @@ def caption_segment_with_vlm(
         captioner: a ``Captioner`` provider (``CaptionRequest.prompt`` is honoured by it).
         media: resolves the keyframe stream of ``(episode_id, camera)``.
         rendered: whether the episode has video; ``None`` = ``video_third_person_uri is not None``.
+        controller_params: the episode's ``controller_params`` (catalog only); they add the
+            scenario facts (material, controller style) to the recomputed template caption, as
+            ``CaptionFacts.from_segment(..., controller_params=...)`` does in the annotator.
+            ``None`` (or no scenario keys) keeps the legacy template.
 
     Never raises for per-segment problems: provider/decode errors, timeouts and empty output are
     reported as ``status="error"`` with the template caption.
@@ -319,7 +331,7 @@ def caption_segment_with_vlm(
             caption_en=template_en,
             caption_source=segment.caption_source,
         )
-    template_en = _template_en(segment, events, templates)
+    template_en = _template_en(segment, events, templates, controller_params)
     times: tuple[float, ...] = ()
     called = False
     seconds = 0.0
@@ -400,11 +412,13 @@ def caption_segment_with_vlm(
 # ------------------------------------------------------------------------------------ batch
 @dataclass(frozen=True, slots=True)
 class VlmJob:
-    """One segment of a batch; ``rendered=None`` = infer from the segment's video URI."""
+    """One segment of a batch; ``rendered=None`` = infer from the segment's video URI;
+    ``controller_params`` = the episode's (scenario caption facts; ``None`` = legacy template)."""
 
     segment: SegmentDocument
     events: Sequence[TimedPhysicsEvent] = ()
     rendered: bool | None = None
+    controller_params: Mapping[str, object] | None = None
 
 
 @dataclass(slots=True)
@@ -519,6 +533,7 @@ def caption_segments_with_vlm(
                 rendered=job.rendered,
                 config=cfg,
                 templates=templates,
+                controller_params=job.controller_params,
             )
         except Exception as exc:  # defensive: the per-segment function should not raise
             result = _fallback(

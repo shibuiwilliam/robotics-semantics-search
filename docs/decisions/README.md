@@ -45,3 +45,5 @@ Copied from the ADR registry line in PLAN.md. Update the status column when a fi
 | 0018 | [MJX Pass 1 backend (Franka box scenes only, refusal otherwise)](0018-mjx-pass1-backend.md) | P5-01 | accepted |
 | 0019 | [Second Phase 4 iteration (G4 scope, null-model condition, Japanese baseline, anomaly data and features, fresh set)](0019-phase4-iteration-2.md) | P4-13 | accepted (2026-12-02; addendum 2026-12-03: P4-15 decisions, stricter trainer-config check at the gate, D-4 and D-10 clarifications, negative-control risk disclosed) |
 | 0020 | [Validity condition of the G3 latency measurement (host CPU before each profile instead of load average)](0020-g3-latency-validity.md) | G3 (D-059, D-060) | accepted (2026-12-04, option B by the user's decision D-060; implementation after P4-17) |
+| 0021 | [Lean scenario model and minimal search changes (scenario catalog, entity filter, use-case presets, variation search, deterministic G6 checklist)](0021-lean-scenarios-and-use-case-search.md) | P6-01 | accepted (2026-12-05, D-065 within D-063) |
+| 0022 | Use-case search (separate ADR) | P6-02 | not used (merged into 0021, D-063) |

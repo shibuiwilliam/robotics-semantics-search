@@ -16,14 +16,14 @@ import itertools
 import math
 from collections.abc import Mapping, Sequence
 from functools import cache
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from robosearch.schemas import (
+    ALL_FILTERABLE_FIELDS,
     CHANNEL_VECTOR_KEYS,
-    FILTERABLE_FIELDS,
     VECTOR_KEY_TARGET_FIELD,
     EventQuery,
     FilterKind,
@@ -40,6 +40,7 @@ from robosearch.schemas import (
     SoftBoost,
 )
 from tests.fixture_support import load_index_manifest
+from tests.p6_fixtures import list_filter_matches
 
 Float64Array = NDArray[np.float64]
 
@@ -374,11 +375,15 @@ def doc_value(doc: SegmentDocument, dotted: str) -> object:
 
 
 def oracle_filter(doc: SegmentDocument, rf: RangeFilter) -> bool:
-    """Independent implementation of exact filter semantics (all bounds inclusive)."""
+    """Independent implementation of exact filter semantics (all bounds inclusive; the list
+    field ``mjcf_entities``: contains / contains any, ADR-0021 D-8)."""
     value = doc_value(doc, rf.field)
     if value is None:
         return False
-    kind = FILTERABLE_FIELDS[rf.field]
+    kind = ALL_FILTERABLE_FIELDS[rf.field]
+    if kind is FilterKind.string_list:
+        assert isinstance(value, tuple)
+        return list_filter_matches(cast("tuple[str, ...]", value), rf)
     if kind is FilterKind.numeric:
         assert isinstance(value, (int, float))
         x = float(value)

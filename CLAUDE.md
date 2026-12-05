@@ -2,11 +2,25 @@
 
 **RoboSearch** = a MuJoCo-based robotics synthetic-data generator + a multimodal / time-series hybrid search engine + requirement-specific Learning to Rank (LTR). It is **developed and run primarily on a MacBook (Apple Silicon, macOS)**. Local compute and local models are the default; cloud LLM APIs (OpenAI, Gemini) and GPU/cluster infrastructure are optional, budgeted add-ons.
 
-Claude Code MUST read and obey the invariants (§8), layer rules (§3.1), local-first rules (§2), the **subagent-driven development harness (§10)** and the execution protocol (§11) before creating or modifying code. Development is parallelized across model-routed subagents: **Sonnet 5.5** for design, implementation, review and evaluation; **Haiku 5.5** for test runs, log retrieval and documentation. Background and rationale live in `IDEATION.md`; this file is authoritative where they differ (see §12).
+Claude Code MUST read and obey the invariants (§8), layer rules (§3.1), local-first rules (§2), the **subagent-driven development harness (§10)** and the execution protocol (§11) before creating or modifying code. Development is parallelized across model-routed subagents: **Sonnet 5.5** for design, implementation, review and evaluation; **Haiku 5.5** for test runs, log retrieval and documentation. Background and rationale live in `IDEATION.md`; this file is authoritative where they differ (see §12). **The specification is split:** this file holds the rules every session must follow, and the detailed design lives in `docs/spec/` with the same section numbers (map below); both are normative.
 
 **Conventions:** Talk to the user in Japanese. Code, identifiers, comments, docstrings and commit messages are in English. Japanese appears only in user-facing example queries, glossary data and test fixtures.
 
-**Project status:** Phase 0 COMPLETE (gate G0 passed 2026-11-28); Phase 1 COMPLETE (gate G1 passed 2026-11-28: two-pass generation, Zarr/video/Parquet data lake, deterministic corpora `bench-tiny`/`bench-small`, measured capacity in §2.4 and `docs/benchmarks.md`); Phase 2 COMPLETE (gate G2 passed 2026-11-28: annotation, local hybrid search MVP with RRF + NMS, `LocalIndexBackend`, rules-only router, FastAPI/CLI; model choices in ADR-0002..0006, measurements in `docs/benchmarks.md`). Phase 3 COMPLETE (gate G3 passed 2026-12-04 under the user's revised rules: ADR-0012 rev1 quality verdict on run `p3-eval-cf330fdf543c` (shipped `sensor_anomaly_debug` and `training_data_mining`; `scene_discovery` and `sim_config_match` serve RRF; named deviations approved) and one valid latency measurement under validity rule `adr-0020-v1` (ADR-0020, D-060/D-061: before each profile the measurement holds the heavy lock, no pytest runs and whole-host CPU busy over 60 s is <= 0.40; it replaced the 1-minute-load <= 2.0 rule, which the host never met): p95 155 / 202 / 58 ms for scene / anomaly / sim, DTW warm p95 136 ms; `docs/phase3-ltr.md`, `docs/benchmarks.md`). Phase 4 COMPLETE (gate G4 passed 2026-12-04): the first end-to-end run on `bench-gate` failed (D-041, models demoted); in the second iteration (ADR-0019; G4 decided on `sensor_anomaly_debug` only, D-050; `training_data_mining` serves RRF only) the fixed candidate passed rule rev1 against RRF plus condition Z (99 label-shuffled and 99 random rankers) in the single counted look on the fresh set `bench-gate2` (eval set `b4584d01a1d85edc`) and was promoted; the negative control was refused. **Serving now:** `sensor_anomaly_debug` serves its LTR model, the other three profiles serve RRF (`docs/phase4-feedback.md`; ADR-0008, ADR-0013, ADR-0019). Phase 5 (optional scale-out) was started on the user's decision (D-042) and is COMPLETE with reduced scope (closing check G5, 2026-12-01): Vespa backend with native LightGBM parity, S3 lake (SeaweedFS replaces MinIO, D-043), ClickHouse log mirror, Dagster scheduling and an MJX Pass 1 backend pass their acceptance tests; **the CUDA acceptance of MJX (`P5-B2`) was dropped by the user (D-047), so no GPU test has ever run**; MJX covers Franka box scenes only and its contact signals are not interchangeable with reference data (D-045), and Vespa serving is not wired (`docs/phase5-scaleout.md`; ADR-0014..0018). **Live status is in `PLAN.md` (hub: dashboard, roadmap, ADR registry); the task boards per phase, decisions, risks and progress logs are in `docs/plans/`** (maintained only by the orchestrator, §10); **to resume work, read `docs/plans/handoff.md` first**; update this line when a phase gate passes.
+**Project status:** Phases 0 to 5 COMPLETE: G0, G1 and G2 passed 2026-11-28; G3 passed 2026-12-04 under the user's revised rules (ADR-0012 rev1 quality verdict, latency rule `adr-0020-v1`); G4 passed 2026-12-04 in the second Phase 4 iteration (ADR-0019); G5 closed 2026-12-01 with reduced scope (no GPU test has ever run, D-047; Vespa serving is not wired). **Serving now:** `sensor_anomaly_debug` serves its LTR model, the other three profiles serve RRF. **Phase 6** (scenario diversity and use-case search) COMPLETE: gate G6 passed 2026-12-05 (lean scope D-063: 7 scenarios, 5 shapes, materials, styles, variation families; `bench-diverse` 6,000 episodes, 142,918 segments; only `mjcf_entities` became filterable; presets, per-episode cap, variation search; deterministic checklist of ADR-0021 all pass, legacy corpora and indexes unchanged; §4.7, `docs/phase6-scenarios.md`). Full history: [docs/spec/README.md](docs/spec/README.md#project-status-history). **Live status is in `PLAN.md`; to resume work, read `docs/plans/handoff.md` first**; update this line when a phase gate passes.
+
+**Specification map** (details in [docs/spec/README.md](docs/spec/README.md)):
+
+| Where | Sections | Read before |
+| :--- | :--- | :--- |
+| this file | §1 purpose and targets, §2.1 to §2.3 local-first rules, §3.1 layers, §8 invariants, §9 coding rules and commands, §10.1 to §10.3, §10.6, §10.8 harness core, §11 execution protocol | every task |
+| [docs/spec/capacity.md](docs/spec/capacity.md) | §2.4 measured capacity | sizing jobs |
+| [docs/spec/architecture-and-data.md](docs/spec/architecture-and-data.md) | §3.2, §3.3, §4.1 to §4.4 | `sim/`, `storage/`, `pipeline/` |
+| [docs/spec/retrieval-and-ltr.md](docs/spec/retrieval-and-ltr.md) | §4.5, §4.6 | `providers/`, `index/`, `search/`, `ltr/` |
+| [docs/spec/phase6-scenarios.md](docs/spec/phase6-scenarios.md) | §4.7 | Phase 6 tasks |
+| [docs/spec/repository.md](docs/spec/repository.md) | §5, §6 | new files, packages, markers |
+| [docs/spec/build-blueprint.md](docs/spec/build-blueprint.md) | §7 | planning or closing a phase |
+| [docs/spec/harness.md](docs/spec/harness.md) | §10.4, §10.5, §10.7, §10.9 | every fan-out |
+| [docs/spec/deviations.md](docs/spec/deviations.md) | §12 | design reviews |
 
 ---
 
@@ -23,6 +37,7 @@ Robot-learning work (VLA / imitation learning, controller debugging, sim-to-real
 2. **Ground-truth auto-annotation:** deterministic physics events, contact mechanics, SAX waveform tokens, robot-agnostic canonical channels, physics-grounded captions. No manual labeling.
 3. **Full-spectrum hybrid retrieval:** parameter / range filters, BM25F full-text (captions, MJCF entities, event + SAX tokens), natural-language → scene/video, scene & motion similarity (cross-robot and same-robot), and 3-layer time-series behavior search (symbolic → waveform ANN → exact Subsequence DTW).
 4. **Requirement-specific LTR:** one LightGBM LambdaMART model per use-case profile, trained from physics Silver labels, LLM-judge Silver+ labels and IPW-corrected user feedback, with zero training-serving skew.
+5. **Scenario diversity and use-case search (Phase 6, lean scope; §4.7):** more scenarios, object shapes, materials, environment parts, controller styles and variation families, carried by existing fields (no document schema change); use-case presets, per-episode result caps and variation search ("same conditions but failed", "same motion on another robot") on top of the ranking profiles.
 
 ### 1.3 Ranking profiles & targets
 Targets are measured on the **local benchmark corpus** (§1.4), local backend, reference machine (§2.1). NDCG/MRR/Recall are computed against **held-out** labels (see label-leakage guard in §4.6).
@@ -46,6 +61,8 @@ Targets are measured on the **local benchmark corpus** (§1.4), local backend, r
 | `bench-small` | 200 episodes | integration, backend contract tests | < 10 min |
 | `bench-medium` | 2,000 episodes | ranking_eval, latency SLAs, LTR training | < 1 h |
 | (routine local scale) | ≤ 20,000 episodes | daily use | overnight |
+| `bench-diverse-tiny` (Phase 6) | every scenario, shape and family type at least once | Phase 6 unit / smoke / CI | < 2 min |
+| `bench-diverse` (Phase 6) | 6,000 episodes, 600 rendered | Phase 6 development and acceptance | measured: build 42 min, annotate 2.6 min, index 23 min; 20.5 GB lake, 830 MB index |
 
 ---
 
@@ -101,15 +118,8 @@ Setup notes: `brew install libomp ffmpeg` (LightGBM needs OpenMP on macOS); Pyth
 
 `robosearch.sim.configure_mujoco_gl()` is the only place that decides the backend: it respects an existing `MUJOCO_GL`; otherwise `darwin → glfw`, Linux with a GPU → `egl`, else `osmesa`. `robosearch/sim/__init__.py` calls it before any `import mujoco`.
 
-### 2.4 Local capacity budget (measured at the Phase 1 gate on 2026-11-28; commands and raw numbers in `docs/benchmarks.md`)
-Assumptions: 8–12 s episodes (4–6 k physics steps at 500 Hz), 2 cameras at 320×240@30fps, 10% of episodes rendered. Numbers are from the `bench-small` corpus (200 episodes) on the reference machine.
-- Telemetry: **~2.6 MB per episode** (Blosc zstd; qpos, qvel, qacc, ctrl, act, actuator_force, sensordata (55–64 floats), canonical, contact_summary at 500 Hz).
-- Rendered episode (both cameras): mp4 **~0.48 MB**, depth Zarr **~3.7 MB**, segmentation Zarr **~0.8 MB**.
-- ⇒ **~3.1 GB per 1,000 episodes** at 10% rendered; routine local cap **20k episodes ≈ 63 GB** (extrapolated, excluding the search index). Index (measured at the Phase 2 gate on `bench-small`): **22.2 segments/episode**, ≈ **2.0 KB of float16 vectors per segment** on average (text 768 d + motion 80 d always; video 768 d ×2 only for rendered segments) and ≈ **4.3 KB per segment ≈ 96 KB per episode** for the whole index directory (≈ 0.1 GB per 1,000 episodes). Annotate ≈ 0.06 s/episode; index build ≈ 45 segments/s (embedding-bound, peak RSS 1.8 GB); warm search 19–67 ms on bench-small. Phase 3 (bench-medium, 2,000 episodes): index 193 MB for 44,340 segments (≈ 4.4 KB/segment), annotate 98 s, index build 498 s (89 segments/s); end-to-end search p95 (valid G3 measurement of 2026-12-04, rule `adr-0020-v1`, production top_k 20, prewarmed DTW cache) 155 / 202 / 58 / 107 ms for `scene_discovery` (RRF-served) / `sensor_anomaly_debug` (LTR) / `sim_config_match` (RRF-served) / `training_data_mining` (LTR path, reported) and DTW over >= 200 candidates warm p95 136 ms, cold p95 270 ms; an earlier measurement on a loaded host (2026-11-29) is superseded.
-- Pass 1: **~43.6 k episodes/hour at the default 16 workers** (bench-small: 200 episodes in 16.5 s), 9.3–9.7 k/hour at 2 workers; the **≥ 10 k simple-scene episodes/hour** target is met at the default worker count. `bench-tiny` builds (Pass 1 + Pass 2) in ~15 s, `bench-small` in ~65 s.
-- Pass 2 (real Franka scene): ~114 frames/s (RGB+depth+seg) in one process; end to end ~138 frames/s with 2 workers and ~209 with 8 (both cameras counted, startup included).
-- Zarr 2.0 s window read: median **3.3 ms** with a warm reader handle (p95 8.1 ms); a cold open+read is ~14 ms; `canonical_50hz` window ~1 ms. Video seek+decode of a 1 s window: ~29 ms.
-- All data lives under `data/` (gitignored). Code addresses data only via `StorageURI` (default `file://`, via `fsspec`) so `s3://` works later without code changes.
+### 2.4 Local capacity budget
+Measured capacity, throughput and size numbers: [docs/spec/capacity.md](docs/spec/capacity.md) (raw measurements and commands in `docs/benchmarks.md`). A gate that produces a new measurement updates them there (§11).
 
 ---
 
@@ -126,252 +136,27 @@ Dependencies point **downward only**; violations are caught by `import-linter` c
    `sim/` (MJCF builder, sampler, Pass 1/2, canonical) · `storage/` (Zarr, video, catalog) · `providers/` (model access: embedders, VLM, LLM, judge, API guard) · `index/` (`IndexBackend` protocol + local and Vespa implementations).
 6. **L1 `schemas/` + `settings.py`** — Pydantic v2 contracts (episode/segment documents, search plan, `RecallRequest`, candidate and log records, errors, Raw-Stream layout constants), enums, `FEATURE_SPEC`, typed settings. `schemas/` imports nothing internal; `settings.py` sits directly above it and may import only `schemas`. Neither imports heavy third-party packages (mujoco, torch, zarr, ...).
 
-### 3.2 Data flows
-
-**Write path (offline, local, resumable):**
-1. `sim/sampler.py` draws Sobol/LHS vectors from `configs/sim/*.yaml`.
-2. `sim/mjcf_builder.py` injects masses, friction, damping, lighting, cameras, `<sensor>` blocks into Menagerie templates; records `mjcf_sha256` **and** an asset manifest hash (meshes/textures) + `menagerie_commit`.
-3. **Pass 1** `sim/pass1_physics.py`: headless 500 Hz scripted-controller rollouts in worker processes → canonical channels (`sim/canonical.py`) → Zarr (`storage/zarr_store.py`) → episode row in the Parquet/DuckDB catalog.
-4. **Pass 2** `sim/pass2_render.py`: stratified selection → `mj_forward` replay → RGB/Depth/Seg render in worker processes → short-GOP MP4 + exact `frame_timestamps_sec`.
-5. `pipeline/`: segment (sliding + event phase) → physics events + SAX → template captions (+ VLM captions on eligible rendered segments) → embeddings.
-6. `pipeline/indexer.py` feeds `Episode`/`Segment` documents to the selected `IndexBackend` and writes `index_manifest.json` (§4.5).
-
-**Read path (online):**
-1. `search/query_router.py`: rules first (numeric bounds, event/causal phrases, JA→EN glossary), local LLM only for what rules cannot parse, always validated against `ParsedSearchPlan`; invalid output → safe default plan (lexical + vector). Output: `{hard_filters, soft_boosts, lexical_query, event_query, vector_queries, ts_query_waveform, ranking_profile}`.
-2. `search/orchestrator.py` resolves query vectors (embedding the query text/example once, keyed by `QueryVectorKey`) and SAX tokens, then calls `IndexBackend.recall(RecallRequest)` for each **leg** in parallel (default `K=200`; channels `bm25f`, `event_phrase`, `sax_ngram`, `ann_text`, `ann_video_wrist`, `ann_video_third`, `ann_motion_canonical`, `ann_motion_robot`, `param_only`; an ANN channel may have one leg per query-vector key, leg id `channel:key`). **Hard filters are exact on every backend** (never return an out-of-range doc).
-3. RRF fuses to top `N=300`.
-4. Hydration + scoring **in Python** (the L4 orchestrator attaches DTW results to each `CandidatePayload` and calls an **injected `Reranker`**; `ltr/ranker.py` (L5) implements it; L6 wires the two, so L4 never imports L5): `search/dtw_reranker.py` (when a query waveform exists) reads the 50 Hz canonical slices from Zarr and computes Subsequence DTW; `ltr/features.py` builds `LTRFeatureVector`; the profile's LightGBM scores; `ltr/feature_logger.py` asynchronously logs a `QueryLogRecord` per query and a `FeatureLog` per candidate (features, candidate inputs, `rank_pre_postprocess`; `rank_displayed` is written by `Reranker.finalize` after post-processing).
-5. `search/postprocess.py`: per-episode Temporal IoU NMS (mandatory) → optional MMR.
-6. Feedback (play/bookmark/export) joins impressions by `query_id`, IPW-weighted retraining, gate on `tests/ranking_eval/`, promote the model.
-
-### 3.3 Infrastructure: local default vs. scale target
-
-| Component | **Local default (no Docker)** | Optional / scale target |
-| :--- | :--- | :--- |
-| Sim compute | CPU worker processes (`spawn`) | Ray cluster; MJX / MuJoCo Warp on Linux+CUDA |
-| Object storage | local filesystem (`file://` under `data/`) | MinIO (Docker) → S3/GCS |
-| Catalog / analytics | DuckDB over Parquet | Iceberg + DuckDB/Trino |
-| Search & recall | **`LocalIndexBackend`** (§4.5) | **`VespaIndexBackend`** (Docker single node → cluster) |
-| LTR scoring | Python (reference) | + Vespa native second/global-phase (parity-tested) |
-| Models | HF/MLX/Ollama on-device | API tier for the allowlist (§2.2); GPU hosts |
-| Experiments & logs | MLflow with a local sqlite/file store (no server), Parquet search logs | MLflow server + ClickHouse |
-| Orchestration | `robosearch` CLI (idempotent, resumable stages) | Dagster / Airflow |
+### 3.2 Data flows and 3.3 Infrastructure
+Write path, read path and the local-default versus scale-target table: [docs/spec/architecture-and-data.md](docs/spec/architecture-and-data.md).
 
 ---
 
 ## 4. Detailed Technical Design
 
-### 4.1 Three-tier data model & storage
-
-**Tier 1 `Episode`** → `data/lake/catalog/episodes.parquet` (+ `vespa_app/schemas/episode.sd` if the Vespa backend is used)
-- Identity/reproducibility: `episode_id` (ULID), `run_id`, `mjcf_sha256`, `asset_manifest_sha256`, `menagerie_commit`, `mjcf_uri`, `mujoco_version`, `platform`, `random_seed`, `controller_id`, `controller_params`, `policy_checkpoint_uri` (nullable).
-- Params: `robot_model`, `task_type`, `object_mass_kg`, `surface_friction`, `gravity_mps2`, `ctrl_mode` (`position|velocity|torque|impedance`), `lighting_preset`, `disturbance_force_n`.
-- Outcomes: `duration_sec`, `task_success`, `failure_mode` (`none|slip|drop|collision|timeout|divergence`), `total_energy_j`, `physics_stability_score` (0–1; penalized by NaN, deep penetration, solver non-convergence), `rendered`.
-
-**Tier 2 `Segment`** (primary searchable document; `schemas/segment.py` is the contract)
-- Dual segmentation: sliding `sliding_2s` (`window=2.0, stride=0.5`), optional `sliding_6s` (`6.0/2.0`), and `event_phase` intervals (`APPROACH, CONTACT, GRASP_LIFT, MANIPULATE, RELEASE, RECOVERY`).
-- Keys: `segment_id`, `episode_id`, `segment_type`, `start_sec`, `end_sec`, `phase_label`. Flattened `params.*` copied from the episode (zero-join pre-filtering), **including the episode outcomes** `task_success`, `failure_mode`, `physics_stability_score` (needed as hard filters and as item-quality features).
-- `sensor_stats.*`: `peak_contact_force_n`, `mean_contact_force_n`, `max_joint_torque_ratio`, `peak_slip_velocity_mps`, `ee_path_length_m`, `jerk_rms_mps3`, `power_mean_w`, `sensor_snr_db`, `anomaly_score`, `torque_sat_ratio` (fraction of segment time with torque load ≥ 1, in [0,1]), `segment_entropy` (mean normalized Shannon entropy of the SAX-symbol distribution over the SAX channels, in [0,1]).
-- Lexical/symbolic: `auto_caption_en`, `auto_caption_ja`, `caption_source` (`template|vlm`), `mjcf_entities`, `event_sequence_tokens` (single-space separated `PhysicsEventType` tokens), and the four SAX fields `sax_tokens_force`, `sax_tokens_slip`, `sax_tokens_torque`, `sax_tokens_ee_vel` (each `FLAT_0` or space-separated 3-grams over `a`..`h`). Captions are never empty.
-- Vectors (stored `float16`): `text_emb` and `motion_sensor_emb_canonical` (dimension from the provider config: 80 with the default summary-statistics embedder, ADR-0006) are **always present**; `video_emb_wrist`, `video_emb_third_person` (null if not rendered) and `motion_sensor_emb_robot` (256, null across incompatible embodiments) are optional. **Dimensions come from the provider config, not constants.**
-- Pointers: `zarr_uri`, `video_wrist_uri`, `video_third_person_uri`, `video_depth_uri`.
-
-**Tier 3 Raw Stream** (data lake only, never indexed) — `episodes/<episode_id>/telemetry.zarr`
-- `time` `float64 (T,)` strictly monotonic `data.time`; `qpos (T,nq)`, `qvel (T,nv)`, `qacc (T,nv)`, `ctrl (T,nu)`, `act (T,na)`, `actuator_force (T,nu)`, `sensordata (T,ns)` as `float32`; `mocap_pos/mocap_quat` if the scene has mocap bodies (needed for exact replay).
-- `canonical (T,16)` float32 (§4.3) and **`canonical_50hz (T/10,16)`** float32 (block-mean over 10 steps, anti-aliased) — DTW reads only this small array.
-- `contact_summary (T,8)` = `[n_contacts, total_normal_frc_n, max_normal_frc_n, total_tangent_frc_n, max_slip_vel_mps, max_penetration_m, ee_contact_flag, unexpected_collision_flag]`.
-- `frame_timestamps_sec/<cam>` `float64 (F,)`.
-- Chunking: 500 Hz arrays chunk = 1000 steps (2.0 s), `Blosc(zstd, clevel=3, BITSHUFFLE)`; `canonical_50hz` chunk = 100 samples. A 2 s window with 0.5 s stride touches **at most 2 chunks** (not 1); the 50 Hz array makes this a single tiny read.
-- Video: RGB 30 fps H.264 (`libx264 -crf 20 -pix_fmt yuv420p -g 15 -keyint_min 15 -sc_threshold 0 -movflags +faststart`); Depth = 16-bit mm Zarr or lossless 16-bit PNG (never lossy). Default render size 320×240 (config); embedders resize to model input.
-
-### 4.2 Two-pass generation (`sim/`)
-
-**Pass 1 — `pass1_physics.py`**
-1. `sampler.py`: `scipy.stats.qmc.Sobol|LatinHypercube` seeded from `run_seed`.
-2. `mjcf_builder.py`: attach sensors (`accelerometer, gyro, force, torque, touch, jointpos, jointvel, actuatorfrc, framepos, framequat, rangefinder`) and cameras (`wrist_cam`, `third_person_cam`) to Menagerie models. Menagerie is pinned as a git submodule at `third_party/mujoco_menagerie` (check each model's license).
-3. Controllers are **scripted and parameterized** (differential-IK / operational-space pick-and-place with randomized gains, waypoints, noise, disturbances). No RL training is required for the MVP; learned policies (MJX) are a later extension, recorded via `policy_checkpoint_uri`.
-4. Loop: `model.opt.timestep = 0.002`; **`.copy()` every `mjData` view** that is buffered; abort on `np.isnan(data.qpos).any()` or `max_penetration > 0.1 m` → `failure_mode="divergence"`. For open-loop batches `mujoco.rollout` (multi-threaded C) may be used as an optimization; closed-loop controllers use the Python loop.
-5. Contact aggregation must be cheap: aggregate per step from `data.contact` arrays vectorized; call `mj_contactForce` only where needed, and profile before adding per-contact Python calls.
-6. Keep the stepping/controller interface backend-agnostic so an MJX/Warp backend (`sim/pass1_mjx.py`, Linux/CUDA only) can emit the identical Zarr/catalog contract later.
-
-**Pass 2 — `pass2_render.py`**
-1. Select by stratified quotas: balance success vs. each failure mode, farthest-point sampling in parameter space, stability threshold for `training_data_mining` candidates. Default render budget ≈ 10% of episodes (config).
-2. Replay: load the exact MJCF + Zarr `time/qpos/qvel/act/ctrl/(mocap)`; for target `k/30` pick the nearest stored step and persist that step's exact `time`; per frame assign state → **`mujoco.mj_forward`** → `renderer.update_scene` → render RGB / Depth / Segmentation, all inside `with mujoco.Renderer(...)`.
-3. Run in `spawn`ed worker processes sharded by episode (see §2.3).
-
-### 4.3 Canonical physics representation (`sim/canonical.py`)
-Every rollout is projected to `C_canon = 16` channels `float32 (T,16)` so similarity and DTW work across embodiments:
-
-| Idx | Channel | Unit/frame | Definition |
-| :--- | :--- | :--- | :--- |
-| 0..2 | `ee_lin_vel_{x,y,z}` | m/s world | primary EE (torso for legged) linear velocity |
-| 3..5 | `ee_ang_vel_{x,y,z}` | rad/s world | EE angular velocity |
-| 6..8 | `com_lin_vel_{x,y,z}` | m/s world | whole-robot CoM (`subtree_com`) velocity |
-| 9 | `total_normal_force_n` | N | Σ normal contact forces |
-| 10 | `total_tangent_force_n` | N | Σ tangential friction forces |
-| 11 | `max_slip_vel_mps` | m/s | max tangential relative velocity over contacts |
-| 12 | `max_torque_load_ratio` | [0,∞) | max_i(\|τ_i\|/τ_i,max) |
-| 13 | `mean_torque_load_ratio` | [0,∞) | mean normalized actuator load |
-| 14 | `mechanical_power_w` | W | Σ\|τ_i·q̇_i\| |
-| 15 | `ee_jerk_norm_mps3` | m/s³ | EE jerk norm |
-
-MVP scope proves cross-robot behavior with **two arms on the same task** (e.g., Franka + UR5e pick-and-place); legged embodiments come after the canonical contract is stable.
-
-### 4.4 Annotation & encoding (`pipeline/`)
-1. **Physics events** (`physics_events.py`): hysteresis thresholds over `contact_summary` and `canonical`. Vocabulary (`schemas/events.py`): `CONTACT_START, CONTACT_END, FORCE_SPIKE_X|Y|Z, TANGENTIAL_SLIP, GRASP_ACQUIRED, GRASP_LOSS, OBJECT_DROP, COLLISION_UNEXPECTED, TORQUE_SATURATION, JOINT_LIMIT_HIT`. Emits timed events `[(t_sec, token, magnitude)]` and the ordered string `event_sequence_tokens`.
-2. **SAX** (`sax_encoder.py`) on `total_normal_force_n, max_slip_vel_mps, max_torque_load_ratio, ee_lin_vel_norm`: if `sigma < 1e-6` emit `FLAT_0`; else z-normalize → PAA `W=16` → Gaussian breakpoints `A=8` (`a..h`) → overlapping 3-grams (`abc bcd cde`).
-3. **Captions** (`vlm_captioner.py`, `captioner_template.py`):
-   - *Template captions* (all segments): deterministic text from robot, entities, events, stats, success — emitted in **English and Japanese**.
-   - *VLM captions* (eligible rendered segments only, §2.2): 4–8 keyframes prioritizing event times; the prompt injects `robot_model`, `mjcf_entities`, `event_sequence_tokens`, `peak_contact_force_n`, `task_success` and requires consistency with them; output English, stored in `auto_caption_en`.
-   - **Language policy:** captions are canonical English. Japanese queries reach them via (a) multilingual dense embeddings, (b) the router's curated JA→EN glossary (`configs/search/glossary_ja_en.yaml`) expanding query terms, (c) `auto_caption_ja` from templates. Japanese text is tokenized with `sudachipy` before lexical indexing.
-4. **Embedders** (`embedders.py`, all through providers):
-   - Text-Video space: SigLIP2-class model over keyframes, mean/attention-pooled per segment → `video_emb_*`.
-   - Text space: multilingual (JA+EN) sentence embedding of caption + task metadata → `text_emb`.
-   - Time-series space: the default is the weight-free per-channel summary-statistics embedder over canonical windows `(100,16)` @50 Hz (mean/std/min/max/slope of each channel = 80 d; ADR-0006). The contrastive 1D-CNN/Transformer and Chronos-class encoders were measured and did not earn their cost; they remain documented alternatives (ADR-0006 appendix B).
-
-### 4.5 Providers & index backends
-
-**Providers (`providers/`, L2).** Protocols: `TextEmbedder`, `ImageTextEmbedder`, `TSEmbedder`, `Captioner`, `StructuredLLM`, `Judge`. Implementations: `mock` (hash-seeded deterministic), `hf_local` (transformers / sentence-transformers on MPS/CPU), `mlx_local` (`mlx-lm`/`mlx-vlm`, darwin only), `ollama` (local HTTP; user runs `ollama serve`), `openai_api`, `gemini_api` (behind the API guard of §2.2). Selection is by task in `configs/providers.yaml`:
-
-```yaml
-text_embed:  {tier: local, provider: hf_local, model: <hf id>, revision: <sha>, dims: 1024}
-video_embed: {tier: local, provider: hf_local, model: <siglip2 id>, revision: <sha>}
-ts_embed:    {tier: local, provider: hf_local, model: robosearch-ts-cnn, revision: <ckpt hash>}
-captioner:   {tier: local, provider: mlx_local, model: <vlm id>, revision: <sha>}
-router_llm:  {tier: local, provider: ollama,   model: <llm id>}
-judge:       {tier: api,   provider: gemini_api, model: <id>, budget_usd: 5}   # opt-in
-```
-`settings.load_providers_config` validates each entry: the provider must belong to its tier (`mock`: mock; `local`: hf_local/mlx_local/ollama; `api`: openai_api/gemini_api — so a config can never route paid calls around the API guard), the index-embedding tasks can never be `api` and need a pinned sha-like `revision` when local, and an optional `router_llm_fallback` entry may be `api` (the primary `router_llm` may not). Provider contract (`providers/base.py`): every provider has `close()`; API providers report `Usage` through an injected `UsageSink` after **every** paid call (including retries) so the guard can abort mid-retry; `generate_json`/`caption`/`judge` take `timeout_sec`; `embed_texts(..., role="query"|"document")` returns L2-normalised float32 rows (zero rows, never NaN, for degenerate input).
-
-Model ids/revisions are **config, not code**. Candidate families: 7B-class 4-bit VLMs (Qwen-VL class) for captions; Qwen/Gemma-class instruct models for routing. The exact choices are settled by a small **bake-off at Phase 2** on a labeled sample and recorded in `docs/decisions/`. Downloads over ~2 GB require user approval (§11). Tests run with `HF_HUB_OFFLINE=1`.
-
-**Index manifest.** `pipeline/indexer.py` writes `data/index/<name>/index_manifest.json`: schema version, `FEATURE_SPEC` hash, and for each vector field the provider `model@revision`, `dims`, dtype. `IndexBackend` and the query path **refuse to run on a mismatch** (never mix embedding spaces). Changing an embedder ⇒ full re-embed + re-index from the lake.
-
-**`IndexBackend` protocol (`index/base.py`; contract details in ADR-0010)**: `feed(docs)` (upsert; durable and visible on return; docs whose vector dims disagree with the manifest are rejected and counted), `recall(request: RecallRequest) -> list[ScoredId]` (**one resolved leg per call**: the orchestrator resolves query vectors keyed by `QueryVectorKey` and SAX tokens beforehand; backends never embed text; thread-safe; hard filters exact, unknown filter field raises; sorted by score then `segment_id`; `ScoredId.components` carries raw per-field scores; soft boosts only in `param_only`), `fetch(ids) -> list[SegmentDocument]` (L4 builds the `CandidatePayload`: recall scores/ranks, RRF score, DTW match with raw per-channel measurements), `delete(ids)`, `delete_episode(id)`, `manifest()`, `count()`, `close()`; opened through an `IndexBackendFactory` that verifies the manifest. Both backends must pass the same **backend contract tests** (`tests/integration/test_backend_contract.py`): exact hard filters, phrase/slop event ordering, SAX n-gram match, ANN recall vs. exact brute force, NMS-compatible ids.
-
-- **`LocalIndexBackend` (default).** Metadata and token columns in DuckDB over Parquet; BM25F + phrase-with-slop via `tantivy` (field boosts task > events > caption); vectors held in memory with **exact** matmul (NumPy / torch-MPS) — at ≤ ~1 M segments this is fast enough and doubles as ANN ground truth; optional `hnswlib` for larger corpora. Hard filters produce an exact id set first. At the start of Phase 2 run a 1-day **capability spike** (phrase+slop, filtered recall, JA tokenization, memory footprint); if `tantivy` or this combination falls short, swap the component (e.g., LanceDB, DuckDB FTS/VSS) without changing the protocol.
-- **`VespaIndexBackend` (optional, Phase 5).** Same protocol via `pyvespa`; schemas in `vespa_app/`. May additionally execute LightGBM natively in `second-phase`/`global-phase`; the Python path stays the reference and a parity test pins them to `atol=1e-6`.
-
-### 4.6 Retrieval & LTR
-
-**Three-layer time-series search**
-- **A. Symbolic recall:** order-preserving phrase/slop queries over `event_sequence_tokens` (e.g., `"力覚スパイク直後に滑った"` → `near("FORCE_SPIKE_Z","TANGENTIAL_SLIP",2)`) and SAX 3-gram BM25 over `sax_tokens_*`.
-- **B. Waveform vector recall:** ANN over `motion_sensor_emb_canonical` (and `_robot` within the same embodiment).
-- **C. Exact Subsequence DTW** (`dtw_reranker.py`) on the top 200–300 candidates: read `canonical_50hz` slices concurrently; `@numba.njit(cache=True)`; free start/end (`D[0,:]=0`, `min(D[M,:])`); Sakoe-Chiba band `band_ratio=0.15`; output normalized distance + `[match_start_sec, match_end_sec]`; empty/zero-variance slices are guarded.
-
-**Post-processing:** per-episode Temporal IoU NMS (`iou_threshold=0.3`) is mandatory; MMR `λ·score − (1−λ)·max sim(d,d')` when `mmr_lambda < 1.0` (e.g., 0.6 for `training_data_mining`), with `sim` mixing parameter proximity and visual/motion cosine.
-
-**Features** (`ltr/features.py`, single source of truth; every feature in `FEATURE_SPEC`; pure `(QueryContext, CandidatePayload) -> dict[str,float]`, where `QueryContext` carries the plan, keyed query vectors, param targets and example id):
-- Lexical/symbolic: `bm25_caption, bm25_entities, bm25_sax_force, event_jaccard, event_levenshtein_norm, event_order_match`.
-- Dense: `cos_text_caption, cos_text_video_wrist, cos_text_video_third, cos_video_video_wrist, cos_motion_canonical, cos_motion_robot`.
-- Exact TS: `subseq_dtw_canonical, subseq_dtw_force, xcorr_peak_force, duration_ratio`.
-- Parameter proximity: `delta_mass_abs, delta_friction_abs, robot_model_exact, ctrl_mode_exact, task_type_exact`.
-- Item quality: `task_success_flag, physics_stability_score, sensor_snr_db, anomaly_score, torque_sat_ratio, segment_entropy`.
-- Cross-modality: `abs(cos_text_video_third - cos_motion_canonical)`, `rrf_rank_score`, `channel_hit_count`.
-- **Normative feature-input definitions** (`ltr/features.py` is the only mapper; ADR-0010 R3): `has_query_text` = `QueryVectorKey.text_to_text_emb in ctx.query_vectors` (the request carries natural-language text); `cos_text_caption` uses **only** `text_to_text_emb` (an example segment's text embedding drives recall legs but is deliberately not a feature — example similarity is covered by `cos_video_video_wrist` and `cos_motion_*`); `has_example_video` = any `example_video_to_video_*` key present (an unrendered example segment has an id but no video embedding, so the flag is 0); `cos_video_video_wrist` uses the wrist key; `subseq_dtw_force` and `xcorr_peak_force` read `total_normal_force_n` only (canonical channel 9); `duration_ratio` = matched duration over `len(plan.ts_query_waveform)/50` s; the three `event_*` features compare `plan.event_query` with `segment.event_sequence_tokens` and, when the plan has no event query, `event_jaccard` and `event_order_match` are 0.0 and `event_levenshtein_norm` (a normalized distance in [0,1]) is 1.0; `channel_hit_count` counts distinct channels; `rrf_rank_score` = `CandidatePayload.rrf_score`.
-- **Missing modalities** (e.g., unrendered segments have no video vectors): features stay finite (default `0.0`) and presence flags `has_video_emb`, `has_robot_emb`, `has_dtw` are part of `FEATURE_SPEC`; NaN never reaches the model.
-- Query-side vectors travel in `QueryContext.query_vectors` keyed by the frozen `QueryVectorKey` vocabulary (`text_to_text_emb`, `example_text_to_text_emb`, `text_to_video_wrist`, `text_to_video_third`, `example_video_to_video_wrist`, `example_video_to_video_third`, `motion_to_canonical`, `motion_to_robot`), so a text-derived and an example-derived vector for the same field never collide; `param_targets` and `example_segment_id` supply the targets of the parameter-proximity features. Retrieval layers expose only **raw measurements** (`ScoredId.components`, `TsMatch.channel_distances/xcorr_peak`); `ltr/features.py` is the only place that maps them to feature values. Logging is replayable: a `QueryLogRecord` per query plus a `FeatureLog` per candidate (`rank_pre_postprocess` from `Reranker.rerank`, `rank_displayed` written via `Reranker.finalize` after NMS/MMR — IPW uses the displayed rank).
-- Dense features are computed from **stored** document vectors and the **logged** query vector (the query vector is persisted with the feature log), never re-encoded offline. Device numerics (MPS vs CPU) therefore cannot cause skew.
-
-**Training & export:** one LightGBM per profile (`lambdarank` or `rank_xendcg`, `ndcg_eval_at=[5,10]`); split with GroupKFold by `episode_id` and `query_id` (no episode leaks across splits); model artifacts in MLflow (local store) and, if the Vespa backend is active, exported JSON to `vespa_app/models/<profile>.json`.
-
-**Labels (`labeler.py`)**
-1. **Tier 1 Silver (physics):** synthesized from ground truth — *query = an episode/segment or a mutated variant of it; relevant = same scenario family / near parameters / shared event sequence / matching failure mode*. Cold-start and fully local.
-2. **Tier 2 Silver+ (judge):** multimodal judge scores 0–4 on sampled strata (top, mid, hard negatives); cached by `(query_hash, segment_id)`; API-tier allowlisted (§2.2) with a budget, or a local large model.
-3. **Tier 3 Gold (feedback):** `play_ge_2s=1, bookmark=2, export_to_dataset=4` joined to impressions, IPW `w_r = 1/P(examined|rank=r)` as `sample_weight`.
-- **Label-leakage guard:** Silver labels must not be derived from a signal that is also a model feature in a way that lets the ranker merely relearn the rule. Generate Tier 1 labels from scenario identity/ground-truth metadata (not from features such as DTW score), and **report NDCG/MRR on the Tier 2 (judge) held-out set separately** from Tier 1. A profile only "beats the RRF baseline" if it wins on the Tier 2 set too.
+The detailed design keeps its section numbers in `docs/spec/`; read the part for the layer you touch before changing it:
+- §4.1 three-tier data model and storage, §4.2 two-pass generation, §4.3 canonical physics representation, §4.4 annotation and encoding: [docs/spec/architecture-and-data.md](docs/spec/architecture-and-data.md)
+- §4.5 providers and index backends (manifest, `IndexBackend` protocol), §4.6 retrieval and LTR (three-layer time-series search, features, labels, label-leakage guard): [docs/spec/retrieval-and-ltr.md](docs/spec/retrieval-and-ltr.md)
+- §4.7 scenario diversity and use-case search (Phase 6, lean scope D-063): [docs/spec/phase6-scenarios.md](docs/spec/phase6-scenarios.md)
 
 ---
 
-## 5. Repository Structure
-
-```text
-.
-├── CLAUDE.md  IDEATION.md  README.md  LICENSE
-├── pyproject.toml                       # uv; extras: ml-local, api, vespa, s3, clickhouse, orchestration, mjx, ray, gpu(linux)
-├── .python-version
-├── .claude/agents/                      # subagent definitions, model-routed (§10.3)
-├── scripts/                             # heavy_lock.py (§10.6), view_episode.py, ...
-├── docker-compose.yml                   # OPTIONAL: vespa, s3 (SeaweedFS), clickhouse (profiles); loopback only; never required
-├── docker/                              # OPTIONAL service configuration mounted by compose
-├── third_party/mujoco_menagerie/        # git submodule, pinned commit
-├── configs/
-│   ├── sim/                             # robot/task YAML, DR bounds, bench-* corpora
-│   ├── pipeline/                        # windowing, SAX, caption eligibility, embedders
-│   ├── search/                          # profile weights, NMS/MMR/DTW params, glossary_ja_en.yaml
-│   ├── orchestration/                   # OPTIONAL: Dagster smoke job config
-│   └── providers.yaml                   # task -> tier/provider/model@revision, budgets
-├── docs/                                # benchmarks.md, decisions/ (ADRs, bake-off results)
-├── data/                                # GITIGNORED: lake/, catalog/, index/, logs/, .cache/ (api, ledger)
-├── vespa_app/                           # OPTIONAL (Phase 5): templates/ rendered per vector layout (ADR-0014)
-├── src/robosearch/
-│   ├── settings.py                      # L1 typed settings (paths, tiers, budgets, device)
-│   ├── schemas/                         # L1: episode.py segment.py events.py search.py ltr.py index.py
-│   ├── sim/                             # L2: __init__ (GL config) mjcf_builder sampler controllers
-│   │                                    #     pass1_physics pass2_render canonical pass1_mjx(opt)
-│   ├── storage/                         # L2: zarr_store video_io catalog uri(StorageURI/fsspec)
-│   ├── providers/                       # L2: base mock hf_local mlx_local ollama openai_api gemini_api
-│   │                                    #     api_guard(budget/ledger/cache) device
-│   ├── index/                           # L2: base(IndexBackend) local_backend vespa_backend(opt) manifest
-│   ├── pipeline/                        # L3: segmenter physics_events sax_encoder captioner_template
-│   │                                    #     vlm_captioner embedders indexer
-│   ├── search/                          # L4: query_router orchestrator dtw_reranker postprocess ranker(Reranker Protocol)
-│   ├── ltr/                             # L5: features ranker feature_logger labeler trainer exporter
-│   ├── api/                             # L6: app routes_search routes_media routes_feedback
-│   ├── orchestration/                   # OPTIONAL, above cli: Dagster job running CLI stages as subprocesses (ADR-0017)
-│   └── cli.py                           # `robosearch <stage>` idempotent/resumable stage runner
-└── tests/
-    ├── unit/                            # schemas, SAX, DTW, NMS, events, layer contracts, parity
-    ├── sim_smoke/                       # headless MuJoCo rollout + sync (auto GL backend)
-    ├── integration/                     # backend contract tests (local always; vespa if up)
-    └── ranking_eval/                    # NDCG/MRR, skew, latency on bench-medium
-```
-Pytest markers: `unit` (default), `sim`, `integration`, `models` (needs cached HF/MLX weights; skipped otherwise), `gpu` (Linux/CUDA only), `vespa`, `s3`, `clickhouse` (running Docker service), `mjx` (CPU JAX, slow), `api` (never run by default). `vespa`, `s3`, `clickhouse` and `mjx` are excluded by default.
-
----
-
-## 6. Dependencies (extras keep macOS clean)
-
-- **core:** `mujoco, numpy, scipy, numba, zarr, numcodecs, pyarrow, duckdb, pydantic>=2, pydantic-settings, fastapi, uvicorn, lightgbm, tantivy, httpx, fsspec, imageio[ffmpeg], typer, mlflow, sudachipy, sudachidict-core, pyyaml, filelock`; dev group: `ruff, pyright, pytest, pytest-cov, pytest-timeout, hypothesis, import-linter, types-PyYAML`
-- **`ml-local`:** `torch, transformers, sentence-transformers, safetensors`; `mlx, mlx-lm, mlx-vlm` with marker `sys_platform == 'darwin'`
-- **`api`:** `openai, google-genai`
-- **`vespa`:** `pyvespa` · **`s3`:** `s3fs` · **`clickhouse`:** `clickhouse-connect` · **`orchestration`:** `dagster, dagster-webserver` · **`mjx`:** `jax, mujoco-mjx` (CPU) · **`ray`:** `ray` · **`gpu`:** `jax[cuda], mujoco-mjx, mujoco-warp` with marker `sys_platform == 'linux'`. Optional extras are installed together (`uv sync --extra ml-local --extra vespa ...`); a plain `uv sync --extra ml-local` removes them
-- **dev:** `ruff, pyright, pytest, import-linter`
-- Use **`uv sync --extra ml-local`** locally. **Never `--all-extras` on macOS** (it pulls Linux/CUDA-only packages). Wrap untyped third-party APIs (`mujoco`, `numba`, `zarr`) in thin typed modules so `pyright --strict` stays meaningful.
+## 5. Repository Structure and 6. Dependencies
+The annotated tree, pytest markers and the dependency extras: [docs/spec/repository.md](docs/spec/repository.md). Rules that stay here: install with `uv sync --extra ml-local`, **never `--all-extras` on macOS** (it pulls Linux/CUDA-only packages), and `vespa`, `s3`, `clickhouse`, `mjx` and `api` tests are excluded by default.
 
 ---
 
 ## 7. Build Blueprint (strict order; do not advance until the Acceptance Gate passes)
-
-### Phase 0 — Skeleton, contracts, local tooling
-1. `pyproject.toml` (+ extras, §6), `.python-version`, ruff/pyright/import-linter config; ensure `.gitignore` covers `data/`, `.env`, `.venv`, `mlruns/`.
-2. L1 contracts: `schemas/*`, `settings.py`, `FEATURE_SPEC`, provider and `IndexBackend` Protocols, `mock` providers, `api_guard`.
-3. `sim.configure_mujoco_gl()`, `StorageURI`, layer-contract tests.
-4. Agent harness (§10): `.claude/agents/*.md` (roster, models per §10.2), `scripts/heavy_lock.py`, `ROBOSEARCH_DATA_DIR` / `ROBOSEARCH_SHARED_DATA_DIR` / `ROBOSEARCH_WORKERS` in `settings.py`, contract fixtures under `tests/fixtures/`.
-- **Gate:** on a clean macOS arm64 checkout, `uv sync` succeeds with **no Docker and no network beyond package install**; every roster agent file exists with the model assigned in §10.2 (`sonnet` for design/dev/review/eval, `haiku` for test-runner/log-collector/doc-writer); `uv run pyright src tests`, `ruff`, `pytest tests/unit` all pass; layer-contract test fails if an upward import is added.
-
-### Phase 1 — Generation & data lake (CPU, local)
-1. `storage/` (Zarr incl. `canonical_50hz`, video, catalog), `sim/sampler`, `mjcf_builder` (asset-manifest hash), `canonical`, scripted `controllers`.
-2. `pass1_physics` (process workers, `.copy()`, divergence checks); `pass2_render` (stratified selection, `mj_forward`, GLFW process workers, exact `frame_timestamps_sec`).
-- **Gate:** `uv run pytest tests/sim_smoke` passes (GL backend auto-selected): ≥10 varied episodes end-to-end; `time` strictly monotonic; buffered steps not identical (catches missing `.copy()`); frame timestamps ∈ `time` and within `timestep/2` of `k/fps`; same `(mjcf+assets hash, seed)` reproduces `qpos` ≤ `1e-6` on this platform; 2 s Zarr window read < 10 ms. Record measured throughput and bytes/episode in `docs/benchmarks.md` (replaces §2.4 estimates).
-
-### Phase 2 — Annotation & local hybrid search MVP (RRF baseline)
-1. Spikes first: **index capability spike** (§4.5) and **model bake-off** (embedders, captioner, router LLM) → ADRs in `docs/decisions/`.
-2. `physics_events`, `sax_encoder` (flat guard), `segmenter`, `captioner_template`, `vlm_captioner`, `embedders`, `indexer` (+ manifest), `LocalIndexBackend`.
-3. `query_router` (rules + glossary + local LLM with schema validation), `orchestrator` (RRF), `postprocess` (NMS + MMR), API routes.
-- **Gate:** `uv run pytest tests/integration` passes the backend contract tests on `bench-small`: parameter filters return 0 out-of-range docs; event-proximity queries respect order; same-episode segments with IoU > 0.3 never co-occur in top-K; index manifest mismatch is refused; JA and EN queries both retrieve a known scenario.
-
-### Phase 3 — Exact TS reranking & profile LTR
-1. `dtw_reranker` (Numba, band, concurrent slice reads), `ltr/features`, `feature_logger`, `labeler` (Tier 1 + judge hook + IPW), `trainer`, `exporter`; `ltr/ranker.py` implements the `Reranker` Protocol and is injected into `orchestrator` at L6.
-- **Gate:** `uv run pytest tests/ranking_eval` on `bench-medium`: zero skew (`atol=1e-6`, `device=cpu`); each profile beats the unweighted RRF baseline on `NDCG@10` and `MRR` on held-out episodes **on both Tier 1 and Tier 2 held-out sets**; DTW over 200 candidates < 250 ms; per-profile p95 targets of §1.3 met.
-
-### Phase 4 — Feedback loop (still local)
-1. Minimal local web UI (served by FastAPI) to produce impressions/play/bookmark/export events; `/v1/feedback` → IPW-weighted retraining → MLflow (local store) promotion gate; A/B split by profile version in `orchestrator`.
-- **Gate:** a scripted simulated-user session produces logs that retrain a model which passes the Phase 3 gate; promotion is blocked on regression.
-
-### Phase 5 — Optional scale-out (each independent; none required for the product)
-- `VespaIndexBackend` (Docker) passing the same contract tests + native LTR parity (`atol=1e-6`).
-- MJX / MuJoCo Warp Pass 1 on a Linux+CUDA host (`@pytest.mark.gpu`) emitting the identical Zarr/catalog contract (CUDA acceptance dropped by the user on 2026-12-01, D-047; a CPU MJX backend exists); MinIO/S3 via `StorageURI`; ClickHouse logs; Dagster/Airflow.
+Phases 0 to 6 with their steps and gates: [docs/spec/build-blueprint.md](docs/spec/build-blueprint.md). Exceptions to the order are the user's decision and are recorded in `docs/plans/decisions*.md`.
 
 ---
 
@@ -491,11 +276,11 @@ Rules:
 | `debugger` | sonnet | Read, Grep, Glob, Edit, Write, Bash | only the files named in its brief (including the new regression-test file it must add) |
 | `test-runner` | haiku | Read, Bash | nothing |
 | `log-collector` | haiku | Read, Grep, Bash | nothing |
-| `doc-writer` | haiku | Read, Grep, Glob, Edit, Write | `docs/` and `README.md`; in `docs/decisions/` only the scaffolding (`README.md`, `TEMPLATE.md`, registry status column) — never the ADR files `NNNN-*.md` (architect); never `docs/plans/**` (orchestrator) |
+| `doc-writer` | haiku | Read, Grep, Glob, Edit, Write | `docs/` and `README.md`; in `docs/decisions/` only the scaffolding (`README.md`, `TEMPLATE.md`, registry status column) — never the ADR files `NNNN-*.md` (architect); never `docs/plans/**` or `docs/spec/**` (orchestrator) |
 
 \* `configs/providers.yaml` is a single-writer hotspot (below); `dev-ml` proposes changes, the orchestrator applies them.
 
-**Single-writer hotspots** — edited only by the orchestrator or `architect` in a *serialized* step, never by concurrent agents: `pyproject.toml`, `uv.lock`, `schemas/*`, `FEATURE_SPEC`, `configs/providers.yaml`, `.claude/agents/*`, `CLAUDE.md`, `PLAN.md`, `docs/plans/**`.
+**Single-writer hotspots** — edited only by the orchestrator or `architect` in a *serialized* step, never by concurrent agents: `pyproject.toml`, `uv.lock`, `schemas/*`, `FEATURE_SPEC`, `configs/providers.yaml`, `.claude/agents/*`, `CLAUDE.md`, `docs/spec/**`, `PLAN.md`, `docs/plans/**`.
 
 Frontmatter shape (example):
 ```markdown
@@ -508,20 +293,8 @@ tools: Read, Bash
 Run exactly the commands in the brief. Return, per command: the command line, exit code, and the last 80 lines of output (full output for failures). Do not edit files. Do not summarize away errors.
 ```
 
-### 10.4 Dispatch loop (orchestrator)
-1. **Decompose** the request into WPs: `{id, goal, owned_paths, inputs (contracts/fixtures), acceptance commands, agent, model, depends_on}`. Draw the dependency graph; everything with no unmet dependency launches now.
-2. **Contract step (serial, if needed):** `architect` updates schemas/Protocols/fixtures; the orchestrator reviews and freezes them in the tree before fan-out.
-3. **Fan-out:** one message, all independent WPs. Writers use `isolation: "worktree"` whenever ≥2 writers run concurrently (§10.5). Long WPs run in the background; the orchestrator keeps working on integration prep meanwhile and does not poll.
-4. **Fan-in:** read each report (§10.7); integrate worktrees in dependency order; re-run gates post-merge via `test-runner`.
-5. **Independent review:** launch `reviewer`s (sonnet) in parallel on the integrated diff, by dimension — (a) invariants §8 / layers §3.1 / coupling §9.2, (b) correctness, numerics and edge cases, (c) test adequacy. Give reviewers the **diff and the relevant CLAUDE.md sections, not the implementer's conclusions**. Ranking-affecting changes also get an `evaluator` run (Tier 1 **and** Tier 2 sets, §4.6).
-6. **Fix loop:** the orchestrator deduplicates and spot-verifies findings, then reassigns confirmed ones (original dev agent or `debugger`). At most **2** review/fix cycles, then escalate to the user.
-7. **Gate & report:** `test-runner` executes the phase/WP gate; `doc-writer` (haiku) updates `docs/benchmarks.md` / status lines from the verified numbers. The orchestrator reports exact pass/fail to the user in Japanese.
-
-### 10.5 Isolation, integration and git
-- Concurrent writers each get their own worktree (`isolation: "worktree"`): a shared tree would let one agent's `pyright src tests` / `pytest` trip over another's half-written files. A lone writer may work in the main tree. Disjoint owned paths still apply inside worktrees.
-- **Uncommitted-base exception:** a worktree is created from committed `HEAD`, so it cannot see uncommitted contract/foundation files. While the relevant base is uncommitted (e.g., before the user's first commit), concurrent writers instead share the main tree under the rules: strictly disjoint owned paths; agents run only **scoped** checks (`uv run --no-sync pytest <own tests>`, `ruff`/`pyright` on own paths); the orchestrator runs the full gates after fan-in; agents never run `uv sync`/`uv lock` (only P0-01 and the orchestrator do). Record the exception in `docs/plans/decisions.md`.
-- Each worktree runs `uv sync` (fast: global uv cache) and sets `ROBOSEARCH_DATA_DIR=<worktree>/data`; large read-only corpora (`bench-medium`) are shared via `ROBOSEARCH_SHARED_DATA_DIR`. Agents never write to the shared dir.
-- **Agents do not commit, push, rebase, or rewrite history.** Per the user's commit policy, commits happen only when the user asks. Integration is by diff: in the worktree `git add -A` (staging only), then `git diff --cached --binary | git -C <main> apply`, in dependency order; conflicts are resolved by the orchestrator, followed by a full gate run.
+### 10.4 Dispatch loop, 10.5 isolation and git, 10.7 briefs and reports, 10.9 parallelism plan
+Details: [docs/spec/harness.md](docs/spec/harness.md); the orchestrator reads them before every fan-out. Rules that stay here: concurrent writers use `isolation: "worktree"`; **agents never commit, push, rebase or rewrite history** (integration is by diff, commits only when the user asks); every brief has goal, owned and forbidden paths, inputs, exact acceptance commands, constraints and the report format of harness.md §10.7, and a report that omits skipped checks is not accepted.
 
 ### 10.6 Local resource governance (MacBook)
 - **Concurrency caps (config, defaults):** ≤ **4** concurrent writer agents (`sonnet`) and ≤ **3** concurrent `haiku` helpers (≤ 6–7 agents in flight). Lower these on a 16–32 GB machine.
@@ -529,36 +302,11 @@ Run exactly the commands in the brief. Return, per command: the command line, ex
 - Per-agent process pools use `ROBOSEARCH_WORKERS=2` (override only for the single lock holder) so parallel agents do not oversubscribe the cores.
 - One model loaded at a time in memory unless the brief says otherwise.
 
-### 10.7 Briefs and reports
-A subagent knows only its prompt. Every brief contains: **goal**; **owned paths** (may write) and **forbidden paths**; **inputs** (which CLAUDE.md § to read, contract files, fixtures); **acceptance commands** (exact); **constraints** (local-first §2; no API tier; heavy-job lock; no commit); and the **report format**:
-
-```text
-status: done | partial | blocked
-files_changed: [path, ...]                 # verified with git status
-commands_run: [{cmd, exit_code}, ...]       # as actually executed
-not_done / skipped: [..., reason]
-assumptions: [...]
-risks_or_questions: [...]                   # blocked => the exact decision needed from the user
-```
-Reports are short (they replace file dumps); detail stays in the files. Never accept a report that omits skipped checks.
-
 ### 10.8 Hard rules for all subagents
 - Write only inside owned paths; never touch single-writer hotspots.
 - **Never set `ROBOSEARCH_ALLOW_API`** or call the `api` tier; never run `docker compose`, download models/datasets > ~2 GB, or delete anything under `data/`. Subagents cannot ask the user — if one of these is needed, return `status: blocked` with the exact question and the **orchestrator** asks the user (§11).
 - Obey §8 invariants and §3.1 layer rules; report (don't silently work around) a contract that blocks the WP.
 - Honest reporting: failing or skipped tests are reported as such, with output.
-
-### 10.9 Parallelism plan by phase (dependency-aware)
-
-| Phase | Serial first | Parallel fan-out | Serial after |
-| :--- | :--- | :--- | :--- |
-| 0 | `architect`: schemas, Protocols, settings, fixtures | `dev-ml` (mock providers, `api_guard`, `StorageURI`) · `dev-sim` (`configure_mujoco_gl`) · tooling/lint/import-linter config (sonnet) · `.claude/agents/*` + `scripts/heavy_lock.py` · layer-contract tests | integrate; `test-runner` gate |
-| 1 | — (contracts frozen) | `dev-sim`×3: (storage: zarr/video/catalog) · (sampler + mjcf_builder + canonical) · (controllers); then Pass 1 ‖ Pass 2 (Pass 2 develops against a fixture Zarr) | smoke gate under heavy lock; `log-collector` gathers throughput/bytes → `doc-writer` updates §2.4 numbers |
-| 2 | spikes in parallel: `evaluator` index-capability spike ‖ `evaluator` model bake-off → ADRs by `architect` | `dev-pipeline`: physics_events ‖ sax ‖ segmenter ‖ captioner_template ‖ embedders; `dev-ml`: LocalIndexBackend; `dev-search`: query_router ‖ postprocess | `orchestrator.py` + `indexer.py` integration; `dev-api` routes; backend-contract gate |
-| 3 | — | `dev-search`: dtw_reranker ‖ `dev-ltr`: features+logger ‖ labeler ‖ trainer/exporter | wiring into `orchestrator`; `evaluator` runs Tier 1 + Tier 2; gate |
-| 4–5 | per-item contract check | independent items (UI, retrain loop, Vespa backend, MJX backend) as separate WPs | gates per item |
-
----
 
 ## 11. Claude Code Execution Protocol
 
@@ -575,25 +323,9 @@ For every task:
 
 **Subagents cannot ask the user.** When a subagent returns `blocked` because one of the above is needed, the orchestrator asks the user in Japanese, with the cost/size estimate, before any retry.
 
-**Measure, don't assume:** when a number in this file is marked estimate or "to be measured", the phase gate that first produces the measurement must update this file (or `docs/benchmarks.md`) in the same change.
+**Measure, don't assume:** when a number in this file is marked estimate or "to be measured", the phase gate that first produces the measurement must update this file or `docs/spec/` (measured capacity: `docs/spec/capacity.md`) and `docs/benchmarks.md` in the same change.
 
 ---
 
-## 12. Deviations from `IDEATION.md` (rationale for reviewers)
-
-| Topic | IDEATION | This spec | Why |
-| :--- | :--- | :--- | :--- |
-| Search engine | Vespa-first (config A) | `IndexBackend` protocol; embedded `LocalIndexBackend` default, Vespa optional | Local-first; hermetic tests; LTR stays in Python (skew-free). Vespa native LTR kept as a parity-tested optimization. |
-| Headless GL | `egl`/`osmesa` | `glfw` on macOS via `configure_mujoco_gl()`; process-based render workers | EGL is unavailable on macOS; GLFW needs a process main thread. |
-| Worker pools | `ProcessPoolExecutor(spawn)` for all worker pools | Render workers: spawned `Process` per bounded shard; Pass 1 keeps `ProcessPoolExecutor` without `max_tasks_per_child` (ADR-0007) | Renderer create/close leaks memory; `max_tasks_per_child` deadlocks on Python 3.12. |
-| MJX/Warp | Phase 3 scale-out | Linux+CUDA optional (Phase 5) | Warp needs CUDA; not available on MacBook. |
-| Infra | Docker (Vespa, MinIO, MLflow) | Filesystem + DuckDB + local MLflow store; Docker optional | Zero-setup laptop operation. |
-| Models | cloud-agnostic | Provider tiers `mock/local/api`, API allowlist, budget ledger, cache | Cost control; on-device by default. |
-| Captions | VLM on all segments, single language | Template captions everywhere (EN+JA); VLM only on eligible rendered segments; EN canonical + JA glossary | Cost; Japanese lexical queries against English captions. |
-| Zarr chunks | "single-chunk" DTW reads | ≤2 chunks for 500 Hz; dedicated `canonical_50hz` array for DTW | A 0.5 s stride is not chunk-aligned. |
-| Sync SLA | `<= 1 ms` bare compare | frame ts ∈ `time` and within `timestep/2` of `k/fps` | 1 ms equals the half-step bound; float edge. |
-| Reproducibility | MJCF hash | + asset-manifest hash, Menagerie commit, platform | XML hash does not pin mesh/texture files; bit-exactness is per-platform. |
-| Rollout policies | unspecified | scripted parameterized controllers for MVP | No RL/policy source existed; keeps Pass 1 cheap and local. |
-| LTR labels | physics Silver labels | + label-leakage guard; report on independent Tier 2 set | Avoid learning the labeling rule. |
-| Python loops | "never loop over 500 Hz" | `mj_step` loop is the sole exception | The rule contradicted the simulator itself. |
-| `uv sync` | `--all-extras` | `--extra ml-local` | GPU extras break on macOS. |
+## 12. Deviations from `IDEATION.md`
+The rationale table for reviewers: [docs/spec/deviations.md](docs/spec/deviations.md).

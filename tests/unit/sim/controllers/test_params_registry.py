@@ -57,7 +57,7 @@ def test_only_position_ctrl_mode(mode: str) -> None:
         {"grasp_strength": 1.5},
         {"disturbance_force_n": -1.0},
         {"duration_sec": 1.0},
-        {"target_object": "sphere"},
+        {"target_object": "cone"},  # not one of the five shapes (ADR-0021 D-3)
         {"lift_speed_mps": 0.0},
     ],
 )

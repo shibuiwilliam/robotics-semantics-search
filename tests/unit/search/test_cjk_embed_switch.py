@@ -27,8 +27,13 @@ from tests.unit.search.cjk_switch_support import CJK, gold_texts, plans_digest, 
 
 # Computed from the tree before the switches existed (HEAD of phase-4-iteration-2): the default
 # must keep producing exactly these plans / recall requests for the 145 gold queries.
-GOLD_PLANS_SHA256 = "e9649b9b368ec22a0b139e236684866b28dc975dbca0bd34df9ff0ac3c50556a"
-GOLD_REQUESTS_SHA256 = "09761055100ba7777c4e88f04cddbcceaad81367d25e315c2914408351c9a7b8"
+# Re-pinned by P6-C2 for ADR-0021 D-11: the 10 gold queries naming a box, cube or cylinder
+# (gold_support.P6_SHAPE_RULE) gain one appended `mjcf_entities` filter and nothing else; with
+# those filters stripped the plans / requests reproduce the previous pins exactly
+# (plans e9649b9b368ec22a0b139e236684866b28dc975dbca0bd34df9ff0ac3c50556a,
+# requests 09761055100ba7777c4e88f04cddbcceaad81367d25e315c2914408351c9a7b8).
+GOLD_PLANS_SHA256 = "00c7bda5ab34aea0dd6227fe14bf767988f5f331301c084e10d56b603a8063d3"
+GOLD_REQUESTS_SHA256 = "b14cb363fd77aadbd85063fcd7d22bfdb91e03ea539b8c2dc0ea31139e05cf69"
 MODES: tuple[str, ...] = ("original_with_lexical", "original", "lexical_or_original")
 
 

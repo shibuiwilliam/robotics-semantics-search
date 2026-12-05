@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from typing import Final, Literal
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from robosearch.schemas.episode import CtrlMode
+from robosearch.sim.robot_descriptor import ObjectShape
 
 from .lighting import LightingPresetName
 
@@ -62,7 +63,9 @@ class SceneParams(BaseModel):
     joint_damping_scale: FiniteFloat = Field(default=1.0, gt=0.0, le=MAX_DAMPING_SCALE)
     lighting_preset: LightingPresetName = "default"
     ctrl_mode: CtrlMode = CtrlMode.position
-    object_shape: Literal["cylinder", "box"] = "cylinder"
+    # box / cylinder: the template bodies of the base scene; sphere / capsule / ellipsoid exist
+    # only in a scenario scene (``build_scene(..., layout=...)``, ADR-0021 D-3)
+    object_shape: ObjectShape = "cylinder"
 
     @classmethod
     def from_sampled(

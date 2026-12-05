@@ -1,0 +1,18 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: scene_browse
+description: >-
+  Find scenes visually.
+ranking_profile: scene_discovery
+default_filters: []
+top_k: 20
+mmr_lambda: null
+max_per_episode: 1
+exclude_same_episode: false
+keep: []
+vary: []
+outcome: null
+example_queries:
+  - {en: "grasping a cylinder on a cluttered table", ja: "散らかったテーブルで円柱をつかむ"}
+  - {en: "placing a capsule into a bin", ja: "カプセルをビンに入れる"}

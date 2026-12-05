@@ -32,11 +32,22 @@ Contract (all property-tested):
   contradiction post-check (P2-06) reuses the same claim vocabulary.
 
 Claim vocabulary (strings): ``robot:<key>``, ``task:<key>``, ``phase:<LABEL>``, ``entity:<kind>``,
-``event:<TOKEN>``, ``no_events``, ``outcome:success``, ``outcome:failure:<mode|unspecified>``,
-``stability:low``, ``friction:low|high``, ``stat:<name>``, ``more_events`` and numbers as
-``num:<digits><unit>`` (unit ``N``, ``kg``, ``m/s``, ``m``, ``%`` or empty). Robots, tasks and
-objects that are not in the vocabulary are named by their sanitized identifier and are not
-recognized by the claim extractor (a documented limitation of the round trip).
+``material:<class>``, ``style:<name>``, ``event:<TOKEN>``, ``no_events``, ``outcome:success``,
+``outcome:failure:<mode|unspecified>``, ``stability:low``, ``friction:low|high``,
+``stat:<name>``, ``more_events`` and numbers as ``num:<digits><unit>`` (unit ``N``, ``kg``,
+``m/s``, ``m``, ``%`` or empty). Robots, tasks and objects that are not in the vocabulary are
+named by their sanitized identifier and are not recognized by the claim extractor (a documented
+limitation of the round trip).
+
+Phase 6 scenario vocabulary (ADR-0021 D-3, D-11): the five shapes are object kinds; scene parts
+are ``support`` kinds (stack bases, narrated right after the object as "on a stack of 2 boxes")
+or ``part`` kinds (bin, shelf, obstacles, distractors; narrated after the surfaces, with a count);
+``material_class`` (an adjective of a single target object) and ``controller_style`` come from the
+episode's ``controller_params`` (``CaptionFacts.from_segment(..., controller_params=...)``); some
+task types word a failure mode differently (``task_failures``: a toppled push, a collapsed stack;
+the collapse wording needs ``CaptionFacts.scene_collapse`` True, because a stack ``drop`` may also
+be the target falling from the gripper). None of these facts exists for a legacy episode, whose
+captions are therefore unchanged.
 
 Event narration: events are ordered by ``(t_sec, vocabulary order)`` when every event has a time
 (else the given order is kept); adjacent duplicates of one token collapse into one clause
@@ -71,6 +82,7 @@ __all__ = [
     "CaptionFacts",
     "CaptionTemplateConfig",
     "Language",
+    "TaskFailureText",
     "caption_claims",
     "caption_pair",
     "caption_segment",
@@ -95,6 +107,17 @@ class PerLang(_Cfg):
 
     def get(self, lang: Language) -> str:
         return self.en if lang == "en" else self.ja
+
+
+class TaskFailureText(PerLang):
+    """Per-task wording of a failure reason (``task_failures``).
+
+    ``requires_collapse``: the wording names a scene collapse (``stack``: "the stack collapsing"),
+    which is only one of the physical failures behind the mode; it is used only when
+    ``CaptionFacts.scene_collapse`` is True, otherwise the generic ``failures`` wording applies.
+    """
+
+    requires_collapse: bool = False
 
 
 class PerLangInt(_Cfg):
@@ -130,11 +153,47 @@ class RobotVocab(_Cfg):
     ja: str = Field(min_length=1)
 
 
+_PART_FIELDS: Final[frozenset[str]] = frozenset({"n", "np", "noun", "plural"})
+"""Placeholders a support/part piece template may use."""
+
+
+def _template_fields(template: str) -> set[str]:
+    return {field for _, field, _, _ in Formatter().parse(template) if field is not None}
+
+
 class EntityVocab(_Cfg):
+    """One entity kind. ``object`` and ``surface`` kinds are named once; ``support`` (narrated
+    right after the object, e.g. stack bases) and ``part`` kinds (after the surfaces, e.g. bin,
+    obstacles, distractors) are counted over distinct entity names and narrated with ``one`` /
+    ``many`` (default: ``text.part_one`` / ``text.part_many``; a support needs its own)."""
+
     match: tuple[str, ...] = Field(min_length=1)
-    role: Literal["object", "surface"]
+    role: Literal["object", "surface", "support", "part"]
     en: str = Field(min_length=1)
     ja: str = Field(min_length=1)
+    en_plural: str | None = Field(default=None, min_length=1)
+    one: PerLang | None = None
+    many: PerLang | None = None
+
+    @model_validator(mode="after")
+    def _phrases_consistent(self) -> EntityVocab:
+        counted = self.role in ("support", "part")
+        if not counted and (self.one is not None or self.many is not None or self.en_plural):
+            raise ValueError(f"one/many/en_plural are only for support and part kinds ({self.en})")
+        if self.role == "support" and (self.one is None or self.many is None):
+            raise ValueError(f"a support kind needs its own one/many phrases ({self.en})")
+        for phrase in (self.one, self.many):
+            if phrase is None:
+                continue
+            for tpl in (phrase.en, phrase.ja):
+                unknown = _template_fields(tpl) - _PART_FIELDS
+                if unknown:
+                    raise ValueError(f"unknown placeholders {sorted(unknown)} in {tpl!r}")
+        return self
+
+    @property
+    def plural_en(self) -> str:
+        return self.en_plural if self.en_plural is not None else self.en + "s"
 
 
 class EventVocab(_Cfg):
@@ -179,6 +238,10 @@ class Texts(_Cfg):
     object_multi_mass: str
     object_none_mass: str
     surface: str
+    material_noun: str
+    part_one: str
+    part_many: str
+    style: str
     disturbance: str
     phase: str
     no_events: str
@@ -198,6 +261,9 @@ class Texts(_Cfg):
 class TextsByLang(_Cfg):
     en: Texts
     ja: Texts
+
+    def get(self, lang: Language) -> Texts:
+        return self.en if lang == "en" else self.ja
 
 
 class CaptionTemplateConfig(_Cfg):
@@ -220,6 +286,9 @@ class CaptionTemplateConfig(_Cfg):
     outcome: Outcome
     failures: dict[FailureMode, PerLang]
     text: TextsByLang
+    materials: dict[str, PerLang] = Field(default_factory=lambda: {})
+    styles: dict[str, PerLang] = Field(default_factory=lambda: {})
+    task_failures: dict[str, dict[FailureMode, TaskFailureText]] = Field(default_factory=lambda: {})
 
     @model_validator(mode="after")
     def _complete(self) -> CaptionTemplateConfig:
@@ -242,6 +311,20 @@ class CaptionTemplateConfig(_Cfg):
                 raise ValueError(f"{event.value}: unknown quantity {vocab.quantity!r}")
         if self.thresholds.friction_low > self.thresholds.friction_high:
             raise ValueError("thresholds.friction_low must not exceed friction_high")
+        for task, modes in self.task_failures.items():
+            if FailureMode.none in modes:
+                raise ValueError(f"task_failures.{task}: 'none' is not a failure mode")
+        for lang in _LANGS:
+            t = self.text.get(lang)
+            for name, allowed in (
+                ("material_noun", {"material", "noun"}),
+                ("part_one", _PART_FIELDS),
+                ("part_many", _PART_FIELDS),
+                ("style", {"style"}),
+            ):
+                unknown = _template_fields(getattr(t, name)) - allowed
+                if unknown:
+                    raise ValueError(f"text.{lang}.{name}: unknown placeholders {sorted(unknown)}")
         return self
 
 
@@ -310,6 +393,14 @@ class CaptionFacts(BaseModel):
     object_mass_kg: FiniteFloat | None = Field(default=None, gt=0.0)
     surface_friction: FiniteFloat | None = Field(default=None, ge=0.0)
     disturbance_force_n: FiniteFloat | None = Field(default=None, ge=0.0)
+    # Phase 6 scenario facts (ADR-0021 D-4, D-11): from the episode's ``controller_params``; a
+    # legacy episode has neither key (None = not narrated, captions unchanged).
+    material_class: str | None = Field(default=None, min_length=1)
+    controller_style: str | None = Field(default=None, min_length=1)
+    # Episode-level outcome fact (review P6-RV): True when the outcome monitor recorded a scene
+    # collapse (stack bases) as the cause of the failure, False when it recorded another cause,
+    # None = unknown. It only selects a ``requires_collapse`` failure wording.
+    scene_collapse: bool | None = None
 
     @model_validator(mode="after")
     def _success_excludes_failure(self) -> CaptionFacts:
@@ -317,14 +408,26 @@ class CaptionFacts(BaseModel):
             raise ValueError("task_success=True requires failure_mode 'none' or None")
         return self
 
+    @staticmethod
+    def scenario_value(controller_params: Mapping[str, object] | None, key: str) -> str | None:
+        """A non-empty string ``controller_params[key]`` (``material_class``,
+        ``controller_style``), else ``None`` (absent in every legacy episode)."""
+        value = None if controller_params is None else controller_params.get(key)
+        return value if isinstance(value, str) and value else None
+
     @classmethod
     def from_segment(
         cls,
         segment: SegmentDocument,
         events: Sequence[TimedPhysicsEvent] | None = None,
+        *,
+        controller_params: Mapping[str, object] | None = None,
+        scene_collapse: bool | None = None,
     ) -> CaptionFacts:
         """Facts of a ``SegmentDocument``; ``events`` (detector output, with times and
-        magnitudes) override the token-only events of ``event_sequence_tokens``."""
+        magnitudes) override the token-only events of ``event_sequence_tokens``;
+        ``controller_params`` (the episode's, catalog only) adds the scenario facts;
+        ``scene_collapse`` is the episode's collapse fact (see the field)."""
         if events is not None:
             cap_events = tuple(CaptionEvent.from_timed(e) for e in events)
         else:
@@ -352,6 +455,9 @@ class CaptionFacts(BaseModel):
             object_mass_kg=p.object_mass_kg,
             surface_friction=p.surface_friction,
             disturbance_force_n=p.disturbance_force_n,
+            material_class=cls.scenario_value(controller_params, "material_class"),
+            controller_style=cls.scenario_value(controller_params, "controller_style"),
+            scene_collapse=scene_collapse,
         )
 
     @classmethod
@@ -413,19 +519,48 @@ def _resolve_robot(robot_model: str, cfg: CaptionTemplateConfig) -> RobotVocab |
 
 def _resolve_entities(
     names: Sequence[str], cfg: CaptionTemplateConfig
-) -> tuple[list[str], list[str]]:
-    """(object kinds, surface kinds) in first-appearance order, unique."""
+) -> tuple[list[str], list[str], dict[str, int]]:
+    """(object kinds, surface kinds, counted kinds) in first-appearance order, unique.
+
+    Counted kinds are the ``support`` and ``part`` kinds, each with its number of distinct entity
+    names (``distractor_1``, ``distractor_2`` -> ``{"distractor": 2}``).
+    """
     objects: list[str] = []
     surfaces: list[str] = []
+    counted: dict[str, set[str]] = {}
     for name in names:
         toks = _tokens(name)
         for kind, vocab in cfg.entities.items():
             if any(t in vocab.match for t in toks):
+                if vocab.role in ("support", "part"):
+                    counted.setdefault(kind, set()).add(name)
+                    break
                 bucket = objects if vocab.role == "object" else surfaces
                 if kind not in bucket:
                     bucket.append(kind)
                 break
-    return objects, surfaces
+    return objects, surfaces, {kind: len(seen) for kind, seen in counted.items()}
+
+
+def _part_piece(vocab: EntityVocab, n: int, t: Texts, lang: Language) -> str:
+    """Piece of a counted (support/part) kind present ``n`` (>= 1) times."""
+    noun: str = getattr(vocab, lang)
+    phrase = vocab.one if n == 1 else vocab.many
+    default = t.part_one if n == 1 else t.part_many
+    template = default if phrase is None else phrase.get(lang)
+    np_ = f"{_article(noun)} {noun}" if lang == "en" else noun
+    plural = vocab.plural_en if lang == "en" else noun
+    return template.format(n=n, np=np_, noun=noun, plural=plural)
+
+
+def _failure_reason(facts: CaptionFacts, mode: FailureMode, cfg: CaptionTemplateConfig) -> PerLang:
+    """The reason wording of ``mode``; a ``task_failures`` entry of the task type wins, except a
+    ``requires_collapse`` entry whose collapse is not established by the facts."""
+    per_task = cfg.task_failures.get(facts.task_type) if facts.task_type is not None else None
+    entry = per_task.get(mode) if per_task is not None else None
+    if entry is not None and (not entry.requires_collapse or facts.scene_collapse is True):
+        return entry
+    return cfg.failures[mode]
 
 
 def _ordered_events(events: Sequence[CaptionEvent]) -> list[CaptionEvent]:
@@ -489,7 +624,7 @@ def _outcome_sentence(
     if facts.task_success is True:
         return text.success
     if mode is not None and mode is not FailureMode.none:
-        return text.failure.format(reason=cfg.failures[mode].get(lang))
+        return text.failure.format(reason=_failure_reason(facts, mode, cfg).get(lang))
     if facts.task_success is False:
         return text.failure_unspecified
     return None
@@ -512,11 +647,14 @@ def _header(facts: CaptionFacts, cfg: CaptionTemplateConfig, lang: Language) -> 
         if facts.object_mass_kg is not None
         else None
     )
-    objects, surfaces = _resolve_entities(facts.mjcf_entities, cfg)
+    objects, surfaces, counted = _resolve_entities(facts.mjcf_entities, cfg)
     nouns = [getattr(cfg.entities[k], lang) for k in objects]
+    material = cfg.materials.get(facts.material_class) if facts.material_class else None
     pieces: list[str] = []
     if len(objects) == 1:
         noun = nouns[0]
+        if material is not None:  # the material of the (single) target object
+            noun = t.material_noun.format(material=material.get(lang), noun=noun)
         np_ = f"{_article(noun)} {noun}" if lang == "en" else noun
         pieces.append(
             t.object_single_mass.format(np=np_, noun=noun, mass=mass)
@@ -532,8 +670,17 @@ def _header(facts: CaptionFacts, cfg: CaptionTemplateConfig, lang: Language) -> 
         )
     elif mass:
         pieces.append(t.object_none_mass.format(mass=mass))
+    for kind, n in counted.items():
+        if cfg.entities[kind].role == "support":
+            pieces.append(_part_piece(cfg.entities[kind], n, t, lang))
     for kind in surfaces:
         pieces.append(t.surface.format(noun=getattr(cfg.entities[kind], lang)))
+    for kind, n in counted.items():
+        if cfg.entities[kind].role == "part":
+            pieces.append(_part_piece(cfg.entities[kind], n, t, lang))
+    style = cfg.styles.get(facts.controller_style) if facts.controller_style else None
+    if style is not None:
+        pieces.append(t.style.format(style=style.get(lang)))
     if (
         facts.disturbance_force_n is not None
         and facts.disturbance_force_n >= cfg.thresholds.min_disturbance_n
@@ -717,24 +864,71 @@ def _template_regex(template: str, fields: Mapping[str, str] | None = None) -> s
     return "".join(out)
 
 
+def _part_regexes(vocab: EntityVocab, cfg: CaptionTemplateConfig) -> list[str]:
+    """Regexes of every piece a counted (support/part) kind can produce, both languages."""
+    out: list[str] = []
+    for lang in _LANGS:
+        t = cfg.text.get(lang)
+        noun: str = getattr(vocab, lang)
+        plural = vocab.plural_en if lang == "en" else noun
+        fields = {
+            "n": r"\d+",
+            "np": rf"(?:a|an) {re.escape(noun)}" if lang == "en" else re.escape(noun),
+            "noun": re.escape(noun),
+            "plural": re.escape(plural),
+        }
+        for phrase, default in ((vocab.one, t.part_one), (vocab.many, t.part_many)):
+            template = phrase.get(lang) if phrase is not None else default
+            regex = _template_regex(template, fields)
+            # EN phrases end in a word (a literal word or a noun / count field): stop at its
+            # boundary, so ", with a bin" never matches inside ", with a binder". JA has no word
+            # separators, so no boundary is asserted there.
+            if lang == "en" and (template[-1:].isalnum() or template.endswith("}")):
+                regex += r"\b"
+            out.append(regex)
+    return out
+
+
 class _Extractor:
-    """Compiled claim patterns of one config (cached per config object)."""
+    """Compiled claim patterns of one config (cached per config object).
+
+    ``patterns`` are searched in the caption text. ``masks`` (task names and the support/part
+    phrases) are searched too and then blanked out before the single-word ``entity_patterns`` are
+    searched, so the words inside a task name or a count phrase ("bin placement", "pick from a
+    cluttered table", "on a stack of 2 boxes") never count as an entity of their own.
+    """
 
     def __init__(self, cfg: CaptionTemplateConfig) -> None:
         flags = re.IGNORECASE
         self.patterns: list[tuple[str, re.Pattern[str]]] = []
+        self.masks: list[tuple[str, re.Pattern[str]]] = []
+        self.entity_patterns: list[tuple[str, re.Pattern[str]]] = []
 
         def add(claim: str, regexes: Sequence[str]) -> None:
             self.patterns.append((claim, re.compile("|".join(regexes), flags)))
 
+        def mask(claim: str, regexes: Sequence[str]) -> None:
+            self.masks.append((claim, re.compile("|".join(regexes), flags)))
+
         for robot in cfg.robots:
             add(f"robot:{robot.key}", [re.escape(robot.en), re.escape(robot.ja)])
         for key, task in cfg.tasks.items():
-            add(f"task:{key}", [re.escape(task.en), re.escape(task.ja)])
+            mask(f"task:{key}", [re.escape(task.en), re.escape(task.ja)])
         for label, phase in cfg.phases.items():
             add(f"phase:{label.value}", [re.escape(phase.en), re.escape(phase.ja)])
         for kind, ent in cfg.entities.items():
-            add(f"entity:{kind}", [rf"\b{re.escape(ent.en)}\b", re.escape(ent.ja)])
+            if ent.role in ("support", "part"):
+                mask(f"entity:{kind}", _part_regexes(ent, cfg))
+            self.entity_patterns.append(
+                (
+                    f"entity:{kind}",
+                    re.compile(rf"\b{re.escape(ent.en)}\b|{re.escape(ent.ja)}", flags),
+                )
+            )
+        for key, material in cfg.materials.items():
+            add(f"material:{key}", [rf"\b{re.escape(material.en)}\b", re.escape(material.ja)])
+        for key, style in cfg.styles.items():
+            add(f"style:{key}", [re.escape(style.en), re.escape(style.ja)])
         for token, ev in cfg.events.items():
             forms = [ev.en, ev.en_mag, *ev.ja, *(ev.ja_mag or ())]
             add(
@@ -749,6 +943,10 @@ class _Extractor:
             for mode, reason in cfg.failures.items():
                 fail = out.failure.format(reason=reason.get(lang))
                 add(f"outcome:failure:{mode.value}", [re.escape(fail)])
+            for modes in cfg.task_failures.values():
+                for mode, reason in modes.items():
+                    fail = out.failure.format(reason=reason.get(lang))
+                    add(f"outcome:failure:{mode.value}", [re.escape(fail)])
             add("no_events", [re.escape(t.no_events)])
             add("more_events", [_template_regex(t.more_events)])
             add(
@@ -794,6 +992,14 @@ def caption_claims(
     for claim, pattern in ex.patterns:
         if pattern.search(text):
             claims.add(claim)
+    masked = text
+    for claim, pattern in ex.masks:
+        masked, hits = pattern.subn(" | ", masked)
+        if hits:
+            claims.add(claim)
+    for claim, pattern in ex.entity_patterns:
+        if pattern.search(masked):
+            claims.add(claim)
     for m in _NUM_RE.finditer(text):
         claims.add(f"num:{m.group('digits')}{m.group('unit') or ''}")
     return frozenset(claims)
@@ -818,8 +1024,13 @@ def facts_claims(
         claims.add(f"task:{facts.task_type}")
     if facts.phase_label is not None:
         claims.add(f"phase:{facts.phase_label.value}")
-    objects, surfaces = _resolve_entities(facts.mjcf_entities, cfg)
-    claims.update(f"entity:{k}" for k in (*objects, *surfaces))
+    objects, surfaces, counted = _resolve_entities(facts.mjcf_entities, cfg)
+    claims.update(f"entity:{k}" for k in (*objects, *surfaces, *counted))
+    claims.update(f"num:{n}" for n in counted.values())
+    if facts.material_class in cfg.materials:
+        claims.add(f"material:{facts.material_class}")
+    if facts.controller_style in cfg.styles:
+        claims.add(f"style:{facts.controller_style}")
 
     events = _ordered_events(facts.events)
     if events:

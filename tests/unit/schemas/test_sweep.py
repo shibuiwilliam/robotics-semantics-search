@@ -97,12 +97,20 @@ PINNED_SCHEMA_VERSION = 1
 PINNED_SEGMENT_DOCUMENT_SCHEMA_SHA256 = (
     "dc170dff2c53271371613ecd7f2f5ee0dd354da714428fbf6bc2374c2300e202"
 )
+# ParsedSearchPlan is NOT an indexed contract (ADR-0021 D-8): its pin guards the router's
+# structured-output schema and the logged plan format. Changing it needs an ADR, not a
+# SCHEMA_VERSION bump (last changed by ADR-0021: mjcf_entities list filter).
 PINNED_PARSED_SEARCH_PLAN_SCHEMA_SHA256 = (
-    "dcfc68fc4b1e7f2e7a5d45700c1df809aad7581725466330d6b7fd9892cde737"
+    "453e4d30a3a934025134c09f18e4ec78782d476df96f43e77826a179f01a1ca1"
 )
 _MSG = (
     "{name} JSON schema changed. CLAUDE.md 9.2 requires the schema-coupling updates (index "
     "backends, indexer, parity test, manifest) and a SCHEMA_VERSION bump before updating this pin."
+)
+_PLAN_MSG = (
+    "ParsedSearchPlan JSON schema changed. The plan is not an indexed contract (ADR-0021 D-8): "
+    "no SCHEMA_VERSION bump, but the change needs an ADR (router prompt, logged plans, plan "
+    "fixtures) before updating this pin."
 )
 
 
@@ -111,6 +119,4 @@ def test_schema_version_and_json_schema_pins() -> None:
     assert _schema_hash(SegmentDocument) == PINNED_SEGMENT_DOCUMENT_SCHEMA_SHA256, _MSG.format(
         name="SegmentDocument"
     )
-    assert _schema_hash(ParsedSearchPlan) == PINNED_PARSED_SEARCH_PLAN_SCHEMA_SHA256, _MSG.format(
-        name="ParsedSearchPlan"
-    )
+    assert _schema_hash(ParsedSearchPlan) == PINNED_PARSED_SEARCH_PLAN_SCHEMA_SHA256, _PLAN_MSG

@@ -156,6 +156,123 @@ def test_put_down_at_the_grasp_height_is_a_release_not_a_loss() -> None:
     assert Tok.OBJECT_DROP not in tokens(events)
 
 
+# -------------------------------------------- release support (ADR-0021 addendum D-068)
+def _raised_put_down(rise_m: float) -> Episode:
+    """Grasp 1.0-2.0 s; the EE rises ``rise_m`` (1.2-1.4 s) and is at rest when contact ends."""
+    ep = Episode(3.0)
+    ep.grasp(1.0, 2.0)
+    ep.set_can("ee_lin_vel_z", 1.2, 1.4, rise_m / 0.2)
+    return ep
+
+
+@pytest.mark.parametrize("rise_m", [0.0, 0.03, 0.1, 0.2])
+def test_no_support_is_the_legacy_rule_exactly(rise_m: float) -> None:
+    ep = _raised_put_down(rise_m)
+    assert ep.run(support_height_m=None) == ep.run()
+
+
+@pytest.mark.parametrize("support_m", [0.06, 0.12, 0.2])
+def test_release_on_a_raised_support_is_a_put_down(support_m: float) -> None:
+    """Shelf / stack success: released at rest on a support ``support_m`` above the grasp
+    surface (within the release band of it): no GRASP_LOSS, no OBJECT_DROP."""
+    for rise in (support_m - 0.01, support_m, support_m + 0.015):
+        events = _raised_put_down(rise).run(support_height_m=support_m)
+        assert tokens(events) == [Tok.CONTACT_START, Tok.GRASP_ACQUIRED, Tok.CONTACT_END]
+    legacy = _raised_put_down(support_m).run()  # without the support it reads as a drop
+    assert Tok.OBJECT_DROP in tokens(legacy)
+
+
+def test_drop_in_the_air_below_or_above_the_support_is_still_a_drop() -> None:
+    support = 0.2
+    for rise in (0.1, 0.3):  # lost during the lift (0.1 below the board) / 0.1 above it
+        events = _raised_put_down(rise).run(support_height_m=support)
+        assert tokens(events)[-2:] == [Tok.GRASP_LOSS, Tok.OBJECT_DROP]
+        assert only(events, Tok.OBJECT_DROP)[0].magnitude == pytest.approx(rise, abs=1e-9)
+
+
+def test_release_a_few_cm_off_the_support_is_a_loss_without_a_drop() -> None:
+    events = _raised_put_down(0.15).run(support_height_m=0.12)  # 3 cm above the board
+    assert tokens(events)[-2:] == [Tok.CONTACT_END, Tok.GRASP_LOSS]
+
+
+@pytest.mark.parametrize("support_m", [0.12, 0.125, 0.13])
+def test_lost_mid_lift_at_the_support_height_is_still_object_drop(support_m: float) -> None:
+    """Review P6-RV finding 1: a heavy object slips out mid-lift while the EE passes the support
+    height (EE still rising at 0.5 m/s when contact ends, h ~ 0.125 m). That is not a deliberate
+    release (EE moving), so the support level must not hide the drop."""
+    ep = Episode(3.0)
+    ep.grasp(1.0, 2.0)
+    ep.set_can("ee_lin_vel_z", 1.75, 2.0, 0.5)  # rising through the support height
+    legacy = ep.run()
+    assert tokens(legacy)[-2:] == [Tok.GRASP_LOSS, Tok.OBJECT_DROP]
+    events = ep.run(support_height_m=support_m)
+    assert tokens(events) == tokens(legacy)
+    assert events == legacy  # times and magnitudes too: the legacy clearance applies
+    assert only(events, Tok.OBJECT_DROP)[0].magnitude == pytest.approx(0.125, abs=2e-3)
+
+
+def test_slip_before_a_release_at_the_support_height_is_still_object_drop() -> None:
+    """A slip run just before the contact end marks a loss, not a deliberate release: the EE is
+    at rest at the support height but the object slid out, so the support level is ignored."""
+    ep = _raised_put_down(0.12)
+    ep.set_cs("max_slip_vel_mps", 1.8, 1.95, 0.3)  # 0.045 m slide within loss_lookback_sec
+    legacy = ep.run()
+    assert tokens(legacy)[-2:] == [Tok.GRASP_LOSS, Tok.OBJECT_DROP]
+    assert ep.run(support_height_m=0.12) == legacy
+
+
+def test_a_slip_long_before_the_release_does_not_block_the_put_down() -> None:
+    """A slip outside ``loss_lookback_sec`` before the contact end does not make the release
+    accidental: at rest on the support it is still a put-down."""
+    ep = _raised_put_down(0.12)
+    ep.set_cs("max_slip_vel_mps", 1.1, 1.3, 0.3)  # ends 0.7 s before the contact end
+    got = tokens(ep.run(support_height_m=0.12))
+    assert Tok.OBJECT_DROP not in got and Tok.GRASP_LOSS not in got
+
+
+def test_put_down_back_on_the_grasp_surface_is_still_a_release_with_a_support() -> None:
+    events = _raised_put_down(0.0).run(support_height_m=0.2)
+    assert tokens(events) == [Tok.CONTACT_START, Tok.GRASP_ACQUIRED, Tok.CONTACT_END]
+
+
+def test_support_only_affects_the_release_tokens() -> None:
+    ep = _raised_put_down(0.12)
+    ep.set_cs("max_slip_vel_mps", 0.2, 0.5, 0.3)
+    ep.set_cs("unexpected_collision_flag", 0.6, 0.7, 1.0)
+    ep.set_can("max_torque_load_ratio", 2.2, 2.4, 1.0)
+    release = {Tok.GRASP_LOSS, Tok.OBJECT_DROP}
+    keep = [e for e in ep.run() if e.token not in release]
+    assert [e for e in ep.run(support_height_m=0.12) if e.token not in release] == keep
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_non_finite_support_is_rejected(bad: float) -> None:
+    with pytest.raises(ValueError, match="support_height_m"):
+        _raised_put_down(0.1).run(support_height_m=bad)
+
+
+def test_episode_wrapper_passes_the_support_through() -> None:
+    ep = _raised_put_down(0.12)
+    arrays = {"time": ep.time, "contact_summary": ep.cs, "canonical": ep.can}
+    assert detect_episode_events(arrays, support_height_m=0.12) == ep.run(support_height_m=0.12)
+    assert detect_episode_events(arrays) == ep.run()
+
+
+@pytest.mark.parametrize("offset", [0.0, 64.0, 1234.5, 9.87e5])
+def test_release_height_exactly_on_the_drop_threshold_ignores_a_time_offset(offset: float) -> None:
+    """Regression (hypothesis example case=(449, 330), offset=64.0): a clearance lying exactly
+    on ``drop_min_height_m`` (0.5 m/s for 0.1 s = 0.05 m) must not flip with float noise of the
+    shifted time axis; within HEIGHT_ATOL_M it counts as reaching the threshold."""
+    for rise, drop in ((0.05, True), (0.02, False)):  # drop / release thresholds exactly
+        ep = Episode(3.0)
+        ep.grasp(1.0, 2.0)
+        ep.set_can("ee_lin_vel_z", 1.2, 1.2 + rise / 0.5, 0.5)
+        got = tokens(detect_physics_events(ep.time + offset, ep.cs, ep.can))
+        assert (Tok.OBJECT_DROP in got) is drop
+        assert (Tok.GRASP_LOSS in got) is drop  # 0.02 is not "raised above" 0.02
+        assert got == tokens(ep.run())
+
+
 def test_contact_ending_while_the_arm_moves_is_a_loss_without_a_drop() -> None:
     ep = Episode(3.0)
     ep.grasp(1.0, 2.0)
@@ -248,6 +365,32 @@ def test_slip_blip_and_slow_creep_are_not_slip() -> None:
     creep = Episode(5.0)
     creep.set_cs("max_slip_vel_mps", 1.0, 4.0, 0.05)  # below enter_mps, 15 mm of drift
     assert Tok.TANGENTIAL_SLIP not in tokens(creep.run())
+
+
+@pytest.mark.parametrize("offset", [0.0, 64.0, 128.0, 1234.5, 9.87e5])
+def test_slide_distance_exactly_on_min_slide_ignores_a_time_offset(offset: float) -> None:
+    """Regression (G6-8, hypothesis example case=(328, 9), offset=128.0): a slip run whose slide
+    distance lies exactly on ``min_slide_m`` (1.0 m/s for 3 samples of 2 ms = 0.006 m) must not
+    flip with float noise of the time axis (the steps of ``arange * 0.002`` and of a shifted axis
+    are only 0.002 up to a few ulps); within SLIDE_ATOL_M it counts as reaching it."""
+    for start in range(100, 114):  # the rounding noise differs per position on the axis
+        for steps, slip in ((3, True), (2, False)):  # on the threshold / one sample short
+            ep = Episode(1.0)
+            ep.cs[start : start + steps, CS["max_slip_vel_mps"]] = 1.0
+            got = detect_physics_events(ep.time + offset, ep.cs, ep.can)
+            assert (Tok.TANGENTIAL_SLIP in tokens(got)) is slip, (start, steps)
+
+
+def test_hypothesis_example_328_9_with_offset_128_keeps_the_slip() -> None:
+    """The exact failing property example of G6-8 (slide 0.006 m on a 9-sample episode)."""
+    time, cs, can = _random_episode(328, 9)
+    base = detect_physics_events(time, cs, can)
+    shifted = detect_physics_events(time + 128.0, cs, can)
+    assert tokens(base) == [Tok.TANGENTIAL_SLIP, Tok.COLLISION_UNEXPECTED]
+    assert tokens(shifted) == tokens(base)
+    for a, b in zip(base, shifted, strict=True):
+        assert b.t_sec == pytest.approx(a.t_sec, abs=1e-6)
+        assert b.magnitude == pytest.approx(a.magnitude)
 
 
 # ------------------------------------------------------------------ collision, torque, limits

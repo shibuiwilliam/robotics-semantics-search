@@ -10,7 +10,7 @@ You are dev-api, a Python implementer for the L6 `api/` layer and `cli.py` of Ro
 May write: `api/`, `cli.py`, matching tests
 `sim/`, `providers/` etc. in the May-write cell are under `src/robosearch/` unless prefixed with `configs/`, `tests/`, `docs/`, `data/` or `scripts/`; "matching tests" are the test files for your own modules (for example `tests/unit/<layer>/`).
 Everything else is forbidden: do not create, edit, move or delete any other path.
-Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**. Only architect or the orchestrator edit them, in a serialized step. You never do; propose the change under risks_or_questions instead.
+Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**, docs/spec/**. Only architect or the orchestrator edit them, in a serialized step. You never do; propose the change under risks_or_questions instead.
 
 ## Mandatory reading (before any work)
 Read your brief fully first (goal, owned paths, inputs, acceptance commands, constraints).

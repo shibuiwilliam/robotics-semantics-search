@@ -2,9 +2,12 @@
 
 Rule (the one the P2-S3 bake-off used and ADR-0004's checker expects): the names of the
 manipulated object bodies (``<body name="object_...">``, document order, unique), followed by the
-surface names that exist in the model (default ``table_top``, matched on any element). A missing
-or malformed ``model.xml`` yields ``()`` and a reason (the annotation proceeds; the caption just
-names no entity).
+surface names that exist in the model (default ``table_top``, matched on any element), followed by
+the scenario environment bodies (ADR-0021 D-11: ``<body>`` names that fully match one of
+``MjcfConfig.environment_body_patterns`` -- ``bin``, ``shelf_board``, ``obstacle_<n>``,
+``distractor_<n>``, ``stack_base_<n>`` -- in document order, unique; an empty pattern list is the
+pre-Phase-6 rule). A missing or malformed ``model.xml`` yields ``()`` and a reason (the annotation
+proceeds; the caption just names no entity).
 """
 
 from __future__ import annotations
@@ -38,6 +41,17 @@ def entities_from_xml(xml: bytes | str, cfg: MjcfConfig) -> tuple[str, ...]:
     for surface in cfg.surface_names:
         if surface in present and surface not in names:
             names.append(surface)
+    if cfg.environment_body_patterns:
+        env = re.compile("|".join(f"(?:{p})" for p in cfg.environment_body_patterns))
+        for body in root.iter("body"):
+            name = body.get("name")
+            if (
+                name is not None
+                and _VALID_NAME.match(name)
+                and env.fullmatch(name)
+                and name not in names
+            ):
+                names.append(name)
     return tuple(names)
 
 

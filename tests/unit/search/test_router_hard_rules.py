@@ -29,6 +29,7 @@ OK = "params.task_success"
 CTRL = "params.ctrl_mode"
 SLIP_V = "sensor_stats.peak_slip_velocity_mps"
 STAB = "params.physics_stability_score"
+ENTITIES = "mjcf_entities"
 
 
 def _filters(plan: ParsedSearchPlan) -> dict[str, dict[str, object]]:
@@ -96,7 +97,9 @@ def test_unit_phrases(text: str, field: str, gte: float | None, lte: float | Non
 )
 def test_spelled_numbers_without_a_unit_or_comparator_are_not_bounds(text: str) -> None:
     plan = default_router().route(text)
-    assert not [f for f in plan.hard_filters if f.field not in (OK, FAIL)], plan.hard_filters
+    # outcome filters and the ADR-0021 D-11 shape filter ("two cylinders") are not bounds
+    allowed = (OK, FAIL, ENTITIES)
+    assert not [f for f in plan.hard_filters if f.field not in allowed], plan.hard_filters
     assert not plan.soft_boosts
 
 
@@ -434,7 +437,11 @@ def test_config_error_type_is_exported() -> None:
 )
 def test_structureless_queries_keep_the_safe_default_shape(text: str) -> None:
     plan = default_router().route(text)
-    assert _is_safe_default(plan), plan
+    # spelled ordinals / counts add no structure; a shape word adds only its ADR-0021 D-11 filter
+    shape = [f for f in plan.hard_filters if f.field == ENTITIES]
+    assert all(f.eq == "object_box" for f in shape), shape
+    assert _is_safe_default(plan.model_copy(update={"hard_filters": ()})), plan
+    assert len(shape) == len(plan.hard_filters), plan
 
 
 # ------------------------------------------------------------------- fuzz over the new rules

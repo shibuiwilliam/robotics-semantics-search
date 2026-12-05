@@ -10,7 +10,11 @@ Geom classes (resolved once per scene by :func:`classify_geoms`):
 * ``ARM``    - geoms of the robot kinematic tree that are neither hand nor finger (links, base);
 * ``HAND``   - geoms of the ``hand_body`` subtree that are not fingers (palm, flange);
 * ``FINGER`` - geoms of the subtrees of the bodies carrying ``descriptor.gripper_joints``;
-* ``TARGET`` / ``OTHER_OBJECT`` - the manipulated object and the remaining listed objects;
+* ``TARGET`` / ``OTHER_OBJECT`` - the manipulated object and the remaining listed objects; also
+  ``OTHER_OBJECT``: the subtrees of the bodies named in ``other_object_bodies`` (the scenario
+  environment parts ``bin``, ``shelf_board``, ``obstacle_<n>``, ``distractor_<n>``,
+  ``stack_base_<n>``; ADR-0021 D-2), so arm, hand and finger contacts with them are unexpected
+  while target contacts with them are not;
 * ``TABLE`` / ``FLOOR`` - ``descriptor.table_geom`` / ``descriptor.floor_geom``.
 
 Policy. A contact is *unexpected* when its pair is one of
@@ -49,7 +53,7 @@ lookups at construction (``model`` is typed ``Any``); no mujoco import here.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
@@ -215,18 +219,56 @@ def _descendants(parent: NDArray[np.intp], roots: set[int]) -> set[int]:
     return out
 
 
+def _mark_other_objects(
+    model: Any,
+    desc: RobotDescriptor,
+    cls: NDArray[np.int64],
+    parent: NDArray[np.intp],
+    body_of: NDArray[np.int64],
+    robot_root: int,
+    names: Collection[str],
+) -> None:
+    """Set the geoms of the subtrees of ``names`` to ``OTHER_OBJECT`` (validated, in place)."""
+    reserved: set[int] = set()
+    for spec in desc.objects.values():
+        try:
+            reserved.add(int(model.body(spec.body).id))
+        except KeyError:
+            continue
+    for geom_name in (desc.table_geom, desc.floor_geom):
+        reserved.add(int(model.geom_bodyid[int(model.geom(geom_name).id)]))
+    rootid = np.asarray(model.body_rootid, dtype=np.int64)
+    for name in names:
+        try:
+            body = int(model.body(name).id)
+        except KeyError:
+            raise ValueError(f"other_object_bodies: no body {name!r} in the model") from None
+        if body == 0 or body in reserved or int(rootid[body]) == robot_root:
+            raise ValueError(f"other_object_bodies: {name!r} is the world, robot, object or table")
+        for b in _descendants(parent, {body}):
+            cls[body_of == b] = CLS_OTHER_OBJECT
+
+
 def classify_geoms(
-    model: Any, desc: RobotDescriptor, target_object: str | None = None
+    model: Any,
+    desc: RobotDescriptor,
+    target_object: str | None = None,
+    *,
+    other_object_bodies: Collection[str] = (),
 ) -> GeomClassification:
     """Classify every geom of ``model`` (see module docs).
 
     ``target_object`` is a key of ``desc.objects``; ``None`` treats every listed object as the
-    target (no ``OTHER_OBJECT`` class). Objects whose body is not in the compiled model (the
-    builder removes the inactive one) are skipped.
+    target. Objects whose body is not in the compiled model (the builder removes the inactive
+    one) are skipped. ``other_object_bodies`` names further bodies whose subtree geoms are
+    ``OTHER_OBJECT`` (scenario environment parts, ``ScenarioLayout.part_bodies``); they must exist
+    in the model and must not be a listed object, the robot or the table / floor body. The default
+    ``()`` is the legacy classification, unchanged.
 
     Raises:
         KeyError: ``target_object`` is not in ``desc.objects``.
-        ValueError / KeyError: a descriptor name is missing from the model.
+        ValueError / KeyError: a descriptor name is missing from the model; an
+            ``other_object_bodies`` entry is missing or names a robot / object / table body.
     """
     if target_object is not None and target_object not in desc.objects:
         raise KeyError(f"target_object {target_object!r} not in descriptor objects")
@@ -258,6 +300,8 @@ def classify_geoms(
             continue
         for b in _descendants(parent, {obj_body}):
             cls[body_of == b] = value
+    if other_object_bodies:
+        _mark_other_objects(model, desc, cls, parent, body_of, robot_root, other_object_bodies)
     for name, value in ((desc.table_geom, CLS_TABLE), (desc.floor_geom, CLS_FLOOR)):
         cls[int(model.geom(name).id)] = value
 

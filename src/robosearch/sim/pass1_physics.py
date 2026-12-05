@@ -84,6 +84,7 @@ from robosearch.sim._pass1.episode import (
 from robosearch.sim.base import PhysicsEngine
 from robosearch.sim.episode_ids import check_run_id, episode_id_for
 from robosearch.sim.sampler import sample
+from robosearch.sim.scenario import plan_scenario_episodes
 from robosearch.storage.catalog import Catalog
 from robosearch.storage.lake_paths import LakePaths
 from robosearch.storage.run_manifest import (
@@ -191,7 +192,17 @@ class Pass1Summary(BaseModel):
 
 # --------------------------------------------------------------------------------- planning
 def episode_jobs(config: Pass1Config) -> list[EpisodeJob]:
-    """All episodes of the corpus in index order (pure function of the config)."""
+    """All episodes of the corpus in index order (pure function of the config).
+
+    A scenario corpus (``scenario_mix`` set) is planned by
+    :func:`~robosearch.sim.scenario.plan_scenario_episodes` (ADR-0021 D-6); a legacy corpus
+    samples the DR spec exactly as before.
+    """
+    if config.scenario_mix is not None:
+        return [
+            EpisodeJob(index=p.index, episode_id=p.episode_id, seed=p.seed, params=dict(p.params))
+            for p in plan_scenario_episodes(config)
+        ]
     sampled = sample(config.sampler_spec(), config.n_episodes, config.run_seed, "sobol")
     return [
         EpisodeJob(

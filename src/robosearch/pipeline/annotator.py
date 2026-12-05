@@ -5,8 +5,10 @@ detects physics events, segments the episode (``sliding_2s``, optional ``sliding
 ``event_phase``) and builds, per segment, everything of a ``SegmentDocument`` except the vectors:
 events in the window and ``event_sequence_tokens``, the four SAX fields and ``segment_entropy``,
 the sensor statistics, the phase label, the flattened episode parameters and outcomes, the
-bilingual template captions (``CaptionFacts.from_segment(segment, events)``, so event magnitudes
-are narrated), ``mjcf_entities`` from the stored ``model.xml``, and the media pointers. The result
+bilingual template captions (``CaptionFacts.from_segment(segment, events, controller_params=...)``,
+so event magnitudes and, for Phase 6 scenario episodes, the material class and controller style
+are narrated), ``mjcf_entities`` from the stored ``model.xml`` (object bodies, surfaces, then the
+scenario environment bodies), and the media pointers. The result
 is one :class:`~robosearch.storage.annotation_store.AnnotationRecord` per episode, published
 atomically as ``episodes/<episode_id>/annotation.json`` (the data lake stays the source of truth,
 invariant 1; embeddings are INDEX-time, so there are no vectors in it).
@@ -30,14 +32,34 @@ episodes, a changed configuration (or a newly rendered episode) re-annotates the
 (claims, failures) lives in the stage manifest ``annotate-<run_id>-<config8>`` under the runs
 directory. ``JOINT_LIMIT_HIT`` is never emitted here: it needs joint limits from the MJCF, which
 the post-hoc detector does not parse (see ``pipeline.physics_events.JointLimits``).
+
+Release support (ADR-0021 addendum D-068): a scenario episode whose ``controller_params`` carry
+``place_height_m`` (world z of the bin floor, shelf board or stack top) is annotated with
+``support_height_m = place_height_m - table_top_z_m`` (the robot descriptor's table top, the
+surface every scenario target starts on), so a put-down on a raised support is not narrated as a
+drop. Episodes without the key (every legacy episode) take the legacy detector path; an episode
+whose robot descriptor cannot be loaded falls back to it with the note ``support_unknown``.
+
+Scene collapse (review P6-RV): a failure wording that names a collapse (``task_failures`` entries
+with ``requires_collapse``, today ``stack`` / ``drop``) needs to know whether the bases collapsed
+or the target fell from the gripper; both are ``drop`` for the outcome monitor. For such an
+episode only, the annotator reads the monitor's metrics from ``ground_truth.json``
+(``outcome.metrics``, catalog-free) and passes ``CaptionFacts.scene_collapse``: True iff the
+monitor recorded ``collapse_onset_sec`` earlier than every grasp-loss onset (``slip_onset_sec``,
+``drop_onset_sec``; a tie goes to the grasp loss, as in the monitor's classification). Without
+the collapse metrics (note ``outcome_metrics_unavailable`` when the file is unreadable) it falls
+back to the episode's events: a collapse iff no ``GRASP_LOSS`` and no ``OBJECT_DROP``. Every other
+episode (all legacy ones) never reads the file.
 """
 
 from __future__ import annotations
 
+import json
 import time as _time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Final, cast
 
 import numpy as np
@@ -88,7 +110,7 @@ from robosearch.pipeline.vlm_captioner import (
 from robosearch.providers.base import Captioner
 from robosearch.providers.factory import build_provider
 from robosearch.schemas.episode import EpisodeRecord
-from robosearch.schemas.events import TimedPhysicsEvent, render_event_sequence
+from robosearch.schemas.events import PhysicsEventType, TimedPhysicsEvent, render_event_sequence
 from robosearch.schemas.index import SCHEMA_VERSION
 from robosearch.schemas.segment import (
     CaptionSource,
@@ -111,7 +133,7 @@ from robosearch.storage.annotation_store import (
 from robosearch.storage.catalog import Catalog
 from robosearch.storage.lake_paths import LakePaths
 from robosearch.storage.run_manifest import default_worker_id
-from robosearch.storage.uri import exists
+from robosearch.storage.uri import exists, read_bytes
 from robosearch.storage.zarr_store import downsampled_time, open_telemetry
 
 __all__ = [
@@ -122,6 +144,10 @@ __all__ = [
     "annotate_episode",
     "annotate_run",
     "load_annotator_config",
+    "needs_scene_collapse",
+    "read_outcome_metrics",
+    "release_support_height_m",
+    "scene_collapse_from",
     "segment_id_of",
 ]
 
@@ -255,8 +281,12 @@ def _template_annotation(
     sax: SaxSegmentEncoding,
     events: Sequence[TimedPhysicsEvent],
     templates: CaptionTemplateConfig,
+    controller_params: Mapping[str, object] | None = None,
+    scene_collapse: bool | None = None,
 ) -> SegmentAnnotation:
-    """Build the annotation with its deterministic EN/JA template captions."""
+    """Build the annotation with its deterministic EN/JA template captions (``controller_params``
+    of the episode feed the scenario facts, ADR-0021 D-11; a legacy episode has none;
+    ``scene_collapse``: see "Scene collapse" in the module docstring)."""
     draft = SegmentAnnotation(
         segment_id=segment_id_of(ep_id, spec.segment_type, spec.ordinal),
         episode_id=ep_id,
@@ -277,9 +307,106 @@ def _template_annotation(
         sax_tokens_ee_vel=sax.sax_tokens_ee_vel,
     )
     probe = draft.to_document(_PROBE_URIS, placeholder_vectors())  # templates read no vectors
-    facts = CaptionFacts.from_segment(probe, list(events))
+    facts = CaptionFacts.from_segment(
+        probe, list(events), controller_params=controller_params, scene_collapse=scene_collapse
+    )
     en, ja = caption_pair(facts, config=templates)
     return draft.model_copy(update={"auto_caption_en": en, "auto_caption_ja": ja})
+
+
+@lru_cache(maxsize=16)
+def _table_top_z_m(robot_model: str) -> float:
+    """World z (m) of the table top of ``robot_model``'s scene (robot descriptor).
+
+    Imported lazily: only scenario place episodes need it, so a legacy annotate run never loads
+    the ``sim`` package (L2, below this layer).
+    """
+    from robosearch.sim.robot_descriptor import load_robot_descriptor
+
+    return float(load_robot_descriptor(robot_model).table_top_z_m)
+
+
+def release_support_height_m(ep: EpisodeRecord, notes: list[str] | None = None) -> float | None:
+    """``place_height_m - table_top_z_m`` for a scene-place scenario episode, else ``None``.
+
+    ``None`` (the legacy detector path) when ``controller_params`` has no finite numeric
+    ``place_height_m`` (every legacy episode, and scenario tasks without a raised support), or
+    when the robot descriptor is unavailable (note ``support_unknown``).
+    """
+    value = ep.controller_params.get("place_height_m")
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    place_height_m = float(value)
+    if not np.isfinite(place_height_m):
+        return None
+    try:
+        table_z_m = _table_top_z_m(ep.robot_model)
+    except (OSError, ValueError):
+        if notes is not None:
+            notes.append("support_unknown")
+        return None
+    return place_height_m - table_z_m
+
+
+_LOSS_TOKENS: Final[frozenset[PhysicsEventType]] = frozenset(
+    {PhysicsEventType.GRASP_LOSS, PhysicsEventType.OBJECT_DROP}
+)
+_LOSS_ONSET_KEYS: Final[tuple[str, ...]] = ("slip_onset_sec", "drop_onset_sec")
+_COLLAPSE_KEYS: Final[frozenset[str]] = frozenset({"collapse_onset_sec", "max_base_displacement_m"})
+
+
+def needs_scene_collapse(ep: EpisodeRecord, templates: CaptionTemplateConfig) -> bool:
+    """Whether ``ep``'s failure wording depends on the collapse fact (a ``requires_collapse``
+    entry of ``task_failures`` for its task type and failure mode)."""
+    per_task = templates.task_failures.get(ep.task_type)
+    entry = None if per_task is None else per_task.get(ep.failure_mode)
+    return entry is not None and entry.requires_collapse
+
+
+def read_outcome_metrics(
+    lake: LakePaths, episode_id: str, notes: list[str] | None = None
+) -> dict[str, object] | None:
+    """``outcome.metrics`` of the episode's ``ground_truth.json`` (the outcome monitor's onsets
+    and scene metrics), or ``None`` with the note ``outcome_metrics_unavailable`` when the file is
+    missing, unreadable or has no such mapping."""
+    try:
+        raw: object = json.loads(read_bytes(str(lake.ground_truth(episode_id))))
+        outcome = cast("dict[str, object]", raw).get("outcome") if isinstance(raw, dict) else None
+        metrics = (
+            cast("dict[str, object]", outcome).get("metrics") if isinstance(outcome, dict) else None
+        )
+    except (OSError, ValueError):
+        metrics = None
+    if not isinstance(metrics, dict):
+        if notes is not None:
+            notes.append("outcome_metrics_unavailable")
+        return None
+    return dict(cast("dict[str, object]", metrics))
+
+
+def _finite_sec(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    out = float(value)
+    return out if np.isfinite(out) else None
+
+
+def scene_collapse_from(
+    metrics: Mapping[str, object] | None, events: Sequence[TimedPhysicsEvent]
+) -> bool:
+    """The collapse fact of a ``drop`` failure ("Scene collapse" in the module docstring).
+
+    With the monitor's collapse metrics (``collapse_onset_sec`` / ``max_base_displacement_m``
+    present): True iff ``collapse_onset_sec`` is earlier than every grasp-loss onset. Otherwise
+    the event fallback: True iff no ``GRASP_LOSS`` and no ``OBJECT_DROP`` in ``events``.
+    """
+    if metrics is not None and _COLLAPSE_KEYS & set(metrics):
+        onset = _finite_sec(metrics.get("collapse_onset_sec"))
+        if onset is None:
+            return False
+        losses = [v for k in _LOSS_ONSET_KEYS if (v := _finite_sec(metrics.get(k))) is not None]
+        return not losses or onset < min(losses)
+    return not any(e.token in _LOSS_TOKENS for e in events)
 
 
 def annotate_episode(
@@ -311,14 +438,24 @@ def annotate_episode(
             f"T={time.shape[0]}"
         )
 
-    events = detect_episode_events(arrays, ctx.events)
+    notes: list[str] = []
+    support_m = release_support_height_m(ep, notes)
+    events = (  # a legacy episode takes exactly the pre-D-068 call
+        detect_episode_events(arrays, ctx.events)
+        if support_m is None
+        else detect_episode_events(arrays, ctx.events, support_height_m=support_m)
+    )
+    scene_collapse = (
+        scene_collapse_from(read_outcome_metrics(lake, eid, notes), events)
+        if needs_scene_collapse(ep, ctx.templates)
+        else None
+    )
     specs = [
         s
         for s in segment_episode(time, events, ctx.windowing, duration_sec=duration)
         if s.segment_type in ctx.config.segment_types
     ]
     signals: EpisodeSignals = build_signals(time, arrays["canonical"], ctx.config.stats)
-    notes: list[str] = []
     entities = read_entities(lake, eid, ctx.config.mjcf, notes)
     params = SegmentParams.from_episode(ep)
     atol = ctx.windowing.time_atol_sec
@@ -347,6 +484,8 @@ def annotate_episode(
                 sax,
                 in_window,
                 ctx.templates,
+                ep.controller_params,
+                scene_collapse,
             )
         )
         seg_events.append(in_window)
@@ -400,7 +539,7 @@ def _vlm_pass(
     )
     docs: list[SegmentDocument] = probe.to_placeholder_documents(lake)
     jobs = [
-        VlmJob(segment=doc, events=evs, rendered=has_video)
+        VlmJob(segment=doc, events=evs, rendered=has_video, controller_params=ep.controller_params)
         for doc, evs in zip(docs, seg_events, strict=True)
     ]
     keyframes = media if media is not None else LakeKeyframeMedia(lake, fps=ctx.vlm.fps)

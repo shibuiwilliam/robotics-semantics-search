@@ -4,6 +4,8 @@
 
 本稿ではこうしたロボティクスデータを **意味で検索できるようにする** 検索システム「RoboSearch」を実装検証として一から作った記録をまとめます。[MuJoCo](https://mujoco.org/) による合成データの生成から始めて、マルチモーダル・時系列のハイブリッド検索と用途ごとの Learning to Rank（LTR）とフィードバックによる再学習までを MacBook 1 台の上で動かしました。うまくいったことだけでなく、目標に届かなかった数字や途中でつまずいた点もそのまま書いています。
 
+ソースコードは GitHub で公開しています（[shibuiwilliam/robotics-semantics-search](https://github.com/shibuiwilliam/robotics-semantics-search)）。リポジトリの中身と動かし方は「[10. ソースコード](#10-ソースコード)」で紹介します。
+
 ---
 
 ## 目次
@@ -17,8 +19,9 @@
 7. [開発の進め方](#7-開発の進め方)
 8. [今後の課題](#8-今後の課題)
 9. [まとめ](#9-まとめ)
-10. [付録：用語集](#付録用語集)
-11. [参考 URL 集](#参考-url-集)
+10. [ソースコード](#10-ソースコード)
+11. [付録：用語集](#付録用語集)
+12. [参考 URL 集](#参考-url-集)
 
 ---
 
@@ -153,21 +156,23 @@ flowchart LR
 
 ### 3.1 全体アーキテクチャ
 
-システムは 6 つの層に分け、依存は上から下への一方向だけに限定しました。この制約は [import-linter](https://github.com/seddonym/import-linter) のルールとテストで機械的に守っています。
+システムは 6 つの層に分け、依存は上位の層（L6）から下位の層（L1）への一方向だけに限定しました。L2 のモジュールどうしも互いに依存しません。この制約は [import-linter](https://github.com/seddonym/import-linter) のルールとテストで機械的に守っています。
 
 ```mermaid
-flowchart TB
-    L6["L6 api/<br/>FastAPI・Web UI・動画/Zarr 配信・データセット出力・フィードバック受付"]
-    L5["L5 ltr/<br/>特徴量・特徴量ログ・ラベル・LightGBM 学習・評価・昇格ゲート"]
-    L4["L4 search/<br/>クエリルーター・多チャネル想起・RRF・DTW 再ランク・NMS・MMR"]
-    L3["L3 pipeline/<br/>セグメント分割・物理イベント・SAX・キャプション・埋め込み・索引投入"]
-    subgraph L2["L2 インフラ層（互いに独立）"]
+flowchart LR
+    L6["L6 api/<br/>FastAPI・Web UI<br/>動画/Zarr 配信<br/>データセット出力<br/>フィードバック受付"]
+    L5["L5 ltr/<br/>特徴量・特徴量ログ<br/>ラベル・LightGBM 学習<br/>評価・昇格ゲート"]
+    L4["L4 search/<br/>クエリルーター<br/>多チャネル想起・RRF<br/>DTW 再ランク<br/>NMS・MMR"]
+    L3["L3 pipeline/<br/>セグメント分割<br/>物理イベント・SAX<br/>キャプション・埋め込み<br/>索引投入"]
+    subgraph L2["L2 インフラ層"]
+        direction TB
         SIM["sim/<br/>MJCF 生成・2 パス生成"]
         STO["storage/<br/>Zarr・動画・カタログ"]
-        PRO["providers/<br/>モデル呼び出し・API ガード"]
+        PRO["providers/<br/>モデル呼び出し<br/>API ガード"]
         IDX["index/<br/>IndexBackend 実装"]
+        SIM ~~~ STO ~~~ PRO ~~~ IDX
     end
-    L1["L1 schemas/ + settings.py<br/>Pydantic の契約・特徴量定義 FEATURE_SPEC"]
+    L1["L1 schemas/<br/>+ settings.py<br/>Pydantic の契約<br/>特徴量定義<br/>FEATURE_SPEC"]
     L6 --> L5 --> L4 --> L3 --> L2 --> L1
 ```
 
@@ -907,6 +912,52 @@ Tier 2 のジャッジはテキストだけを見ていて Tier 1 の規則と�
 
 ---
 
+## 10. ソースコード
+
+本稿で紹介したシステムのソースコードは GitHub で公開しています。
+
+**https://github.com/shibuiwilliam/robotics-semantics-search**
+
+ライセンスは Apache License 2.0 です。ロボットのモデルは MuJoCo Menagerie をサブモジュールとして参照しています。各モデルのライセンスは Menagerie 側の表記に従ってください。
+
+### リポジトリの構成
+
+| パス | 内容 |
+| :--- | :--- |
+| `src/robosearch/` | 本体。`sim/`（データ生成）・`storage/`・`pipeline/`（アノテーション）・`index/`・`search/`・`ltr/`・`api/`（Web UI を含む）の層に分かれています |
+| `configs/` | シミュレーション条件・ベンチマーク用コーパス・検索パラメータ・日英の用語集・使うモデルの設定 |
+| `tests/` | ユニットテスト・シミュレーションのスモークテスト・検索バックエンドの契約テスト・ランキング評価 |
+| `docs/` | 計測値（`benchmarks.md`）・設計判断の記録（ADR 20 本）・各フェーズの結果 |
+| `CLAUDE.md` | 開発の仕様書。目標値・アーキテクチャ・守るべき不変条件・ゲートをまとめたもので、Claude Code への指示書も兼ねています |
+| `.claude/agents/` | 7.2 節で紹介したサブエージェント 13 種の定義 |
+| `vespa_app/`・`docker-compose.yml` | Phase 5 のスケールアウト用（任意） |
+| `blog/` | 本稿 |
+
+生成したデータとインデックス（`data/`）はリポジトリに含めていません。乱数のシードと設定が固定されているので手元で同じコーパスを作り直せます。
+
+### 動かし方
+
+Apple Silicon の macOS を想定しています。Docker と API キーは要りません。
+
+```bash
+git clone --recursive https://github.com/shibuiwilliam/robotics-semantics-search.git
+cd robotics-semantics-search
+brew install libomp ffmpeg
+uv sync --extra ml-local
+uv run pytest tests            # ネットワークを使わないテスト
+
+# 200 エピソードのコーパスを作って検索する
+uv run robosearch corpus build bench-small     # 生成と描画（約 1 分）
+uv run robosearch annotate --run-id bench-small
+uv run robosearch index --run-id bench-small --index-name bench-small
+uv run robosearch search "力覚スパイク直後に滑った" --index-name bench-small
+uv run robosearch serve --index-name bench-small   # http://127.0.0.1:8000/ui/
+```
+
+初回のインデックス作成では埋め込みモデルを Hugging Face から取得します。詳しい手順や各コマンドのオプションはリポジトリの README と `uv run robosearch --help` を見てください。
+
+---
+
 ## 付録：用語集
 
 | 用語 | 意味 |
@@ -930,6 +981,10 @@ Tier 2 のジャッジはテキストだけを見ていて Tier 1 の規則と�
 ---
 
 ## 参考 URL 集
+
+### 本稿のソースコード
+
+- RoboSearch（本稿のリポジトリ）: https://github.com/shibuiwilliam/robotics-semantics-search
 
 ### シミュレーションとロボットのモデル
 

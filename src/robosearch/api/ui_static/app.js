@@ -79,6 +79,11 @@
     feedbackEnabled: true, // false once the server says feedback is off
     feedbackNote: "",
     refusal: "",
+    usecases: new Map(), // preset name -> the preset of GET /v1/usecases
+    // the Results value before a preset wrote its top_k (restored on "none") and the value the
+    // preset wrote (a user edit after it is kept); both null while no preset value is shown
+    savedTopK: null,
+    presetTopK: null,
   };
 
   // ------------------------------------------------------------------------------- helpers
@@ -237,6 +242,61 @@
     state.entries.forEach(updateFeedbackButtons);
   }
 
+  // ------------------------------------------------------------------------------- use cases
+  // The preset selector (ADR-0021 D-10). "none" sends no `usecase`: today's search. Choosing a
+  // preset puts its top_k into the Results field (the field is always sent and, being given,
+  // wins over the preset); everything else the preset sets is applied by the server. Back on
+  // "none" the Results value from before the first preset returns, unless the user has edited
+  // the field since a preset wrote it.
+  async function loadUseCases() {
+    const select = byId("usecase");
+    const result = await requestJson(apiUrl("usecases"));
+    if (!result.ok || !Array.isArray(result.body.usecases)) {
+      select.title = "No presets: the server did not list any.";
+      return;
+    }
+    const options = [];
+    for (const preset of result.body.usecases) {
+      if (!preset || typeof preset.name !== "string") {
+        continue;
+      }
+      state.usecases.set(preset.name, preset);
+      const option = element("option", "", preset.name);
+      option.value = preset.name;
+      option.title = String(preset.description || "");
+      options.push(option);
+    }
+    select.append(...options);
+  }
+
+  function onUseCaseChange() {
+    const preset = state.usecases.get(byId("usecase").value);
+    const description = byId("usecase-description");
+    const field = byId("top-k");
+    if (state.presetTopK !== null && field.value !== state.presetTopK) {
+      state.savedTopK = null; // edited since the preset wrote it: the user's value stays
+      state.presetTopK = null;
+    }
+    if (!preset) {
+      description.textContent = "";
+      if (state.savedTopK !== null) {
+        field.value = state.savedTopK;
+      }
+      state.savedTopK = null;
+      state.presetTopK = null;
+      return;
+    }
+    description.textContent = String(preset.description || "");
+    const topK = Number(preset.top_k);
+    if (Number.isInteger(topK) && topK >= 1) {
+      if (state.savedTopK === null) {
+        state.savedTopK = field.value;
+      }
+      field.value = String(Math.min(topK, MAX_UI_TOP_K));
+      state.presetTopK = field.value;
+    }
+  }
+
   // ------------------------------------------------------------------------------- search
   function readFilters() {
     const ranges = new Map();
@@ -293,6 +353,10 @@
     if (profile) {
       body.profile = profile;
     }
+    const usecase = byId("usecase").value;
+    if (usecase) {
+      body.usecase = usecase;
+    }
     if (read.filters.length > 0) {
       body.filters = read.filters;
     }
@@ -330,6 +394,12 @@
       parts.push(`events: ${plan.event_query.tokens.join(" then ")}`);
     }
     const diagnostics = body.diagnostics || {};
+    const applied = (diagnostics.notes || []).find(
+      (note) => typeof note === "string" && note.startsWith("usecase applied: "),
+    );
+    if (applied) {
+      parts.push(applied);
+    }
     const failed = (diagnostics.legs || []).filter((leg) => leg.status === "failed");
     if (failed.length > 0) {
       parts.push(`failed recall legs: ${failed.map((leg) => leg.leg_id).join(", ")}`);
@@ -1005,8 +1075,10 @@
 
   // ------------------------------------------------------------------------------- start
   byId("search-form").addEventListener("submit", runSearch);
+  byId("usecase").addEventListener("change", onUseCaseChange);
   bindVideo();
   setInterval(tick, TICK_MS);
   renderFeedbackBanner();
   refreshHealth();
+  loadUseCases();
 })();

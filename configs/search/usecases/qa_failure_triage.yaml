@@ -1,0 +1,19 @@
+# Use-case preset (ADR-0021 D-9, D-10). Loaded and validated against schemas.usecase.UseCasePreset
+# by robosearch.search.usecases; `name` must equal the file stem. A field left null / empty is not
+# set by the preset: the request value, else today's default, applies (request > preset > default).
+name: qa_failure_triage
+description: >-
+  QA: triage failures by cause, one segment per episode.
+ranking_profile: null            # the router's choice
+default_filters:                 # merged below the query's filters, above the profile's
+  - {field: params.task_success, eq: false}
+top_k: 20
+mmr_lambda: null                 # the profile's
+max_per_episode: 1
+exclude_same_episode: true
+keep: []                         # keep / vary / outcome act only on /v1/similar (with a seed)
+vary: []
+outcome: null
+example_queries:
+  - {en: "failed shelf placements", ja: "棚への配置に失敗したケース"}
+  - {en: "collisions on a cluttered table", ja: "散らかったテーブルでの衝突"}

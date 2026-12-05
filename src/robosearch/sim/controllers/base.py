@@ -15,12 +15,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue
 
 from robosearch.schemas.episode import FailureMode
+from robosearch.sim.robot_descriptor import ObjectShape
 
 __all__ = [
     "NON_CONTROLLER_KEYS",
@@ -68,7 +69,10 @@ class ControllerParams(BaseModel):
     ctrl_noise_std: FiniteFloat = Field(default=0.0, ge=0.0, le=0.1)
     disturbance_force_n: FiniteFloat = Field(default=0.0, ge=0.0, le=200.0)
     duration_sec: FiniteFloat = Field(default=10.0, ge=4.0, le=30.0)
-    target_object: Literal["cylinder", "box"] = "cylinder"
+    # box / cylinder: the template bodies; sphere / capsule / ellipsoid only in scenario scenes
+    # (ADR-0021 D-1, D-3). The dumped value is what the catalog records, so the widening does not
+    # change any legacy episode.
+    target_object: ObjectShape = "cylinder"
     grasp_strength: FiniteFloat = Field(default=1.0, ge=0.0, le=1.0)  # 1 = fully closed command
     lift_speed_mps: FiniteFloat = Field(default=0.2, ge=0.02, le=1.0)
     approach_speed_mps: FiniteFloat = Field(default=0.3, ge=0.05, le=1.0)

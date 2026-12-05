@@ -338,7 +338,8 @@ def test_single_fault_negatives_break_exactly_one_condition(corpus: PlantedCorpu
     scenario = get_scenario("s1_heavy_box_drop")
     check = next(c for c in scenario.checks if c.single_fault)
     plan = intended_plan(scenario, check.patch)
-    assert len(plan.hard_filters) == 5
+    assert len(plan.hard_filters) == 6  # five parameter filters + the D-11 object_box filter
+    assert [f.eq for f in plan.hard_filters if f.field == "mjcf_entities"] == ["object_box"]
     faults: dict[str, set[str]] = {}
     for ref in ("S01E01", "S01E02", "S01E03", "S01E04", "S01E05"):
         doc = corpus.by_id[corpus.id_of_ref[f"{ref}:002"]]

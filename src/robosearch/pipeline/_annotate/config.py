@@ -9,6 +9,7 @@ the layout/schema versions. A record written under another identity is re-annota
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, cast
@@ -38,6 +39,7 @@ from robosearch.storage.run_manifest import config_sha256
 
 __all__ = [
     "DEFAULT_ANNOTATOR_CONFIG_PATH",
+    "DEFAULT_ENVIRONMENT_BODY_PATTERNS",
     "STATS_VERSION",
     "AnnotatorConfig",
     "MjcfConfig",
@@ -94,12 +96,44 @@ class VlmStageConfig(_Cfg):
     enabled: bool = False
 
 
+DEFAULT_ENVIRONMENT_BODY_PATTERNS: Final[tuple[str, ...]] = (
+    "bin",
+    "shelf_board",
+    "obstacle_[0-9]+",
+    "distractor_[0-9]+",
+    "stack_base_[0-9]+",
+)
+"""Body names of the Phase 6 scenario environment parts (ADR-0021 D-3, D-11)."""
+
+
 class MjcfConfig(_Cfg):
     """How ``mjcf_entities`` are read from the stored ``model.xml`` (the P2-S3 rule: the
-    manipulated object bodies, then the table)."""
+    manipulated object bodies, then the table; ADR-0021 D-11 appends the scenario environment
+    bodies).
+
+    ``environment_body_patterns`` are full-match regexes over ``<body name=...>``; matching
+    bodies are appended after the surfaces in document order. An empty tuple is exactly the
+    pre-Phase-6 rule; the default mirrors the shipped ``annotator.yaml``. No legacy scene has a
+    body matching the default patterns, so legacy entities are unchanged either way.
+    """
 
     object_body_prefix: str = Field(default="object_", min_length=1)
     surface_names: tuple[str, ...] = ("table_top",)
+    environment_body_patterns: tuple[str, ...] = DEFAULT_ENVIRONMENT_BODY_PATTERNS
+
+    @field_validator("environment_body_patterns")
+    @classmethod
+    def _compiles(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in v:
+            if not pattern:
+                raise ValueError("environment_body_patterns must not contain an empty pattern")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid environment body pattern {pattern!r}: {exc}") from exc
+        if len(set(v)) != len(v):
+            raise ValueError("environment_body_patterns must not contain duplicates")
+        return v
 
 
 class PointerConfig(_Cfg):

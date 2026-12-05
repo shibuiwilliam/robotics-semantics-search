@@ -1,0 +1,53 @@
+# Phase 6 corpus `bench-diverse-tiny` (ADR-0021 D-7): the CI-scale scenario corpus; builds in < 2 min
+# Pure data, loaded by robosearch.sim.corpus.load_corpus_config; the file name is the corpus name
+# and the Pass 1 run_id. `pass1` is a Pass1Config (scenario corpus: `scenario_mix` + `families`,
+# ADR-0021 D-6), `pass2` a Pass2Config (sim/pass2_render.py).
+# Rebuild: `robosearch corpus build bench-diverse-tiny` (idempotent, resumable); same config + same
+# platform => identical corpus fingerprint (pinned in tests/sim_smoke/test_diverse_tiny.py).
+# Changing anything but worker counts changes the corpus identity, and so does any edit of
+# configs/sim/scenarios/*.yaml or configs/sim/library/*.yaml (scenario_library_sha256).
+#
+# Coverage (D-7): every scenario (2 independent episodes each), every target shape (the
+# target_object sweep), every environment part (bin, shelf_board, obstacle_1 (n_obstacles 1..2),
+# distractor_1..2 (n_distractors 2..5), stack_base_1) and every family kind (twin and the four
+# sweeps on surface_friction, object_mass_kg, target_object, controller_style).
+# 14 (mix) + 2 + 3 + 3 + 5 + 3 (families) = 30 episodes, 3 rendered (10 %).
+name: bench-diverse-tiny
+description: "bench-diverse-tiny: 30 scenario episodes (3 rendered), every scenario, shape, part and family kind (CI)"
+
+pass1:
+  robot_models: [franka_panda, ur5e_2f85]
+  scenario_mix:
+    - {spec: configs/sim/scenarios/pick_and_place.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/lift_and_hold_with_disturbance.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/cluttered_pick.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/bin_place.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/shelf_place.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/stack.yaml, n_episodes: 2}
+    - {spec: configs/sim/scenarios/push_slide.yaml, n_episodes: 2}
+  families:
+    - {kind: twin, scenario: pick_and_place, n_bases: 1}
+    - {kind: sweep, scenario: push_slide, axis: surface_friction, values: [0.3, 0.7, 1.2], n_bases: 1}
+    - {kind: sweep, scenario: lift_and_hold_with_disturbance, axis: object_mass_kg, values: [0.08, 0.3, 1.0], n_bases: 1}
+    - {kind: sweep, scenario: pick_and_place, axis: target_object, values: [box, cylinder, sphere, capsule, ellipsoid], n_bases: 1}
+    - {kind: sweep, scenario: stack, axis: controller_style, values: [cautious, nominal, aggressive], n_bases: 1}
+  n_episodes: 30
+  run_seed: 6101        # pinned (D-7): differs from every earlier corpus seed
+  shard_size: 2
+  catalog_batch_size: 8
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    # 10% render budget (3 of 30 episodes; max_render of the CLI can only lower it)
+    render_fraction: 0.10
+    min_clean_fraction: 0.30
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 2
+    # workers: null -> min(max_workers, ROBOSEARCH_WORKERS)

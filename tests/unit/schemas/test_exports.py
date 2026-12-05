@@ -119,5 +119,22 @@ def test_new_names_present() -> None:
         "assignment_bucket",
         "experiment_id_of",
         "SEGMENT_ID_PATTERN",
+        # ADR-0021 (Phase 6): list-field filter, use-case presets, variation search
+        "ALL_FILTERABLE_FIELDS",
+        "LIST_FILTERABLE_FIELDS",
+        "ENTITY_NAME_PATTERN",
+        "USECASE_NAME_PATTERN",
+        "UseCaseName",
+        "FRICTION_BIN_EDGES",
+        "MASS_BIN_EDGES_KG",
+        "OBJECT_ENTITY_PREFIX",
+        "VariationAxis",
+        "OutcomeRelation",
+        "VariationRequest",
+        "ResultShaping",
+        "UseCaseExample",
+        "UseCasePreset",
+        "value_bin",
+        "object_entity",
     ):
         assert name in pkg.__all__, name

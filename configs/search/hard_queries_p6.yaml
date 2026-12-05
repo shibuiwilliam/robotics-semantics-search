@@ -1,0 +1,152 @@
+# Router HARD SET of Phase 6 (task P6-C2, ADR-0021 D-11): 60 queries (30 EN, 30 JA) over the
+# Phase 6 vocabulary (shapes, environment parts, new task types, topple / collapse, materials and
+# controller styles), mixed with numeric filters, negation and confusable words.
+#
+# Written BEFORE any Phase 6 router code (D-11: "C2 writes a 60-query hard set ... before any
+# router code; all 60 must pass; an expectation changed after implementation is recorded as an
+# erratum in that file"). Errata, if any, are listed in the `errata` block at the end; an expected
+# plan in `queries` is never edited silently.
+#
+# Expectation conventions: the bake-off conventions C1..C8 of configs/search/hard_queries.yaml
+# apply unchanged. Phase 6 adds (ADR-0021 D-11):
+# - P1 A shape word (box, cube, cylinder, sphere, capsule, ellipsoid and their EN / JA surfaces)
+#   gives `mjcf_entities eq object_<shape>` (cube -> object_box). Several shape words give ONE
+#   `in` filter over their entities (a scene holds exactly one `object_*` body).
+# - P2 An environment word gives its own `mjcf_entities` filter: bin -> `eq bin`, shelf ->
+#   `eq shelf_board`, obstacle -> `in [obstacle_1, obstacle_2]`; filters on `mjcf_entities` are
+#   ANDed.
+# - P3 A new task phrase gives `params.task_type eq <task>` (cluttered_pick, bin_place,
+#   shelf_place, stack, push_slide). Longest match wins: a task phrase consumes the shape or
+#   environment word inside it ("箱に入れる" is bin_place, not object_box; "cluttered table" is
+#   cluttered_pick).
+# - P4 Topple / collapse wording is the failure mode `drop` exactly like the existing drop entry
+#   (C3: `failure_mode = drop`, `task_success = false`, single-token OBJECT_DROP event).
+# - P5 Materials (metal, plastic, wooden, rubber) and controller styles (cautious, aggressive)
+#   are lexical only: no filter; they appear in `lexical_query`.
+# - P6 A negated mention gives no filter (C5; the existing negation handling).
+# - P7 Confusables never filter: a shape word glued into another word ("boxy", "cubed",
+#   "dropbox"), the bare kanji 球, "段ボール" (cardboard; never the ボール sphere surface),
+#   "slide" (not a push_slide surface), "push force" (the disturbance quantity), "hit an
+#   obstacle" (the collision failure, not the obstacle part).
+#
+# Per query (field aliases as in hard_queries.yaml, plus ENT = mjcf_entities):
+#   id, lang (en|ja), cat, text
+#   hard   expected hard_filters (always given; [] = none), compared exactly as a multiset
+#   ev     null | {t: [tokens], ordered: bool, gap: int}: expected event_query (always given)
+#   lex    English words that must appear in lexical_query (recall only; may be empty)
+# Scored by tests/unit/search/test_router_hard_set_p6.py: every query must match exactly.
+version: 1
+queries:
+  # ----------------------------------------------------------- G6-2 shape templates (EN)
+  - {id: p6-en-g01, lang: en, cat: shape, text: "pick up a box", hard: [{f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-en-g02, lang: en, cat: shape, text: "pick up a cylinder", hard: [{f: ENT, eq: object_cylinder}], ev: null, lex: [cylinder]}
+  - {id: p6-en-g03, lang: en, cat: shape, text: "pick up a sphere", hard: [{f: ENT, eq: object_sphere}], ev: null, lex: [sphere]}
+  - {id: p6-en-g04, lang: en, cat: shape, text: "pick up a capsule", hard: [{f: ENT, eq: object_capsule}], ev: null, lex: [capsule]}
+  - {id: p6-en-g05, lang: en, cat: shape, text: "pick up a ellipsoid", hard: [{f: ENT, eq: object_ellipsoid}], ev: null, lex: [ellipsoid]}
+  - {id: p6-en-g06, lang: en, cat: shape, text: "the box slipped", hard: [{f: ENT, eq: object_box}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [box, slip]}
+  - {id: p6-en-g07, lang: en, cat: shape, text: "the cylinder slipped", hard: [{f: ENT, eq: object_cylinder}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [cylinder]}
+  - {id: p6-en-g08, lang: en, cat: shape, text: "the sphere slipped", hard: [{f: ENT, eq: object_sphere}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [sphere]}
+  - {id: p6-en-g09, lang: en, cat: shape, text: "the capsule slipped", hard: [{f: ENT, eq: object_capsule}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [capsule]}
+  - {id: p6-en-g10, lang: en, cat: shape, text: "the ellipsoid slipped", hard: [{f: ENT, eq: object_ellipsoid}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [ellipsoid]}
+  # ----------------------------------------------------------- shapes (EN)
+  - {id: p6-en-s01, lang: en, cat: shape, text: "grasping a red ball", hard: [{f: ENT, eq: object_sphere}], ev: null, lex: [red, sphere]}
+  - {id: p6-en-s02, lang: en, cat: shape, text: "a cube or a cylinder being lifted", hard: [{f: ENT, in: [object_box, object_cylinder]}], ev: null, lex: [cube, cylinder]}
+  - {id: p6-en-s03, lang: en, cat: shape, text: "egg-shaped object dropped", hard: [{f: ENT, eq: object_ellipsoid}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [ellipsoid]}
+  # ----------------------------------------------------------- environment (EN)
+  - {id: p6-en-v01, lang: en, cat: environment, text: "the box fell off the shelf", hard: [{f: ENT, eq: object_box}, {f: ENT, eq: shelf_board}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [box, shelf]}
+  - {id: p6-en-v02, lang: en, cat: environment, text: "a box next to two obstacles", hard: [{f: ENT, eq: object_box}, {f: ENT, in: [obstacle_1, obstacle_2]}], ev: null, lex: [box, obstacle]}
+  # ----------------------------------------------------------- new tasks (EN)
+  - {id: p6-en-t01, lang: en, cat: task, text: "cluttered pick with the Franka", hard: [{f: TASK, eq: cluttered_pick}, {f: ROBOT, eq: franka_panda}], ev: null, lex: []}
+  - {id: p6-en-t02, lang: en, cat: task, text: "collisions on a cluttered table", hard: [{f: TASK, eq: cluttered_pick}, {f: FAIL, eq: collision}, {f: OK, eq: false}], ev: {t: [COLLISION_UNEXPECTED], ordered: true, gap: 0}, lex: [collision]}
+  - {id: p6-en-t03, lang: en, cat: task, text: "placing a capsule into a bin", hard: [{f: TASK, eq: bin_place}, {f: ENT, eq: object_capsule}], ev: null, lex: [capsule]}
+  - {id: p6-en-t04, lang: en, cat: task, text: "failed shelf placements", hard: [{f: TASK, eq: shelf_place}, {f: OK, eq: false}], ev: null, lex: []}
+  - {id: p6-en-t05, lang: en, cat: task, text: "UR5e stacking boxes", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: TASK, eq: stack}, {f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-en-t06, lang: en, cat: task, text: "Franka pushing a sphere on a low-friction table", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: push_slide}, {f: ENT, eq: object_sphere}, {f: F, lte: 0.5}], ev: null, lex: [sphere, table]}
+  # ----------------------------------------------------------- topple / collapse (EN)
+  - {id: p6-en-f01, lang: en, cat: topple, text: "the stack collapsed", hard: [{f: TASK, eq: stack}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [drop]}
+  - {id: p6-en-f02, lang: en, cat: topple, text: "the cylinder tipped over", hard: [{f: ENT, eq: object_cylinder}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [cylinder, drop]}
+  # ----------------------------------------------------------- materials / styles + numbers (EN)
+  - {id: p6-en-m01, lang: en, cat: material, text: "metal box with friction under 0.4", hard: [{f: ENT, eq: object_box}, {f: F, lte: 0.4}], ev: null, lex: [metal, box]}
+  - {id: p6-en-m02, lang: en, cat: style, text: "rubber ball with an aggressive controller", hard: [{f: ENT, eq: object_sphere}], ev: null, lex: [rubber, sphere, aggressive]}
+  # ----------------------------------------------------------- negation (EN)
+  - {id: p6-en-n01, lang: en, cat: negation, text: "a cube but not a sphere", hard: [{f: ENT, eq: object_box}], ev: null, lex: [cube]}
+  # ----------------------------------------------------------- confusables (EN)
+  - {id: p6-en-c01, lang: en, cat: confusable, text: "boxy gripper fingers", hard: [], ev: null, lex: [gripper]}
+  - {id: p6-en-c02, lang: en, cat: confusable, text: "cubed values exported to dropbox", hard: [], ev: null, lex: []}
+  - {id: p6-en-c03, lang: en, cat: confusable, text: "the box started to slide", hard: [{f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-en-c04, lang: en, cat: confusable, text: "push force above 10 N", hard: [{f: D, gte: 10.0}], ev: null, lex: []}
+  # ----------------------------------------------------------- G6-2 shape templates (JA)
+  - {id: p6-ja-g01, lang: ja, cat: shape, text: "箱をつかむ", hard: [{f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-ja-g02, lang: ja, cat: shape, text: "円柱をつかむ", hard: [{f: ENT, eq: object_cylinder}], ev: null, lex: [cylinder]}
+  - {id: p6-ja-g03, lang: ja, cat: shape, text: "球体をつかむ", hard: [{f: ENT, eq: object_sphere}], ev: null, lex: [sphere]}
+  - {id: p6-ja-g04, lang: ja, cat: shape, text: "カプセルをつかむ", hard: [{f: ENT, eq: object_capsule}], ev: null, lex: [capsule]}
+  - {id: p6-ja-g05, lang: ja, cat: shape, text: "楕円体をつかむ", hard: [{f: ENT, eq: object_ellipsoid}], ev: null, lex: [ellipsoid]}
+  - {id: p6-ja-g06, lang: ja, cat: shape, text: "箱が滑った", hard: [{f: ENT, eq: object_box}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [box]}
+  - {id: p6-ja-g07, lang: ja, cat: shape, text: "円柱が滑った", hard: [{f: ENT, eq: object_cylinder}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [cylinder]}
+  - {id: p6-ja-g08, lang: ja, cat: shape, text: "球体が滑った", hard: [{f: ENT, eq: object_sphere}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [sphere]}
+  - {id: p6-ja-g09, lang: ja, cat: shape, text: "カプセルが滑った", hard: [{f: ENT, eq: object_capsule}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [capsule]}
+  - {id: p6-ja-g10, lang: ja, cat: shape, text: "楕円体が滑った", hard: [{f: ENT, eq: object_ellipsoid}, {f: FAIL, eq: slip}, {f: OK, eq: false}], ev: {t: [TANGENTIAL_SLIP], ordered: true, gap: 0}, lex: [ellipsoid]}
+  # ----------------------------------------------------------- shapes + numbers (JA)
+  - {id: p6-ja-s01, lang: ja, cat: numeric, text: "摩擦0.3以下で質量1kg以上の円柱を持ち上げる", hard: [{f: F, lte: 0.3}, {f: M, gte: 1.0}, {f: ENT, eq: object_cylinder}], ev: null, lex: [cylinder]}
+  - {id: p6-ja-s02, lang: ja, cat: shape, text: "ボールと立方体", hard: [{f: ENT, in: [object_box, object_sphere]}], ev: null, lex: [sphere, cube]}
+  # ----------------------------------------------------------- environment (JA)
+  - {id: p6-ja-v01, lang: ja, cat: environment, text: "ビンの横に置いた箱", hard: [{f: ENT, eq: bin}, {f: ENT, eq: object_box}], ev: null, lex: [bin, box]}
+  - {id: p6-ja-v02, lang: ja, cat: environment, text: "障害物のあるシーンで円柱をつかむ", hard: [{f: ENT, in: [obstacle_1, obstacle_2]}, {f: ENT, eq: object_cylinder}], ev: null, lex: [obstacle, cylinder]}
+  # ----------------------------------------------------------- new tasks (JA)
+  - {id: p6-ja-t01, lang: ja, cat: task, text: "散らかったテーブルで円柱をつかむ", hard: [{f: TASK, eq: cluttered_pick}, {f: ENT, eq: object_cylinder}], ev: null, lex: [cylinder]}
+  - {id: p6-ja-t02, lang: ja, cat: task, text: "カプセルをビンに入れる", hard: [{f: TASK, eq: bin_place}, {f: ENT, eq: object_capsule}], ev: null, lex: [capsule]}
+  - {id: p6-ja-t03, lang: ja, cat: task, text: "棚への配置に失敗したケース", hard: [{f: TASK, eq: shelf_place}, {f: OK, eq: false}], ev: null, lex: []}
+  - {id: p6-ja-t04, lang: ja, cat: task, text: "UR5eで箱を積む", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: TASK, eq: stack}, {f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-ja-t05, lang: ja, cat: task, text: "Frankaで押して滑らせる", hard: [{f: ROBOT, eq: franka_panda}, {f: TASK, eq: push_slide}], ev: null, lex: []}
+  - {id: p6-ja-t06, lang: ja, cat: task, text: "低摩擦のテーブルでFrankaが球体を押す", hard: [{f: F, lte: 0.5}, {f: ROBOT, eq: franka_panda}, {f: ENT, eq: object_sphere}, {f: TASK, eq: push_slide}], ev: null, lex: [sphere, table]}
+  # ----------------------------------------------------------- topple / collapse (JA)
+  - {id: p6-ja-f01, lang: ja, cat: topple, text: "積み上げが崩れた", hard: [{f: TASK, eq: stack}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [drop]}
+  - {id: p6-ja-f02, lang: ja, cat: topple, text: "押した物体が転倒した", hard: [{f: TASK, eq: push_slide}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [drop]}
+  # ----------------------------------------------------------- materials / styles + numbers (JA)
+  - {id: p6-ja-m01, lang: ja, cat: material, text: "金属製の円柱で摩擦が0.4以下", hard: [{f: ENT, eq: object_cylinder}, {f: F, lte: 0.4}], ev: null, lex: [metal, cylinder]}
+  - {id: p6-ja-m02, lang: ja, cat: style, text: "慎重な制御でゴム製のボールをつかむ", hard: [{f: ENT, eq: object_sphere}], ev: null, lex: [cautious, rubber, sphere]}
+  # ----------------------------------------------------------- negation (JA)
+  - {id: p6-ja-n01, lang: ja, cat: negation, text: "障害物なしで箱をつかむ", hard: [{f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-ja-n02, lang: ja, cat: negation, text: "球体ではない物体をつかむ", hard: [], ev: null, lex: []}
+  - {id: p6-ja-n03, lang: ja, cat: negation, text: "積み上げ以外のタスク", hard: [], ev: null, lex: []}
+  # ----------------------------------------------------------- confusables (JA)
+  - {id: p6-ja-c01, lang: ja, cat: confusable, text: "箱に入れる", hard: [{f: TASK, eq: bin_place}], ev: null, lex: []}
+  - {id: p6-ja-c02, lang: ja, cat: confusable, text: "段ボール箱を持ち上げる", hard: [{f: ENT, eq: object_box}], ev: null, lex: [box]}
+  - {id: p6-ja-c03, lang: ja, cat: confusable, text: "球を投げる", hard: [], ev: null, lex: []}
+# Review additions (task P6-RV, after the independent review of P6-C2). Appended, never merged into
+# `queries` (whose 60 entries stay exactly the D-11 set written before the router code). Same
+# conventions and scoring; one more confusable rule:
+# - P8 "push" next to force / disturbance wording ("押す力", "外乱で押して", "pushing force",
+#   "pushed by a disturbance", "push disturbance") is the disturbance or the contact force exactly
+#   as before Phase 6: no push_slide filter. Compound words that contain a shape, part or task word
+#   ("ball bearing", "ボールねじ", "shelf life", "rack and pinion", "stack overflow") never filter.
+additions:
+  # ----------------------------------------------------------- push wording (EN)
+  - {id: p6-en-r01, lang: en, cat: confusable, text: "pushing disturbance", hard: [], ev: null, lex: [pushing, disturbance]}
+  - {id: p6-en-r02, lang: en, cat: confusable, text: "robot pushed by a disturbance", hard: [], ev: null, lex: [pushed, disturbance]}
+  - {id: p6-en-r03, lang: en, cat: confusable, text: "the arm was pushed by an external force", hard: [], ev: null, lex: [arm, disturbance]}
+  - {id: p6-en-r04, lang: en, cat: confusable, text: "push disturbance above 5 N", hard: [{f: D, gte: 5.0}], ev: null, lex: []}
+  - {id: p6-en-r05, lang: en, cat: confusable, text: "pushing force above 10 N", hard: [{f: PF, gte: 10.0}], ev: null, lex: []}
+  - {id: p6-en-r06, lang: en, cat: confusable, text: "a pushing disturbance knocked the box over", hard: [{f: ENT, eq: object_box}], ev: null, lex: [disturbance, box]}
+  - {id: p6-en-r07, lang: en, cat: task, text: "push the box across the table", hard: [{f: TASK, eq: push_slide}, {f: ENT, eq: object_box}], ev: null, lex: [box, table]}
+  - {id: p6-en-r08, lang: en, cat: task, text: "push_slide episodes with the UR5e", hard: [{f: TASK, eq: push_slide}, {f: ROBOT, eq: ur5e_2f85}], ev: null, lex: []}
+  # ----------------------------------------------------------- compounds (EN)
+  - {id: p6-en-r09, lang: en, cat: confusable, text: "ball bearing wear", hard: [], ev: null, lex: [bearing]}
+  - {id: p6-en-r10, lang: en, cat: confusable, text: "shelf life of the gripper pads", hard: [], ev: null, lex: [life, gripper]}
+  - {id: p6-en-r11, lang: en, cat: confusable, text: "rack and pinion drive", hard: [], ev: null, lex: [pinion]}
+  - {id: p6-en-r12, lang: en, cat: confusable, text: "stack overflow in the solver", hard: [], ev: null, lex: [overflow]}
+  # ----------------------------------------------------------- push wording (JA)
+  - {id: p6-ja-r01, lang: ja, cat: confusable, text: "押す力が10N以上", hard: [{f: PF, gte: 10.0}], ev: null, lex: []}
+  - {id: p6-ja-r02, lang: ja, cat: confusable, text: "外乱で押して落とした", hard: [{f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [drop, disturbance]}
+  - {id: p6-ja-r03, lang: ja, cat: confusable, text: "外乱で押した", hard: [], ev: null, lex: [disturbance]}
+  - {id: p6-ja-r04, lang: ja, cat: confusable, text: "押した力が20N以上", hard: [{f: PF, gte: 20.0}], ev: null, lex: []}
+  - {id: p6-ja-r05, lang: ja, cat: confusable, text: "外力で押して箱が倒れた", hard: [{f: ENT, eq: object_box}, {f: FAIL, eq: drop}, {f: OK, eq: false}], ev: {t: [OBJECT_DROP], ordered: true, gap: 0}, lex: [box, disturbance]}
+  - {id: p6-ja-r06, lang: ja, cat: confusable, text: "押す外乱", hard: [], ev: null, lex: [disturbance]}
+  - {id: p6-ja-r07, lang: ja, cat: task, text: "押して滑らせる", hard: [{f: TASK, eq: push_slide}], ev: null, lex: []}
+  - {id: p6-ja-r08, lang: ja, cat: task, text: "UR5eで円柱を押す", hard: [{f: ROBOT, eq: ur5e_2f85}, {f: ENT, eq: object_cylinder}, {f: TASK, eq: push_slide}], ev: null, lex: [cylinder]}
+  # ----------------------------------------------------------- compounds (JA)
+  - {id: p6-ja-r09, lang: ja, cat: confusable, text: "ボールねじの摩耗", hard: [], ev: null, lex: [screw]}
+  - {id: p6-ja-r10, lang: ja, cat: confusable, text: "ボールネジ", hard: [], ev: null, lex: [screw]}
+  - {id: p6-ja-r11, lang: ja, cat: confusable, text: "ボールベアリング", hard: [], ev: null, lex: [bearing]}
+  - {id: p6-ja-r12, lang: ja, cat: confusable, text: "ボールジョイントの関節", hard: [], ev: null, lex: [joint]}
+errata: {}
