@@ -49,7 +49,7 @@ Two corpora are defined under `configs/sim/`. Both are deterministic: the same c
 | `bench-diverse-tiny` | 30 | 3 | 6101 | 14 independent episodes (2 per scenario) and 16 family members (derived from the ADR-0021 D-7 mix) |
 | `bench-diverse` | 6,000 | 600 | 6001 | 4,880 independent episodes and 1,120 family members in 320 families |
 
-Run the corpus build, the annotation and the indexing in that order. The heavy-job lock (`scripts/heavy_lock.py`, see [README](../README.md)) applies to each step, as in [benchmarks.md](benchmarks.md).
+Run the corpus build, the annotation and the indexing in that order. The heavy-job lock (`scripts/heavy_lock.py`, see [DEVELOPMENT.md](../DEVELOPMENT.md#heavy-jobs)) applies to each step, as in [benchmarks.md](benchmarks.md).
 
 ```bash
 # 30-episode smoke corpus
@@ -261,4 +261,4 @@ These come from the ADR-0021 addenda and from the backlog (`docs/plans/backlog.m
 - [ADR-0021](decisions/0021-lean-scenarios-and-use-case-search.md): the decision, its addenda and the G6 checklist (D-12).
 - [Spec §4.7](spec/phase6-scenarios.md): the design summary.
 - [benchmarks.md](benchmarks.md#phase-6-bench-diverse): the measured build, annotation, index and latency numbers.
-- [README](../README.md): status, commands and the documentation map.
+- [README](../README.md): overview, quickstart and status; [DEVELOPMENT.md](../DEVELOPMENT.md): developer guide and the documentation map.

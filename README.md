@@ -1,101 +1,125 @@
 # RoboSearch
 
-RoboSearch generates synthetic robot-manipulation episodes with MuJoCo (500 Hz telemetry plus 30 fps multi-view video), annotates them with deterministic physics facts, and searches them with hybrid retrieval (parameter filters, BM25F, vector search and exact time-series DTW), reranked by one requirement-specific LightGBM Learning-to-Rank model per use-case profile. It is developed and run primarily on a MacBook (Apple Silicon, macOS).
+English | [日本語](README.ja.md)
+
+**Semantic search over robot simulation data.** RoboSearch generates robot-manipulation episodes with MuJoCo, labels them automatically from the physics, and lets you search them with natural language, physical conditions, event sequences and waveform shapes. Results are ranked differently for each use case: debugging a controller, curating training data, or finding a matching simulation setup.
+
+It runs on a MacBook (Apple Silicon). No GPU, no Docker and no API key are needed.
+
+![Search results for a Japanese event query in the web UI](blog/en.imgs/ui-search-ja-event.png)
+
+*The web UI answering 「力覚スパイク直後に滑った」 ("slipped right after a force spike"): the router picked the `sensor_anomaly_debug` profile and the event condition `FORCE_SPIKE_Z then TANGENTIAL_SLIP`.*
+
+## What you can search for
+
+| You ask | RoboSearch uses |
+| :--- | :--- |
+| "a UR5e drops a cylinder", 「UR5eが円柱を落とす」 | parameter filters (robot, object shape, outcome) plus text and video embeddings |
+| "slipped right after a force spike" | the physics-event sequence (`FORCE_SPIKE_Z` then `TANGENTIAL_SLIP`) |
+| "failed shelf placements" with the `qa_failure_triage` preset | a use-case preset: profile, filters and per-episode result cap |
+| segments similar to this one, but on the other robot | keep/vary search over variation families |
+| this force waveform | three-step time-series search: symbolic tokens, waveform vectors, then exact Subsequence DTW |
+
+Queries can be in English or Japanese.
+
+## How it works
+
+1. **Generate.** MuJoCo simulates scripted Franka Panda and UR5e manipulation with randomized objects, materials, friction, controllers and disturbances. Telemetry is recorded at 500 Hz; a subset of episodes is rendered from a wrist camera and a third-person camera (RGB, depth, segmentation).
+2. **Annotate.** Physics events (contact, slip, drop, force spike, ...), phases, waveform tokens and bilingual captions are derived from the simulator's ground truth. No human labeling.
+3. **Index.** Each segment gets text, video and motion embeddings plus full-text and filter fields.
+4. **Search and rank.** Filters, full text, vectors and time-series matching are fused, then reranked per use case (Learning to Rank with LightGBM).
+
+![The six layers of RoboSearch](blog/en.imgs/diagram-layers.png)
+
+## Quickstart
+
+Requirements: macOS on Apple Silicon, [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone --recursive https://github.com/shibuiwilliam/robotics-semantics-search.git
+cd robotics-semantics-search
+brew install libomp ffmpeg
+uv sync --extra ml-local
+```
+
+Build a small corpus (200 episodes, about a minute), index it and search:
+
+```bash
+uv run robosearch corpus build bench-small
+uv run robosearch annotate --run-id bench-small
+uv run robosearch index --run-id bench-small --index-name bench-small
+uv run robosearch search "gripper collides with the table" --index-name bench-small
+uv run robosearch serve --index-name bench-small     # web UI at http://127.0.0.1:8000/ui/
+```
+
+The first `index` run downloads the two embedding models from Hugging Face. Generated data goes to `./data` (change it with `--data-dir` or `ROBOSEARCH_DATA_DIR`).
+
+Run `uv run robosearch --help` for all commands, and `uv run robosearch <command> --help` for their options.
+
+## Search options
+
+```bash
+# choose a ranking profile
+uv run robosearch search "oscillation while holding" --index-name bench-small --profile sensor_anomaly_debug
+
+# a use-case preset, and at most one result per episode
+uv run robosearch search "failed shelf placements" --index-name <index> --usecase qa_failure_triage --max-per-episode 1
+
+# segments similar to a given one, keeping the robot and task, varying the object
+uv run robosearch similar "<segment_id>" --index-name <index> --keep robot_model,task_type --vary object
+```
+
+**Ranking profiles**
+
+| Profile | For |
+| :--- | :--- |
+| `scene_discovery` | finding scenes and failure visuals by text or video |
+| `sensor_anomaly_debug` | force spikes, oscillation, slips and instability |
+| `training_data_mining` | clean, diverse, successful episodes for imitation learning |
+| `sim_config_match` | episodes with the same or similar physical parameters |
+
+**Use-case presets:** `qa_failure_triage`, `controller_debug`, `dataset_curation`, `sim_to_real_match`, `scene_browse` and `device_recall`. Presets need a scenario corpus such as `bench-diverse-tiny`; see [docs/phase6-scenarios.md](docs/phase6-scenarios.md).
+
+In the web UI you can play the matching interval of the video, view the telemetry of a result, and export the results as Parquet, HDF5 or a LeRobot v3.0-style dataset.
+
+![Telemetry viewer](blog/en.imgs/ui-telemetry-viewer.png)
+
+## Dataset
+
+The generated corpora are published on Hugging Face: [cvusk/robotics-semantic-search](https://huggingface.co/datasets/cvusk/robotics-semantic-search) (CC BY 4.0).
+
+- 6 corpora: `bench-small`, `bench-medium`, `bench-gate`, `bench-gate2`, `bench-diverse` and `video-500`.
+- 10,100 episodes, 1,460 of them rendered; about 35 GB in total.
+- An episode catalog and 218,324 segments as Parquet. The segments carry bilingual captions, physics events, SAX tokens and embedding vectors.
+- Raw episodes, one zip per episode: Zarr telemetry, MP4 video, depth and segmentation, the MJCF snapshot and ground truth.
+
+```python
+from datasets import load_dataset
+
+segments = load_dataset("cvusk/robotics-semantic-search", "segments", split="train")
+```
+
+The MuJoCo Menagerie robot models in the MJCF snapshots keep their own licenses (Apache-2.0, BSD-3-Clause, BSD-2-Clause); the license texts are included in the dataset. Every corpus can also be regenerated from the configs in this repository.
 
 ## Status
 
-Phases 0 to 2 are **complete** (gates G0, G1 and G2 passed on 2026-11-28): contracts and tooling, two-pass data generation with the data lake, and annotation with local hybrid search. Phases 3 and 4 (exact time-series reranking, Learning to Rank and the feedback loop) are implemented. **Gate G3 is closed** (2026-12-04, with a valid latency measurement). **Gate G4 is passed** (2026-12-04, second iteration); `sensor_anomaly_debug` serves a model and the other profiles serve the RRF order. Phase 5 (optional scale-out) is described below. Phase 6 (scenario diversity and use-case search) is **complete**: gate G6 passed on 2026-12-05 (a deterministic checklist, ADR-0021), and no served model changed; the guide is [docs/phase6-scenarios.md](docs/phase6-scenarios.md). The live task board, gates and progress log are in [PLAN.md](PLAN.md); measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
+This is a proof of concept, and all development phases (0 to 6) are complete:
 
-## Quickstart (works today)
+- **Phases 0 to 2:** data generation, annotation and hybrid search.
+- **Phase 3:** time-series reranking and Learning to Rank.
+- **Phase 4:** the feedback loop.
+- **Phase 5:** optional scale-out (Vespa, S3, ClickHouse, Dagster, MJX), closed with a reduced scope. Vespa serving is not wired, and MJX has never run on a GPU.
+- **Phase 6:** scenario diversity and use-case search.
 
-Prerequisites: [Homebrew](https://brew.sh) and [uv](https://docs.astral.sh/uv/). The Python version is pinned in `.python-version` (3.12); `uv` provisions it.
+The `sensor_anomaly_debug` profile serves its trained model; the other three profiles use rank fusion (RRF). Measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
 
-```bash
-brew install libomp ffmpeg       # LightGBM needs OpenMP on macOS; ffmpeg for video
-uv sync --extra ml-local         # core + local ML extras; no Docker, no API key
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
-uv run pyright
-uv run lint-imports              # layer contracts (CLAUDE.md section 3.1)
-uv run pytest tests
-```
+## Learn more
 
-The default test run is hermetic: no network, no API calls and no Docker. Tests marked `api`, `gpu`, `vespa`, `s3`, `clickhouse`, `mjx` or `models` are excluded by default (see `pyproject.toml`).
+- [DEVELOPMENT.md](DEVELOPMENT.md): the developer guide (setup, tests, architecture, workflow and documentation map).
+- [docs/phase6-scenarios.md](docs/phase6-scenarios.md): scenarios, use-case presets and variation search.
+- [docs/phase3-ltr.md](docs/phase3-ltr.md) and [docs/phase4-feedback.md](docs/phase4-feedback.md): ranking, the API and the web UI.
+- [blog/blog.en.md](blog/blog.en.md): a long article on the design, results and how the project was developed. A Japanese version is [blog/blog.ja.md](blog/blog.ja.md).
 
-Do not use `uv sync --all-extras` on macOS; the `gpu` extra is Linux/CUDA only (CLAUDE.md section 6).
+## License
 
-Developer tools:
-
-```bash
-uv run robosearch --help                           # list commands and global options
-uv run robosearch doctor                           # read-only environment report
-uv run robosearch status                           # run summary under the data dir
-uv run robosearch version
-uv run python scripts/heavy_lock.py -- <command>   # run any heavy job under the machine-wide lock
-python3 scripts/plan_status.py                     # task board dashboard and ready queue
-```
-
-The heavy-job lock file is `~/.cache/robosearch/heavy.lock` by default (`$XDG_CACHE_HOME` is honored); override it with `ROBOSEARCH_HEAVY_LOCK`.
-
-## Pipeline stages
-
-Run `uv run robosearch <command> --help` for the options of each command.
-
-- `pass1`, `pass2`: physics rollouts to Zarr telemetry, then selective RGB, depth and segmentation rendering
-- `annotate`, `index`: physics events, SAX tokens and captions, then embeddings and the search index
-- `search`, `serve`: hybrid search from the terminal, and the API with the web UI on 127.0.0.1
-- `train`, `eval`: per-profile LightGBM LambdaMART training and ranking evaluation
-- `simulate`, `retrain`, `promote`: feedback sessions, candidate training and the promotion gate
-
-## Phase 6: scenarios and use-case search
-
-Phase 6 adds seven task scenarios, five object shapes, environment parts, variation families, six use-case presets and keep/vary search. Without `--usecase`, search behaves as before. The guide is [docs/phase6-scenarios.md](docs/phase6-scenarios.md).
-
-```bash
-uv run python scripts/heavy_lock.py -- uv run robosearch corpus build bench-diverse-tiny
-uv run python scripts/heavy_lock.py -- uv run robosearch annotate --run-id bench-diverse-tiny
-uv run python scripts/heavy_lock.py -- uv run robosearch index --run-id bench-diverse-tiny --index-name bench-diverse-tiny
-uv run robosearch search "failed shelf placements" --index-name bench-diverse-tiny --usecase qa_failure_triage
-uv run robosearch search "pick up a capsule" --index-name bench-diverse-tiny  # a shape word becomes an exact mjcf_entities filter
-uv run robosearch similar "<segment_id>" --index-name bench-diverse-tiny --keep robot_model,task_type --vary object
-```
-
-Presets: `qa_failure_triage`, `controller_debug`, `dataset_curation`, `sim_to_real_match`, `scene_browse` and `device_recall` (`GET /v1/usecases` lists them). `--max-per-episode` and `--exclude-same-episode` shape the displayed results.
-
-## Local-first by default
-
-The default is local-first: no Docker, no network and no API key are needed for development or the planned local runs (CLAUDE.md sections 2.1 and 2.2). Calls to cloud LLM APIs are opt-in, allowlisted and budgeted (CLAUDE.md section 2.2). An API call needs all of the following:
-
-- opt-in: `--allow-api` or `ROBOSEARCH_ALLOW_API=1`;
-- an API-tier task in `configs/providers.yaml` (the shipped file uses only the `local` and `mock` tiers);
-- current prices for the model filled in `configs/api_prices.yaml`. The file ships empty on purpose: nothing in the repository invents a vendor price, and a call without a price is refused;
-- an API key from the environment or the gitignored `.env`, and a budget: the task's `budget_usd` is capped by `ROBOSEARCH_API_BUDGET_USD` (default $5).
-
-Index embeddings (`text_embed`, `video_embed`, `ts_embed`) can never use the API tier.
-
-## Optional scale-out
-
-Phase 5 adds optional backends and services: a Vespa index backend, an S3-compatible data lake, a ClickHouse mirror of the serving logs, Dagster scheduling of the pipeline stages and an MJX Pass 1 backend (CPU JAX, Franka box scenes only). None of them is needed by the default setup, and no Docker is needed unless you start a compose profile. Vespa serving is not wired (`search` and `serve` use the local index), gate G3 is closed (2026-12-04), gate G4 is passed (2026-12-04), and `sensor_anomaly_debug` serves a model while the other profiles serve RRF. GPU acceptance of MJX was dropped (no CUDA host), so it has never run on a GPU. The setup, commands, limitations and status are in [docs/phase5-scaleout.md](docs/phase5-scaleout.md).
-
-## Documentation map
-
-| Document | What it contains |
-| :--- | :--- |
-| [CLAUDE.md](CLAUDE.md) | Engineering spec entry point: targets, local-first rules, layers, invariants, harness, commands |
-| [docs/spec/](docs/spec/README.md) | Detailed spec split from CLAUDE.md (same section numbers): data model and generation, retrieval and LTR, Phase 6 scenarios, repository and dependencies, build blueprint and gates, harness details, measured capacity, deviations |
-| [PLAN.md](PLAN.md) | Plan hub: dashboard, roadmap, ADR registry |
-| [docs/plans/](docs/plans/README.md) | Task boards per phase, decisions, risks, progress logs |
-| [IDEATION.md](IDEATION.md) | Background and rationale (CLAUDE.md is authoritative where they differ, section 12) |
-| [docs/decisions/README.md](docs/decisions/README.md) | Architecture decision records (ADRs) and how to write them |
-| [docs/decisions/0001-reranker-injection.md](docs/decisions/0001-reranker-injection.md) | ADR-0001: Reranker injection (L4 defines the Protocol, L5 implements, L6 wires) |
-| [docs/decisions/0010-recall-request-and-candidate-contract.md](docs/decisions/0010-recall-request-and-candidate-contract.md) | ADR-0010: RecallRequest, QueryVectorKey and the candidate/log contract |
-| [tests/fixtures/README.md](tests/fixtures/README.md) | Contract fixtures: what is real, what dangles, how they are generated and checked |
-| [.claude/agents/](.claude/agents/) | Roster of 13 subagent definitions for the development workflow |
-| [docs/benchmarks.md](docs/benchmarks.md) | Measured capacity, throughput, latency and ranking numbers |
-| [docs/phase3-ltr.md](docs/phase3-ltr.md) | Phase 3: reranking and Learning to Rank results |
-| [docs/phase4-feedback.md](docs/phase4-feedback.md) | Phase 4: feedback loop and promotion gate results |
-| [docs/phase4-iteration-2.md](docs/phase4-iteration-2.md) | Why gate G4 failed and the options for a second iteration |
-| [docs/phase5-scaleout.md](docs/phase5-scaleout.md) | Phase 5: optional scale-out guide and limitations |
-| [docs/phase6-scenarios.md](docs/phase6-scenarios.md) | Phase 6: scenarios, shapes, variation families, use-case presets, keep and vary search, G6 results and limitations |
-
-License: see [LICENSE](LICENSE).
+The code is under the Apache License 2.0 ([LICENSE](LICENSE)). The dataset is under CC BY 4.0. MuJoCo Menagerie models (a git submodule under `third_party/`) keep their own licenses.

@@ -14,7 +14,14 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DECISIONS = REPO_ROOT / "docs" / "decisions"
-TOP_LEVEL_DOCS = ("README.md", "PLAN.md", "CLAUDE.md", "IDEATION.md")
+TOP_LEVEL_DOCS = (
+    "README.md",
+    "README.ja.md",
+    "DEVELOPMENT.md",
+    "PLAN.md",
+    "CLAUDE.md",
+    "IDEATION.md",
+)
 
 LINK_RE = re.compile(r"(?<!\!)\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
