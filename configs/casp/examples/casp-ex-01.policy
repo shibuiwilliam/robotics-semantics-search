@@ -1,0 +1,10 @@
+def policy(ctx, objective):
+    labelled = ctx.where(ctx.episodes(task_type="bin_place"), material_class__ne=None)
+    cells = ctx.table(
+        ctx.group_by(labelled, keys=["target_object", "material_class"]),
+        n=ctx.count(),
+        success_rate=ctx.rate("task_success"),
+    )
+    large = ctx.where(cells, n__gte=20)
+    best = ctx.take(ctx.sort(large, "success_rate", descending=True), 1)
+    return ctx.result(table=best)

@@ -45,6 +45,19 @@
         </select>
         <span id="usecase-description" class="meta"></span>
       </div>
+      <div class="row" id="media-row">
+        <label for="media-file">Search by image or video</label>
+        <input id="media-file" type="file" accept="image/jpeg,image/png,image/webp,video/mp4">
+        <label for="media-camera">Camera</label>
+        <select id="media-camera">
+          <option value="third">third person</option>
+          <option value="wrist">wrist</option>
+          <option value="both">both</option>
+        </select>
+        <button type="button" id="media-clear" hidden>Clear file</button>
+        <span class="meta">The ranking profile above also applies to a media search.</span>
+      </div>
+      <p id="media-notice" class="meta">People in uploaded images or videos need notice and consent under the Gemini API terms. When the API tier is allowed, the frames of the upload are sent to Google to be read; otherwise nothing leaves this machine. The upload is not stored.</p>
       <details id="filters">
         <summary>Parameter filters (exact)</summary>
         <div class="filter-grid">

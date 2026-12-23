@@ -47,7 +47,13 @@ from starlette.types import Scope
 
 from robosearch.api.errors import ApiError
 
-__all__ = ["WriteRoute", "check_write_request", "is_remote_connection", "may_record_search"]
+__all__ = [
+    "WriteRoute",
+    "check_upload_request",
+    "check_write_request",
+    "is_remote_connection",
+    "may_record_search",
+]
 
 _AUTHORITY: Final[re.Pattern[str]] = re.compile(
     r"(?:\[(?P<v6>[0-9A-Fa-f:.]+)\]|(?P<name>[A-Za-z0-9.-]+))(?::(?P<port>[0-9]{1,5}))?"
@@ -56,6 +62,7 @@ _ORIGIN: Final[re.Pattern[str]] = re.compile(r"(?P<scheme>[Hh][Tt][Tt][Pp][Ss]?)
 _DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
 _MAX_PORT: Final[int] = 65_535
 _JSON: Final[str] = "application/json"
+_MULTIPART: Final[str] = "multipart/form-data"
 _OWN_FETCH_SITES: Final[frozenset[str]] = frozenset({"same-origin", "none"})
 """``Sec-Fetch-Site`` values of the server's own page and of a user-typed address."""
 
@@ -156,6 +163,24 @@ def check_write_request(request: Request) -> None:
     types = request.headers.getlist("content-type")
     if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != _JSON:
         raise ApiError(415, "unsupported_media_type", f"the Content-Type must be {_JSON}")
+
+
+def check_upload_request(request: Request) -> None:
+    """Raise the typed 403 / 415 unless ``request`` may use the media-upload route.
+
+    The same ``Host`` and ``Origin`` rule as :func:`check_write_request`; the content type must be
+    ``multipart/form-data`` instead of JSON. A cross-site HTML form CAN send that type without a
+    preflight, so the ``Host`` / ``Origin`` check is what keeps a foreign page from making the
+    server parse (and possibly pay for) an upload. Header values are never echoed.
+    """
+    own = _loopback_authority(request)
+    if own is None:
+        raise _forbidden_host()
+    if not _origin_is_own(request, own):
+        raise _forbidden_origin()
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != _MULTIPART:
+        raise ApiError(415, "unsupported_media_type", f"the Content-Type must be {_MULTIPART}")
 
 
 class WriteRoute(APIRoute):

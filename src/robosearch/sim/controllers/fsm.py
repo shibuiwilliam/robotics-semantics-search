@@ -177,6 +177,11 @@ class ProgramController(ABC):
     def done(self) -> bool:
         return self._phase in ("done", "failed")
 
+    @property
+    def program(self) -> tuple[Step, ...]:
+        """The step list built by the last :meth:`reset` (read-only; empty before it)."""
+        return tuple(getattr(self, "_program", ()))
+
     def outcome(self) -> Outcome:
         if not self._bound:
             raise RuntimeError("outcome() called before reset()")

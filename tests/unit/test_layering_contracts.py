@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,11 @@ C8 = "C8 S3 clients only in storage"
 C9 = "C9 ClickHouse client only in ltr"
 C10 = "C10 Dagster only in orchestration"
 C11 = "C11 JAX only in sim"
+C12 = "C12 agentic keeps its loop process light"
+C13 = "C13 agentic reaches models only via provider Protocols"
+C14 = "C14 casp keeps its process light and off the renderer"
+C15 = "C15 casp reaches models and indexes only via Protocols"
+C16 = "C16 the PolicyPy interpreter is self-contained"
 
 MISSING_MSG = (
     f"import-linter console script not found at {LINT_IMPORTS}: the G0 layering proof cannot run. "
@@ -80,10 +86,17 @@ def _write_top_level(root: Path, module: str, body: str) -> None:
     (root / "src" / "robosearch" / f"{module}.py").write_text(body + "\n", encoding="utf-8")
 
 
+_BROKEN_SUFFIX = re.compile(r"BROKEN(?: \(\d+ ignored imports?\))?$")
+
+
 def _is_broken(output: str, contract: str) -> bool:
-    """True if the report line for ``contract`` says BROKEN (the name also shows on KEPT lines)."""
+    """True if the report line for ``contract`` says BROKEN (the name also shows on KEPT lines).
+
+    A contract with ``ignore_imports`` (C15) prints ``BROKEN (N ignored imports)``, so the status
+    word may be followed by that suffix; a bare ``BROKEN`` ending is still accepted.
+    """
     return any(
-        line.startswith(contract) and line.rstrip().endswith("BROKEN")
+        line.startswith(contract) and _BROKEN_SUFFIX.search(line.rstrip()) is not None
         for line in output.splitlines()
     )
 
@@ -149,6 +162,41 @@ VIOLATIONS: list[tuple[str, str, str, str]] = [
     ("orchestration->s3fs", "orchestration", "import s3fs", C8),
     ("orchestration->clickhouse", "orchestration", "import clickhouse_connect", C9),
     ("orchestration->jax", "orchestration", "import jax", C11),
+    # Phase 7 (ADR-0023 addendum P7-E0): `agentic` is an independent sibling of `api`
+    ("agentic->api", "agentic", "import robosearch.api", C1),
+    ("api->agentic", "api", "import robosearch.agentic", C1),
+    ("agentic->mujoco", "agentic", "import mujoco", C5),
+    ("agentic->httpx", "agentic", "import httpx", C6),
+    ("agentic->ltr", "agentic", "import robosearch.ltr", C12),
+    ("agentic->pipeline", "agentic", "import robosearch.pipeline", C12),
+    ("agentic->api_guard", "agentic", "import robosearch.providers.api_guard", C13),
+    ("agentic->gemini_robotics", "agentic", "import robosearch.providers.gemini_robotics", C13),
+    # Phase 8 (ADR-0024 D-3): `casp` is a third independent sibling of `api` and `agentic`
+    ("casp->api", "casp", "import robosearch.api", C1),
+    ("api->casp", "api", "import robosearch.casp", C1),
+    ("casp->agentic", "casp", "import robosearch.agentic", C1),
+    ("agentic->casp", "agentic", "import robosearch.casp", C1),
+    ("casp->mujoco", "casp", "import mujoco", C5),
+    ("casp->httpx", "casp", "import httpx", C6),
+    ("casp->openai", "casp", "import openai", C6),
+    ("casp->vespa", "casp", "import vespa", C7),
+    ("casp->s3fs", "casp", "import s3fs", C8),
+    ("casp->clickhouse_connect", "casp", "import clickhouse_connect", C9),
+    ("casp->dagster", "casp", "import dagster", C10),
+    ("casp->jax", "casp", "import jax", C11),
+    ("casp->ltr", "casp", "import robosearch.ltr", C14),
+    ("casp->pipeline", "casp", "import robosearch.pipeline", C14),
+    ("casp->sim", "casp", "import robosearch.sim", C14),
+    ("casp->api_guard", "casp", "import robosearch.providers.api_guard", C15),
+    ("casp->mlx_local", "casp", "import robosearch.providers.mlx_local", C15),
+    ("casp->local_backend", "casp", "import robosearch.index.local_backend", C15),
+    ("casp->vespa_backend", "casp", "import robosearch.index.vespa_backend", C15),
+    ("casp.lang->search", "casp/lang", "import robosearch.search", C16),
+    ("casp.lang->storage", "casp/lang", "import robosearch.storage", C16),
+    ("casp.lang->casp.sdk", "casp/lang", "import robosearch.casp.sdk", C16),
+    ("casp.lang->os", "casp/lang", "import os", C16),
+    ("casp.lang->subprocess", "casp/lang", "import subprocess", C16),
+    ("casp.lang->importlib", "casp/lang", "import importlib", C16),
 ]
 
 
@@ -196,6 +244,18 @@ ALLOWED: list[tuple[str, str, str]] = [
     ("orchestration->dagster", "orchestration", "import dagster"),
     ("orchestration->storage", "orchestration", "import robosearch.storage"),
     ("sim->jax", "sim", "import jax"),
+    ("agentic->search", "agentic", "import robosearch.search"),
+    ("agentic->sim", "agentic", "import robosearch.sim"),
+    ("agentic->providers.base", "agentic", "import robosearch.providers.base"),
+    ("agentic->providers.factory", "agentic", "import robosearch.providers.factory"),
+    ("casp->search", "casp", "import robosearch.search"),
+    ("casp->storage", "casp", "import robosearch.storage"),
+    ("casp->index.base", "casp", "import robosearch.index.base"),
+    ("casp->schemas", "casp", "import robosearch.schemas"),
+    ("casp->providers.base", "casp", "import robosearch.providers.base"),
+    ("casp->providers.factory", "casp", "import robosearch.providers.factory"),
+    ("casp.lang->ast", "casp/lang", "import ast"),
+    ("casp.lang->math", "casp/lang", "import math"),
 ]
 
 
@@ -205,6 +265,44 @@ ALLOWED: list[tuple[str, str, str]] = [
 )
 def test_allowed_import_stays_green(scratch: Path, package: str, body: str) -> None:
     _write_probe(scratch, package, body)
+    proc = _check(scratch)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "0 broken" in out
+
+
+# (case id, top-level module that receives the probe line, probe line, contract that must break)
+TOP_LEVEL_VIOLATIONS: list[tuple[str, str, str, str]] = [
+    ("cli_er->cli_casp", "cli_er", "import robosearch.cli_casp", C1),
+    ("cli_casp->cli_er", "cli_casp", "import robosearch.cli_er", C1),
+]
+
+
+def _append_top_level(root: Path, module: str, body: str) -> None:
+    """Add ``body`` to an existing top-level module of the scratch copy (keeps its own imports)."""
+    path = root / "src" / "robosearch" / f"{module}.py"
+    assert path.exists(), f"{module}.py is missing from the scratch copy"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("\n" + body + "\n")
+
+
+@pytest.mark.parametrize(
+    ("module", "body", "contract"),
+    [pytest.param(m, b, c, id=case) for case, m, b, c in TOP_LEVEL_VIOLATIONS],
+)
+def test_top_level_module_violation_is_caught(
+    scratch: Path, module: str, body: str, contract: str
+) -> None:
+    _append_top_level(scratch, module, body)
+    proc = _check(scratch)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert _is_broken(out, contract), out
+
+
+def test_cli_casp_may_import_casp(scratch: Path) -> None:
+    """`robosearch.cli_casp` sits above `casp` and builds and injects its parts (ADR-0024 D-3)."""
+    _append_top_level(scratch, "cli_casp", "import robosearch.casp")
     proc = _check(scratch)
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
@@ -332,3 +430,12 @@ def test_orchestration_drives_only_the_cli() -> None:
         if (extra := _internal_imports(path.read_text(encoding="utf-8")) - ORCHESTRATION_MAY_IMPORT)
     }
     assert not bad, f"orchestration must start stages as CLI subprocesses: {bad}"
+
+
+def test_cli_may_import_agentic(scratch: Path) -> None:
+    """`robosearch.cli` sits above both application siblings (`robosearch agent ...` commands)."""
+    _write_top_level(scratch, "cli", "import robosearch.agentic")
+    proc = _check(scratch)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "0 broken" in out

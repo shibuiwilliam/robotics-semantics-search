@@ -1,0 +1,17 @@
+# CaSP generator configuration (ADR-0024 D-6, spec 4.9.9, task P8-E1): prompt version casp-gen-v3
+# (P8-X1 tuning iteration 2: failure-analysis rules and the shapes of answer, parity with B4's
+# casp-b4-v3; prompt_casp_gen_v1.md and prompt_casp_gen_v2.md stay frozen on disk), mode M1 only (one-shot with repair, D-13). Validated by casp/registry.py (load_generator_config);
+# unknown keys are load errors. Changing the prompt version, a decoding option, the repair rounds,
+# max_new_tokens, the observation cap or the embedder device is a new partition (the CaSP rule).
+config_version: casp-generator-lite-1
+prompt_version: casp-gen-v3
+prompt_file: prompt_casp_gen_v3.md        # the system prompt text, with two placeholders
+examples_dir: examples                    # one <example_id>.policy per example, plus index.yaml
+modes: [M1]
+repair_rounds: 2                          # 1 + 2 = budgets.yaml generation_attempts
+max_new_tokens: 1024                      # equals the casp_gen provider row of providers.yaml
+decoding: greedy
+temperature: 0.0
+observation_token_cap: 1200               # equals schemas.casp.DEFAULT_OBSERVATION_TOKEN_CAP
+embedder_device: cpu                      # replay and digests need a fixed device (ADR-0024 D-5)
+index_name: bench-diverse                 # the corpus the prompt reference is rendered for

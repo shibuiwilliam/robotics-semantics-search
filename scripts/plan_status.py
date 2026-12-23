@@ -34,7 +34,8 @@ ID_PAT = r"(?:P\d-[0-9A-Za-z]+|CP-\d+|RV-\d+[A-Za-z]?|G\d)"
 ID_RE = re.compile(rf"^{ID_PAT}$")
 DEP_RE = re.compile(ID_PAT)
 PHASE_RE = re.compile(r"^#{2,3} Phase (\d)")
-LOG_RE = re.compile(r"log-phase-(\d+)\.md")
+# log-phase-7.md, then log-phase-7-2.md (size split): ordered by (phase, part)
+LOG_RE = re.compile(r"log-phase-(\d+)(?:-(\d+))?\.md")
 STATUSES = ("TODO", "DOING", "DONE", "BLOCKED", "DROPPED")
 START, END = "<!-- DASHBOARD:START -->", "<!-- DASHBOARD:END -->"
 MAX_DOING = 7  # CLAUDE.md section 10.6: <=4 writers + <=3 helpers
@@ -251,12 +252,16 @@ def apply_set(args: list[str]) -> None:
 
 
 def latest_log() -> Path:
-    """Highest-numbered docs/plans/log-phase-N.md (the file --log appends to)."""
-    logs: list[tuple[int, Path]] = []
+    """Newest docs/plans/log-phase-N[-K].md (the file --log appends to).
+
+    ``log-phase-7.md`` is part 1 and ``log-phase-7-2.md`` part 2 of the same phase log (split at the
+    32 KB size policy); ordering is by phase number, then part number.
+    """
+    logs: list[tuple[tuple[int, int], Path]] = []
     for path in PLANS_DIR.glob("log-phase-*.md"):
         m = LOG_RE.fullmatch(path.name)
         if m:
-            logs.append((int(m.group(1)), path))
+            logs.append(((int(m.group(1)), int(m.group(2) or 1)), path))
     if not logs:
         raise SystemExit("no docs/plans/log-phase-N.md found; create the phase log first")
     return max(logs, key=lambda item: item[0])[1]

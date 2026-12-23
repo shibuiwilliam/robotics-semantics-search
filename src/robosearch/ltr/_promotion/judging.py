@@ -14,7 +14,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 from filelock import FileLock
 
@@ -25,12 +25,16 @@ from robosearch.ltr._promotion.errors import GateSetError, JudgingIncompleteErro
 from robosearch.ltr._promotion.gate_sets import GateSetRecord
 from robosearch.settings import Settings
 
+if TYPE_CHECKING:
+    from robosearch.schemas import SegmentDocument
+
 __all__ = [
     "GradeStore",
     "Grades",
     "LocalStageBJudge",
     "StageBJudge",
     "StageBPair",
+    "fetch_segment_documents",
     "grades_by_query",
     "judge_with_local_provider",
     "stage_b_pairs_of",
@@ -188,6 +192,38 @@ class LocalStageBJudge:
         )
 
 
+def fetch_segment_documents(
+    settings: Settings, index_name: str, segment_ids: Sequence[str]
+) -> dict[str, SegmentDocument]:
+    """The documents of ``segment_ids`` of the local index ``index_name``, read exactly as the
+    gate judge reads them (the stored manifest with the current schema version and feature-spec
+    hash, batches of 200). Ids absent from the index are absent from the result."""
+    from robosearch.index.local_backend import LocalIndexBackendFactory
+    from robosearch.schemas import (
+        SCHEMA_VERSION,
+        IndexManifest,
+        feature_spec_hash,
+        uri_from_local_path,
+    )
+
+    path = settings.index_dir / index_name
+    stored = IndexManifest.model_validate_json(
+        (path / "index_manifest.json").read_text(encoding="utf-8")
+    )
+    expected = stored.model_copy(
+        update={"schema_version": SCHEMA_VERSION, "feature_spec_hash": feature_spec_hash()}
+    )
+    ids = sorted(set(segment_ids))
+    backend = LocalIndexBackendFactory()(uri_from_local_path(path), expected)
+    try:
+        docs: dict[str, SegmentDocument] = {}
+        for lo in range(0, len(ids), 200):
+            docs.update({d.segment_id: d for d in backend.fetch(ids[lo : lo + 200])})
+    finally:
+        backend.close()
+    return docs
+
+
 def judge_with_local_provider(
     settings: Settings,
     pairs: Sequence[StageBPair],
@@ -200,7 +236,6 @@ def judge_with_local_provider(
     """The judging job of :class:`LocalStageBJudge` over the documents of ``index_name``, with the
     judgment cache under ``cache_root`` (the gate: ``labels/tier2``; the runtime smoke test: a
     temporary directory, so that nothing of the gate's cache is read or written)."""
-    from robosearch.index.local_backend import LocalIndexBackendFactory
     from robosearch.ltr._labels.judge import (
         JudgeRunner,
         PlannedPair,
@@ -211,13 +246,6 @@ def judge_with_local_provider(
     )
     from robosearch.providers.base import Judge
     from robosearch.providers.factory import build_provider
-    from robosearch.schemas import (
-        SCHEMA_VERSION,
-        IndexManifest,
-        SegmentDocument,
-        feature_spec_hash,
-        uri_from_local_path,
-    )
     from robosearch.settings import Tier, load_providers_config
 
     if not pairs:
@@ -227,21 +255,8 @@ def judge_with_local_provider(
     if jcfg.tier is Tier.API:
         raise JudgingIncompleteError("the gate judge must be the registered local judge")
     cfg = load_judge_config()
-    path = settings.index_dir / index_name
-    stored = IndexManifest.model_validate_json(
-        (path / "index_manifest.json").read_text(encoding="utf-8")
-    )
-    expected = stored.model_copy(
-        update={"schema_version": SCHEMA_VERSION, "feature_spec_hash": feature_spec_hash()}
-    )
     ids = sorted({p.segment_id for p in pairs})
-    backend = LocalIndexBackendFactory()(uri_from_local_path(path), expected)
-    try:
-        docs: dict[str, SegmentDocument] = {}
-        for lo in range(0, len(ids), 200):
-            docs.update({d.segment_id: d for d in backend.fetch(ids[lo : lo + 200])})
-    finally:
-        backend.close()
+    docs = fetch_segment_documents(settings, index_name, ids)
     if set(ids) - set(docs):
         raise JudgingIncompleteError("segments to be judged are missing from the index")
     provider = cast(Judge, build_provider("judge", jcfg, device=settings.device))

@@ -8,10 +8,11 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [handoff.md](handoff.md) | Resume here: current state, blocked rows, waiting decisions, resume commands, local-only state; rewritten at the end of each session | orchestrator |
 | [process.md](process.md) | Status vocabulary, task row format, orchestrator loop, Definition of Done | orchestrator |
 | [assumptions.md](assumptions.md) | Assumptions in force | orchestrator |
-| [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-6.md](tasks-phase-6.md) | Task board per phase: rows and gate checklist | orchestrator |
-| [backlog.md](backlog.md) | Unscheduled ideas | orchestrator |
+| [tasks-phase-0.md](tasks-phase-0.md) ... [tasks-phase-8.md](tasks-phase-8.md) | Task board per phase: rows and gate checklist | orchestrator |
+| [backlog.md](backlog.md), [backlog-2.md](backlog-2.md) | Unscheduled ideas (B-85 onwards in part 2; part 1 is full) | orchestrator |
 | [decisions.md](decisions.md) | Decisions and spec issues found during planning | orchestrator |
-| [decisions-2.md](decisions-2.md) | Decisions continued (D-058 onwards; decisions.md is full) | orchestrator |
+| [decisions-2.md](decisions-2.md) | Decisions continued (D-058 to D-095; decisions.md is full) | orchestrator |
+| [decisions-3.md](decisions-3.md) | Decisions continued (D-096 onwards; decisions-2.md is full) | orchestrator |
 | [risks.md](risks.md) | Risk register, blockers, decisions requested from the user | orchestrator |
 | [log-phase-0.md](log-phase-0.md) | Progress log of Phase 0, append-only | orchestrator |
 | [log-phase-1.md](log-phase-1.md) | Progress log of Phase 1, append-only | orchestrator |
@@ -19,7 +20,8 @@ Index of the plan files that replaced the former single-file `PLAN.md`. The hub 
 | [log-phase-3.md](log-phase-3.md) | Progress log of Phase 3, append-only | orchestrator |
 | [log-phase-4.md](log-phase-4.md) | Progress log of Phase 4, append-only | orchestrator |
 | [log-phase-5.md](log-phase-5.md) | Progress log of Phase 5, append-only; later phases get `log-phase-N.md` | orchestrator |
-| [log-phase-6.md](log-phase-6.md) | Progress log continued (2026-12-04 onwards; log-phase-5.md is full) | orchestrator |
+| [log-phase-6.md](log-phase-6.md) | Progress log continued (2026-12-04 to 2026-12-05; log-phase-5.md is full) | orchestrator |
+| [log-phase-7.md](log-phase-7.md) | Progress log of Phase 7 (2026-12-18 onwards) | orchestrator |
 
 ## Rules
 

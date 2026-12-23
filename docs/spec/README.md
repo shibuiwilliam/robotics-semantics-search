@@ -1,6 +1,6 @@
 # RoboSearch specification (split from CLAUDE.md)
 
-`CLAUDE.md` is the entry point and holds the rules every session must follow (conventions, targets, local-first rules, layers, invariants, coding rules and commands, the core of the subagent harness, the execution protocol). The detailed design lives in this directory. **Both are normative**; where a spec file and `IDEATION.md` differ, the spec wins (§12). Section numbers are the ones CLAUDE.md always used, so existing references such as "CLAUDE.md §4.6" stay valid.
+`CLAUDE.md` is the entry point and holds the rules every session must follow (conventions, targets, local-first rules, layers, invariants, coding rules and commands, the core of the subagent harness, the execution protocol). The detailed design lives in this directory. **Both are normative**; where a spec file and `IDEATION.md` or `ENHANCEMENT.md` (the Phase 7 ideation) differ, the spec wins (§12). Section numbers are the ones CLAUDE.md always used, so existing references such as "CLAUDE.md §4.6" stay valid.
 
 `docs/spec/**` is a single-writer hotspot like `CLAUDE.md` (§10.3): only the orchestrator or `architect` edit it, in a serialized step.
 
@@ -11,10 +11,12 @@
 | [architecture-and-data.md](architecture-and-data.md) | §3.2 data flows, §3.3 infrastructure, §4.1 data model and storage, §4.2 two-pass generation, §4.3 canonical representation, §4.4 annotation and encoding | touching `sim/`, `storage/`, `pipeline/` |
 | [retrieval-and-ltr.md](retrieval-and-ltr.md) | §4.5 providers and index backends, §4.6 retrieval and LTR | touching `providers/`, `index/`, `search/`, `ltr/` |
 | [phase6-scenarios.md](phase6-scenarios.md) | §4.7 scenario diversity and use-case search (Phase 6) | any Phase 6 task |
+| [phase7-embodied-reasoning.md](phase7-embodied-reasoning.md) | §4.8 embodied reasoning with Gemini Robotics ER 2 (Phase 7, code built, paid runs pending) | any Phase 7 task, any ER or `api`-tier work |
+| [phase8-code-as-search-policies.md](phase8-code-as-search-policies.md) | §4.9 Code as Search Policies for robotics data (Phase 8, lite first iteration built and measured, gate G8 passed 2026-12-23) | any Phase 8 task; the source idea is [../code_as_search_policies.md](../code_as_search_policies.md) |
 | [repository.md](repository.md) | §5 repository structure and pytest markers, §6 dependencies and extras | adding files, packages or markers |
-| [build-blueprint.md](build-blueprint.md) | §7 phases 0 to 6 and their gates | planning or closing a phase |
+| [build-blueprint.md](build-blueprint.md) | §7 phases 0 to 8 and their gates | planning or closing a phase |
 | [harness.md](harness.md) | §10.4 dispatch loop, §10.5 isolation and git, §10.7 briefs and reports, §10.9 parallelism plan | every fan-out (orchestrator) |
-| [deviations.md](deviations.md) | §12 deviations from `IDEATION.md` | reviews of design choices |
+| [deviations.md](deviations.md) | §12 deviations from `IDEATION.md` and `ENHANCEMENT.md` | reviews of design choices |
 
 ## Project status history
 

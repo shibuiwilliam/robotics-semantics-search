@@ -23,6 +23,8 @@ from robosearch.schemas.errors import ApiNotAllowedError as SchemaApiNotAllowedE
 from robosearch.schemas.errors import ProviderUnavailableError
 from robosearch.schemas.index import VECTOR_FIELD_TO_TASK
 from robosearch.settings import (
+    ER_API_TASKS,
+    ER_LOCAL_TASKS,
     OPTIONAL_TASK_NAMES,
     PROVIDER_TASKS,
     PROVIDERS_BY_TIER,
@@ -845,7 +847,16 @@ def test_task_name_constants() -> None:
         "router_llm",
         "judge",
     }
-    assert OPTIONAL_TASK_NAMES == ("router_llm_fallback",)
+    assert OPTIONAL_TASK_NAMES == (
+        "router_llm_fallback",
+        "er_bench",
+        "er_judge",
+        "er_annotate",
+        "media_query",
+        "er_agent",
+        "er_baseline",
+        "casp_gen",
+    )
     assert TASK_NAMES == REQUIRED_TASK_NAMES + OPTIONAL_TASK_NAMES
 
 
@@ -854,7 +865,11 @@ def test_real_providers_yaml_pins_the_phase2_models() -> None:
     local Qwen2.5-7B-Instruct-4bit pin (user decision Q-6, 2026-11-28)."""
     cfg = load_providers_config(REAL_PROVIDERS)
     tasks = cfg.tasks()
-    assert tuple(tasks) == REQUIRED_TASK_NAMES  # fallback absent
+    assert cfg.router_llm_fallback is None  # fallback absent
+    assert set(tasks) == set(REQUIRED_TASK_NAMES) | set(ER_COMMITTED_TASKS) | {
+        "er_agent",
+        "casp_gen",
+    }
     assert tasks["router_llm"].tier is Tier.MOCK and tasks["router_llm"].provider == "mock"
     assert cfg.judge.tier is Tier.LOCAL and cfg.judge.provider == "mlx_local"
     assert cfg.judge.model == "mlx-community/Qwen2.5-7B-Instruct-4bit"
@@ -870,6 +885,33 @@ def test_real_providers_yaml_pins_the_phase2_models() -> None:
     assert cfg.ts_embed.dims == 80
     assert cfg.captioner.provider == "mlx_local"
     assert cfg.captioner.revision == "01af461cdb9574acc09084a0ef94e216e142b085"
+
+
+def test_real_providers_yaml_pins_the_phase7_er_rows() -> None:
+    """Phase 7 rows enabled 2026-12-19 (D-078): four api ceilings on the ER model, the local
+    Qwen2-VL-2B baseline (ADR-0004 pin, no budget); ``er_annotate`` raised to 40 (D-087), then 55;
+    the ``er_agent`` row added 2026-12-21 (30), raised to 40 (D-081, D-088, D-093)."""
+    cfg = load_providers_config(REAL_PROVIDERS)
+    budgets = {
+        "er_bench": 45,
+        "er_judge": 75,
+        "er_annotate": 55,
+        "media_query": 5,
+        "er_agent": 40,
+    }
+    for task, budget in budgets.items():
+        row = cfg.get(task)
+        assert row.tier is Tier.API and row.provider == "gemini_api", task
+        assert row.model == "gemini-robotics-er-2-preview", task
+        assert row.budget_usd == budget, task
+        assert row.revision is None and row.extra == {}, task
+    base = cfg.get("er_baseline")
+    assert base.tier is Tier.LOCAL and base.provider == "mlx_local"
+    assert base.model == "mlx-community/Qwen2-VL-2B-Instruct-4bit"
+    assert base.revision == "01af461cdb9574acc09084a0ef94e216e142b085"
+    assert base.budget_usd is None
+    assert base.extra == {"max_new_tokens": 1024}
+    assert cfg.er_agent is not None and "er_agent" in cfg.tasks()  # added 2026-12-21 (D-081)
 
 
 def test_pinned_ts_embed_revision_is_the_committed_artifact_hash() -> None:
@@ -1293,12 +1335,160 @@ def test_provider_tasks_matrix() -> None:
         "router_llm",
         "router_llm_fallback",
         "text_embed",
+        "er_baseline",
+        "casp_gen",
     }
     assert PROVIDER_TASKS["ollama"] == {"captioner", "judge", "router_llm", "router_llm_fallback"}
-    for api in ("openai_api", "gemini_api"):
-        assert PROVIDER_TASKS[api] == {"captioner", "judge", "router_llm_fallback"}
+    assert PROVIDER_TASKS["openai_api"] == {"captioner", "judge", "router_llm_fallback"}
+    assert PROVIDER_TASKS["gemini_api"] == {
+        "captioner",
+        "judge",
+        "router_llm_fallback",
+        *ER_API_TASKS,
+    }
     all_providers = {p for ps in PROVIDERS_BY_TIER.values() for p in ps}
     assert set(PROVIDER_TASKS) == all_providers
+
+
+# ------------------------------------------------------------------ ER tasks (ADR-0023 D-6)
+ER_API = ("er_bench", "er_judge", "er_annotate", "media_query", "er_agent")
+# the ER rows present in the committed configs/providers.yaml (er_agent stays unconfigured)
+ER_COMMITTED_TASKS = ("er_bench", "er_judge", "er_annotate", "media_query", "er_baseline")
+ER_GEMINI_ROW: dict[str, Any] = {
+    "tier": "api",
+    "provider": "gemini_api",
+    "model": "gemini-robotics-er-2-preview",
+    "budget_usd": 45,
+}
+ER_BASELINE_ROW: dict[str, Any] = {
+    "tier": "local",
+    "provider": "mlx_local",
+    "model": "mlx-community/Qwen2-VL-2B-Instruct-4bit",
+    "revision": "01af461cdb9574acc09084a0ef94e216e142b085",
+}
+
+
+def test_er_task_catalogue() -> None:
+    assert ER_API_TASKS == ER_API
+    assert ER_LOCAL_TASKS == ("er_baseline",)
+    assert set(ER_API_TASKS + ER_LOCAL_TASKS) <= set(OPTIONAL_TASK_NAMES)
+    assert not set(ER_API_TASKS + ER_LOCAL_TASKS) & set(REQUIRED_TASK_NAMES)
+    assert PROVIDER_TASKS["mock"] == set(TASK_NAMES)  # mock serves every ER task
+    for provider in ("hf_local", "ollama", "openai_api"):
+        assert not set(ER_API_TASKS + ER_LOCAL_TASKS) & PROVIDER_TASKS[provider], provider
+    assert set(ER_API_TASKS) <= PROVIDER_TASKS["gemini_api"]
+    assert "er_baseline" in PROVIDER_TASKS["mlx_local"]
+    assert not set(ER_API_TASKS) & PROVIDER_TASKS["mlx_local"]
+    assert "er_baseline" not in PROVIDER_TASKS["gemini_api"]
+
+
+def test_existing_providers_yaml_loads_unchanged_and_er_tasks_are_optional(
+    tmp_path: Path,
+) -> None:
+    """The ER rows are optional: the committed file carries them now (``er_agent`` excepted), and
+    the same file without them still loads, with every ER attribute ``None``.
+    (Name kept: it states the loader contract, which did not change.)"""
+    import yaml
+
+    committed = yaml.safe_load(REAL_PROVIDERS.read_text(encoding="utf-8"))
+    assert set(committed) >= set(ER_COMMITTED_TASKS)
+    cfg = load_providers_config(REAL_PROVIDERS)
+    assert tuple(t for t in cfg.tasks() if t in REQUIRED_TASK_NAMES) == REQUIRED_TASK_NAMES
+    optional = (*ER_API_TASKS, *ER_LOCAL_TASKS, "casp_gen")  # Phase 8 generator row is optional too
+    stripped = {k: v for k, v in committed.items() if k not in optional}
+    assert set(stripped) >= set(REQUIRED_TASK_NAMES)
+    without = _load(tmp_path, stripped)
+    for name in (*ER_API_TASKS, *ER_LOCAL_TASKS):
+        assert getattr(without, name) is None
+        assert name not in without.tasks()
+        with pytest.raises(KeyError, match="not configured"):
+            without.get(name)
+    assert tuple(without.tasks()) == REQUIRED_TASK_NAMES
+    for name in REQUIRED_TASK_NAMES:  # the required pins are unchanged by stripping
+        assert without.get(name) == cfg.get(name)
+
+
+@pytest.mark.parametrize("task", [*ER_API, "er_baseline"])
+def test_er_tasks_accept_the_mock_tier(tmp_path: Path, task: str) -> None:
+    raw = _valid_raw()
+    raw[task] = {"tier": "mock", "provider": "mock"}
+    cfg = _load(tmp_path, raw)
+    assert cfg.get(task).tier is Tier.MOCK
+    assert task in cfg.tasks()
+    assert cfg.get(task).manifest_identity() == ("mock", "mock", "mock")
+
+
+@pytest.mark.parametrize("task", ER_API)
+def test_er_api_tasks_use_gemini_with_a_budget(tmp_path: Path, task: str) -> None:
+    raw = _valid_raw()
+    raw[task] = dict(ER_GEMINI_ROW)
+    cfg = _load(tmp_path, raw)
+    row = cfg.get(task)
+    assert row.tier is Tier.API and row.provider == "gemini_api" and row.budget_usd == 45
+    assert row.effective_budget(5.0) == 5.0  # the global cap still wins
+
+
+@pytest.mark.parametrize("task", ER_API)
+def test_er_api_tasks_reject_missing_budget_other_providers_and_local(
+    tmp_path: Path, task: str
+) -> None:
+    no_budget = {k: v for k, v in ER_GEMINI_ROW.items() if k != "budget_usd"}
+    with pytest.raises(ProvidersConfigError, match="budget_usd"):
+        _load(tmp_path, {**_valid_raw(), task: no_budget})
+    with pytest.raises(ProvidersConfigError, match=rf"{task}.*cannot serve"):
+        _load(tmp_path, {**_valid_raw(), task: {**ER_GEMINI_ROW, "provider": "openai_api"}})
+    for provider in ("mlx_local", "hf_local", "ollama"):
+        local = {"tier": "local", "provider": provider, "model": "m", "revision": SHA}
+        with pytest.raises(ProvidersConfigError, match=rf"{task}"):
+            _load(tmp_path, {**_valid_raw(), task: local})
+    local_gemini = {**ER_GEMINI_ROW, "tier": "local"}
+    with pytest.raises(ProvidersConfigError, match="not valid for tier"):
+        _load(tmp_path, {**_valid_raw(), task: local_gemini})
+
+
+def test_er_baseline_is_local_mlx_pinned_and_free(tmp_path: Path) -> None:
+    cfg = _load(tmp_path, {**_valid_raw(), "er_baseline": dict(ER_BASELINE_ROW)})
+    row = cfg.get("er_baseline")
+    assert row.tier is Tier.LOCAL and row.provider == "mlx_local" and row.budget_usd is None
+    assert row.effective_budget(5.0) == 0.0
+    assert row.revision == ER_BASELINE_ROW["revision"]
+    # no api tier, no budget, only mlx_local, and a pinned revision (partition slug, invariant 12)
+    with pytest.raises(ProvidersConfigError, match="er_baseline"):
+        _load(tmp_path, {**_valid_raw(), "er_baseline": dict(ER_GEMINI_ROW)})
+    with pytest.raises(ProvidersConfigError, match="budget"):
+        _load(tmp_path, {**_valid_raw(), "er_baseline": {**ER_BASELINE_ROW, "budget_usd": 1}})
+    for provider in ("hf_local", "ollama"):
+        with pytest.raises(ProvidersConfigError, match="er_baseline"):
+            _load(
+                tmp_path, {**_valid_raw(), "er_baseline": {**ER_BASELINE_ROW, "provider": provider}}
+            )
+    no_pin = {k: v for k, v in ER_BASELINE_ROW.items() if k != "revision"}
+    with pytest.raises(ProvidersConfigError, match="revision"):
+        _load(tmp_path, {**_valid_raw(), "er_baseline": no_pin})
+
+
+def test_er_rows_do_not_loosen_existing_policies(tmp_path: Path) -> None:
+    raw = {**_valid_raw(), **{t: dict(ER_GEMINI_ROW) for t in ER_API}}
+    raw["er_baseline"] = dict(ER_BASELINE_ROW)
+    cfg = _load(tmp_path, raw)
+    assert set(cfg.tasks()) == set(REQUIRED_TASK_NAMES) | set(ER_API) | {"er_baseline"}
+    for task in ("text_embed", "video_embed", "ts_embed"):  # index embeddings never api
+        broken = {**raw, task: {**ER_GEMINI_ROW, "provider": "gemini_api"}}
+        with pytest.raises(ProvidersConfigError):
+            _load(tmp_path, broken)
+    with pytest.raises(ProvidersConfigError, match="router_llm"):
+        _load(tmp_path, {**raw, "router_llm": dict(ER_GEMINI_ROW)})
+    judge_api = {**raw, "judge": {**ER_GEMINI_ROW, "model": "g"}}  # existing judge allowlist
+    assert _load(tmp_path, judge_api).judge.tier is Tier.API
+
+
+@pytest.mark.parametrize("task", [*ER_API, "er_baseline"])
+def test_require_api_allowed_knows_the_er_tasks(task: str) -> None:
+    with pytest.raises(ApiNotAllowedError):
+        Settings(allow_api=False).require_api_allowed(task)
+    Settings(allow_api=True).require_api_allowed(task)  # a flag-gated policy check only
+    with pytest.raises(ValueError, match="unknown provider task"):
+        Settings(allow_api=True).require_api_allowed("er_other")
 
 
 @pytest.mark.parametrize(

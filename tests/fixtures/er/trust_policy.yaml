@@ -1,0 +1,114 @@
+# Sample trust policy (ADR-0023 D-9). Illustrative numbers, NOT a measurement.
+version: 1
+model: gemini-robotics-er-2-preview
+partitions: [gemini-robotics-er-2-preview__erb-v1__e60dfcc5]
+thresholds: {hard_filter: 0.95, pseudo_label: 0.85, soft_boost: 0.8, min_n: 20, confidence: 0.95}
+capabilities:
+  point_named:
+    metric: hit_rate
+    default:
+      n: 200
+      successes: 199
+      wilson_lower: 0.9722
+      allowed_uses: [hard_filter, pseudo_label, soft_boost, audit_only]
+    strata:
+    - dimension: scenario
+      value: bin_place
+      n: 28
+      successes: 28
+      wilson_lower: 0.8794
+      allowed_uses: [pseudo_label, soft_boost, audit_only]
+    - dimension: scenario
+      value: stack
+      n: 28
+      successes: 28
+      wilson_lower: 0.8794
+      allowed_uses: [pseudo_label, soft_boost, audit_only]
+    - dimension: robot
+      value: franka_panda
+      n: 100
+      successes: 100
+      wilson_lower: 0.963
+      allowed_uses: [hard_filter, pseudo_label, soft_boost, audit_only]
+  boxes:
+    metric: precision_iou50
+    default:
+      n: 200
+      successes: 176
+      wilson_lower: 0.8277
+      allowed_uses: [audit_only]
+    strata:
+    - dimension: scenario
+      value: bin_place
+      n: 28
+      successes: 25
+      wilson_lower: 0.728
+      allowed_uses: [audit_only]
+    - dimension: shape
+      value: capsule
+      n: 40
+      successes: 30
+      wilson_lower: 0.5981
+      allowed_uses: [audit_only]
+    - dimension: material
+      value: rubber
+      n: 40
+      successes: 25
+      wilson_lower: 0.4703
+      allowed_uses: [audit_only]
+    - dimension: scenario
+      value: shelf_place
+      n: 12
+      successes: 12
+      wilson_lower: 0.7575
+      allowed_uses: [audit_only]
+  outcome_binary:
+    metric: accuracy
+    default:
+      n: 200
+      successes: 184
+      wilson_lower: 0.874
+      allowed_uses: [pseudo_label, soft_boost, audit_only]
+    strata:
+    - dimension: scenario
+      value: stack
+      n: 28
+      successes: 24
+      wilson_lower: 0.6851
+      allowed_uses: [audit_only]
+    - dimension: robot
+      value: ur5e_2f85
+      n: 100
+      successes: 91
+      wilson_lower: 0.8377
+      allowed_uses: [soft_boost, audit_only]
+  count:
+    metric: exact_rate
+    default:
+      n: 200
+      successes: 175
+      wilson_lower: 0.822
+      allowed_uses: [soft_boost, audit_only]
+    strata: []
+  completion:
+    metric: share_within_1s
+    default:
+      n: 150
+      successes: 90
+      wilson_lower: 0.52
+      allowed_uses: [audit_only]
+    strata:
+    - dimension: scenario
+      value: push_slide
+      n: 25
+      successes: 12
+      wilson_lower: 0.3003
+      allowed_uses: [audit_only]
+  media_parse.robot_model:
+    metric: accuracy
+    default:
+      n: 200
+      successes: 196
+      wilson_lower: 0.9497
+      allowed_uses: [pseudo_label, soft_boost, audit_only]
+    strata: []

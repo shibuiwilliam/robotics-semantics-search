@@ -1,0 +1,117 @@
+{
+  "camera": "third_person_cam",
+  "checks": [
+    {
+      "name": "depth_valid",
+      "passed": true,
+      "value": 3.0
+    },
+    {
+      "name": "inside_workspace",
+      "passed": false,
+      "value": 0.43
+    },
+    {
+      "name": "ik_reachable",
+      "passed": true,
+      "value": null
+    },
+    {
+      "name": "path_clear",
+      "passed": true,
+      "value": 0.07
+    }
+  ],
+  "diagnostics": {
+    "pick_nearest_entity": "target_cylinder",
+    "pick_on_target": true,
+    "pick_xy_error_m": 0.012,
+    "place_in_target_region": true
+  },
+  "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+  "er_item_ids": [
+    "er-plan-point/K0",
+    "er-plan-traj/K0"
+  ],
+  "er_partition_id": "gemini-robotics-er-2-preview__er-plan-v1__b87df3de",
+  "er_request_sha256s": [
+    "ee75fc61841ad611ca4c3a18412577a34a318e04e7de53f34722d3a7d9f05f91",
+    "b028000c7dbb0c4df9132cbcae984ff90d52f04c90272d7a007a68587d81cea7"
+  ],
+  "exec": {
+    "pick_xy_m": [
+      0.42,
+      -0.08
+    ],
+    "place_xy_m": [
+      0.38,
+      0.21
+    ],
+    "schema": "er-plan-exec-v1",
+    "via_xy_m": [
+      [
+        0.4,
+        0.02
+      ]
+    ]
+  },
+  "image_size": [
+    320,
+    240
+  ],
+  "mjcf_sha256": "9fb729c1f1fb9aaebcbf2c2dce9a98cfe15c45488b4e036b9d218819adc205f1",
+  "reject_reason": null,
+  "robot_model": "franka_panda",
+  "schema": "er-plan-v2",
+  "slot_key_sha256": "3d92a1e7e2e4d2787b2cc83276c72a23e7f3b9f97f82cff837332bc86e1475b6",
+  "status": "accepted",
+  "target_shape": "cylinder",
+  "task_type": "pick_and_place",
+  "waypoints": [
+    {
+      "depth_mm": 612.0,
+      "index": 0,
+      "kind": "pick",
+      "pixel": [
+        171.0,
+        150.0
+      ],
+      "source": "point_named",
+      "xyz_world_m": [
+        0.42,
+        -0.08,
+        0.02
+      ]
+    },
+    {
+      "depth_mm": 598.5,
+      "index": 1,
+      "kind": "via",
+      "pixel": [
+        160.0,
+        120.0
+      ],
+      "source": "traj_step:1",
+      "xyz_world_m": [
+        0.4,
+        0.02,
+        0.18
+      ]
+    },
+    {
+      "depth_mm": 587.0,
+      "index": 2,
+      "kind": "place",
+      "pixel": [
+        150.0,
+        96.0
+      ],
+      "source": "traj_step:2",
+      "xyz_world_m": [
+        0.38,
+        0.21,
+        0.02
+      ]
+    }
+  ]
+}

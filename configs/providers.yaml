@@ -6,7 +6,8 @@
 # "Provider rule"): embedding spaces must never be mixed (index manifest, invariant 12).
 #
 # Validation rules (robosearch.settings.load_providers_config):
-#   - the six tasks below are required; `router_llm_fallback` is optional; other names and
+#   - the six tasks below are required; `router_llm_fallback` and the Phase 7 tasks (`er_bench`,
+#     `er_judge`, `er_annotate`, `media_query`, `er_agent`, `er_baseline`) are optional; other names and
 #     duplicate keys are rejected (YAML anchors / `<<` merge keys are fine)
 #   - provider must match the tier: mock -> mock; local -> hf_local | mlx_local | ollama;
 #     api -> openai_api | gemini_api (so an API provider can never hide under `tier: local`)
@@ -75,6 +76,59 @@ judge:                             # Phase 3 (user-approved 2026-11-28, Q-6): lo
   model: mlx-community/Qwen2.5-7B-Instruct-4bit
   revision: c26a38f6a37d0a51b4e9a1eb3026530fa35d9fed
   extra: {max_new_tokens: 160}
+
+# Phase 7 rows (ADR-0023 D-6, tasks P7-03b and P7-03c): ENABLED 2026-12-19 on the user's approval of the
+# per-task budgets (D-078). Optional tasks, one row per task name; `er_agent` stays unconfigured until
+# its own budget is decided at `P7-E0`.
+# The api rows are CEILINGS, not forecasts: the guard charges the cheaper of this cap and
+# ROBOSEARCH_API_BUDGET_USD (default 5), and a call also needs ROBOSEARCH_ALLOW_API=1 / --allow-api,
+# GEMINI_API_KEY in the gitignored .env and a price entry the USER writes in configs/api_prices.yaml
+# (no entry, no call). `build_providers` skips these api rows (P7-F5; the ER stages build their provider
+# through providers.gemini_robotics behind the guard); every other api row is still refused. The local
+# baseline needs no budget and no key.
+er_bench:                          # ER-Sim-Bench and its ablations (stratified 200 of bench-diverse)
+  tier: api
+  provider: gemini_api
+  model: gemini-robotics-er-2-preview
+  budget_usd: 45
+
+er_judge:                          # vision-only Tier 2 judge (er-v / er-vf), new label partitions
+  tier: api
+  provider: gemini_api
+  model: gemini-robotics-er-2-preview
+  budget_usd: 75
+
+er_annotate:                       # annotation audit (suspect strata, at most 300 rendered episodes)
+  tier: api
+  provider: gemini_api
+  model: gemini-robotics-er-2-preview
+  budget_usd: 55
+
+media_query:                       # parsing an image or video the user uploads
+  tier: api
+  provider: gemini_api
+  model: gemini-robotics-er-2-preview
+  budget_usd: 5
+
+er_agent:                          # simulation-only agent experiments and the E2 plan stage (D-081 ceiling 30)
+  tier: api
+  provider: gemini_api
+  model: gemini-robotics-er-2-preview
+  budget_usd: 40
+
+casp_gen:                          # Phase 8 (ADR-0024 D-6, D-6a, D-13): generator of CaSP policy programs, local only (no api tier)
+  tier: local
+  provider: mlx_local
+  model: mlx-community/Qwen2.5-Coder-7B-Instruct-4bit
+  revision: 019cc73c45c770444708a6dd8690c66243cc5c80
+  extra: {max_new_tokens: 1024}    # cap of one request; greedy decoding
+
+er_baseline:                       # local ER-Sim-Bench baseline (ADR-0004 pin), never api, no budget
+  tier: local
+  provider: mlx_local
+  model: mlx-community/Qwen2-VL-2B-Instruct-4bit
+  revision: 01af461cdb9574acc09084a0ef94e216e142b085
+  extra: {max_new_tokens: 1024}    # upper bound of ERRequest.max_output_tokens
 
 # ---------------------------------------------------------------------------
 # Example: local tier (on-device Hugging Face / MLX / Ollama). Do not enable before the

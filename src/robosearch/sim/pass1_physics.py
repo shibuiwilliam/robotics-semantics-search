@@ -35,6 +35,11 @@ Stored layout (``PASS1_LAYOUT_VERSION``): row 0 of every array is the initial st
 run identity and of each ``ground_truth.json`` marker; an episode committed under another layout
 is simulated again, never mixed in.
 
+ER-planned corpora (ADR-0023 A-22, ``Pass1Config.er_plan``). A slot whose accepted plan record is
+absent produces no episode and is listed under ``no_plan`` in its shard's outputs; a shard is
+marked done all the same, so the plan stage must have finished before an ER-planned Pass 1 starts
+(a plan that arrives later is executed by a run with a new run id).
+
 Rerunning a finished run does no work and changes no bytes. ``run_id="latest"`` resumes the
 newest run (``<runs_dir>/LATEST``). Resuming with a changed config raises
 :class:`~robosearch.storage.run_manifest.ConfigMismatchError`.
@@ -81,6 +86,7 @@ from robosearch.sim._pass1.episode import (
     load_committed,
     run_episode,
 )
+from robosearch.sim._pass1.er_plan import resolve_job_plan
 from robosearch.sim.base import PhysicsEngine
 from robosearch.sim.episode_ids import check_run_id, episode_id_for
 from robosearch.sim.sampler import sample
@@ -155,6 +161,7 @@ class ShardResult:
     telemetry_bytes: int = 0
     sim_wall_sec: float = 0.0
     error: str | None = None
+    no_plan: tuple[str, ...] = ()  # ER-planned corpus: slots without an accepted plan (no episode)
 
 
 @dataclass(frozen=True)
@@ -308,8 +315,22 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
             )
             provenance = engine.provenance()
             results: list[EpisodeResult] = []
+            no_plan: list[str] = []
             for job in spec.jobs:
-                done = load_committed(job, paths, run_id=spec.run_id, provenance=provenance)
+                # ER-planned corpus (ADR-0023 A-22): the digest is recomputed here, before any
+                # step, and a slot without an accepted plan produces no episode
+                plan = resolve_job_plan(job, spec.config, paths)
+                if plan is None and spec.config.er_plan is not None:
+                    no_plan.append(job.episode_id)
+                    manifest.heartbeat(spec.shard_id, worker=worker)
+                    continue
+                done = load_committed(
+                    job,
+                    paths,
+                    run_id=spec.run_id,
+                    provenance=provenance,
+                    er_plan_sha256=None if plan is None else plan.er_plan_sha256,
+                )
                 if done is None:
                     done = run_episode(
                         job,
@@ -318,6 +339,7 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
                         run_id=spec.run_id,
                         controller_factory=controller_factory,
                         engine=engine,
+                        plan=plan,
                     )
                 results.append(done)
                 manifest.heartbeat(spec.shard_id, worker=worker)
@@ -337,6 +359,7 @@ def run_shard(spec: ShardSpec, controller_factory: ControllerFactory | None = No
             recovered=sum(1 for r in results if r.recovered),
             telemetry_bytes=sum(r.telemetry_bytes for r in results),
             sim_wall_sec=time.perf_counter() - t0,
+            no_plan=tuple(no_plan),
         )
     finally:
         manifest.close()
@@ -403,6 +426,8 @@ class _Parent:
                 "telemetry_bytes": r.telemetry_bytes,
                 "recovered": r.recovered,
             }
+            if r.no_plan:  # only an ER-planned corpus; legacy outputs stay byte-identical
+                outputs["no_plan"] = list(r.no_plan)
             self.manifest.mark_done(r.shard_id, outputs, worker=r.worker)
 
 

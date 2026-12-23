@@ -30,6 +30,7 @@ dependencies = [
     "filelock",
     "pyyaml",
     "h5py>=3.16.0",
+    "python-multipart",  # POST /v1/search/media (ADR-0023 D-11); was only transitive
 ]
 
 [project.optional-dependencies]
@@ -44,7 +45,7 @@ ml-local = [
     "mlx-lm; sys_platform == 'darwin'",
     "mlx-vlm; sys_platform == 'darwin'",
 ]
-api = ["openai", "google-genai"]
+api = ["openai", "google-genai>=2.9.0"]
 vespa = ["pyvespa"]
 ray = ["ray"]
 # Optional scale-out (Phase 5). None of these is needed by the default local setup.
@@ -147,7 +148,9 @@ markers = [
 #   > settings > schemas
 # `orchestration` (optional layer, ADR-0017) schedules the CLI as subprocesses; nothing imports it.
 # `|` marks independent siblings. `(cli)` is an optional layer (robosearch.cli exists since
-# P0-13; it is also listed in the C4/C5/C6 modules). `exhaustive = true` makes any NEW first-party top-level package that is not
+# P0-13; it is also listed in the C4/C5/C6 modules). `(cli_er)` (Phase 7, P7-A4: the `robosearch er`
+# sub-app, registered by cli) sits below cli and above api and never imports cli. `agentic` (Phase 7,
+# ADR-0023 addendum P7-E0) sits beside `api` (`api | agentic`: independent siblings). `exhaustive = true` makes any NEW first-party top-level package that is not
 # listed in C1 a violation (intended: a new package must be placed in the DAG deliberately).
 # NOTE: `sim` sits above `storage` so sim may import storage (D-016); sim must not import
 # providers/index (C2). Verified with import-linter 2.17 / grimp 3.20.
@@ -163,7 +166,8 @@ exhaustive = true
 layers = [
     "(orchestration)",
     "(cli)",
-    "api",
+    "(cli_er) | (cli_casp)",
+    "api | agentic | casp",
     "ltr",
     "search",
     "pipeline",
@@ -220,7 +224,11 @@ name = "C5 mujoco/glfw only in sim (invariant 4)"
 type = "forbidden"
 source_modules = [
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -239,7 +247,11 @@ type = "forbidden"
 source_modules = [
     "robosearch.orchestration",
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -277,7 +289,11 @@ type = "forbidden"
 source_modules = [
     "robosearch.orchestration",
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -299,7 +315,11 @@ type = "forbidden"
 source_modules = [
     "robosearch.orchestration",
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -318,7 +338,11 @@ type = "forbidden"
 source_modules = [
     "robosearch.orchestration",
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.search",
     "robosearch.pipeline",
     "robosearch.sim",
@@ -337,7 +361,11 @@ name = "C10 Dagster only in orchestration (ADR-0017)"
 type = "forbidden"
 source_modules = [
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -357,7 +385,11 @@ type = "forbidden"
 source_modules = [
     "robosearch.orchestration",
     "robosearch.cli",
+    "robosearch.cli_er",
+    "robosearch.cli_casp",
     "robosearch.api",
+    "robosearch.agentic",
+    "robosearch.casp",
     "robosearch.ltr",
     "robosearch.search",
     "robosearch.pipeline",
@@ -369,4 +401,75 @@ source_modules = [
     "robosearch.schemas",
 ]
 forbidden_modules = ["jax", "jaxlib"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C12 agentic keeps its loop process light (ADR-0023 addendum P7-E0)"
+type = "forbidden"
+source_modules = ["robosearch.agentic"]
+forbidden_modules = ["robosearch.ltr", "robosearch.pipeline"]
+
+[[tool.importlinter.contracts]]
+name = "C13 agentic reaches models only via provider Protocols (ADR-0023)"
+type = "forbidden"
+source_modules = ["robosearch.agentic"]
+forbidden_modules = [
+    "robosearch.providers.api_guard",
+    "robosearch.providers.gemini_robotics",
+    "robosearch.providers.gemini_batch",
+    "robosearch.providers.mock",
+    "robosearch.providers.mock_er",
+    "robosearch.providers.mock_policy",
+    "robosearch.providers.hf_local",
+    "robosearch.providers.mlx_local",
+    "robosearch.providers.local_er",
+    "robosearch.providers.ollama",
+    "robosearch.providers._extra",
+    "robosearch.providers._generative",
+    "robosearch.providers._hf",
+    "robosearch.providers._mlx",
+]
+allow_indirect_imports = true
+
+# Phase 8 (P8-C2, ADR-0024 D-3): Code as Search Policies. casp is a sibling of api and agentic.
+[[tool.importlinter.contracts]]
+name = "C14 casp keeps its process light and off the renderer (ADR-0024)"
+type = "forbidden"
+source_modules = ["robosearch.casp"]
+forbidden_modules = ["robosearch.ltr", "robosearch.pipeline", "robosearch.sim"]
+
+[[tool.importlinter.contracts]]
+name = "C15 casp reaches models and indexes only via Protocols (ADR-0024)"
+type = "forbidden"
+source_modules = ["robosearch.casp"]
+# Whole packages are forbidden; the allow-list below is the only way in (P8-V1: a named deny-list
+# missed providers._images, _agent_checks, ts_summary and device).
+forbidden_modules = ["robosearch.providers", "robosearch.index"]
+ignore_imports = [
+    "robosearch.casp.** -> robosearch.providers.base",
+    "robosearch.casp.** -> robosearch.providers.factory",
+    "robosearch.casp.** -> robosearch.index.base",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "C16 the PolicyPy interpreter is self-contained (ADR-0024)"
+type = "forbidden"
+source_modules = ["robosearch.casp.lang"]
+forbidden_modules = [
+    # no corpus, model, server or CLI code
+    "robosearch.search", "robosearch.storage", "robosearch.index", "robosearch.providers",
+    "robosearch.settings", "robosearch.schemas", "robosearch.ltr", "robosearch.pipeline",
+    "robosearch.sim", "robosearch.api", "robosearch.agentic", "robosearch.cli",
+    "robosearch.cli_er", "robosearch.cli_casp", "robosearch.orchestration",
+    # no other part of casp (the registry, the SDK and the budgets are injected)
+    "robosearch.casp.sdk", "robosearch.casp.runtime", "robosearch.casp.workspace",
+    "robosearch.casp.generate", "robosearch.casp.registry", "robosearch.casp.bench",
+    "robosearch.casp.host", "robosearch.casp.structure",
+    # no process, file, network or dynamic-import capability of the standard library
+    "os", "sys", "subprocess", "importlib", "builtins", "ctypes", "socket", "ssl",
+    "pathlib", "shutil", "tempfile", "io", "pickle", "marshal", "shelve", "inspect",
+    "types", "gc", "runpy", "code", "codeop", "threading", "multiprocessing", "signal",
+    "urllib", "http",
+]
 allow_indirect_imports = true

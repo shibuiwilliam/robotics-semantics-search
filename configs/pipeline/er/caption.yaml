@@ -1,0 +1,99 @@
+# ER caption overlay (ADR-0023 addendum A-23 / A-24, workstream K / `P7-K1`, ADR-0004, task
+# `er_annotate`); loaded by robosearch.pipeline.er_caption.load_caption_config (validated pydantic loader, unknown
+# keys rejected).
+#
+# Scope (CLAUDE.md 2.2, the scoped exception to "never per-segment VLM captioning of a whole
+# corpus"): RENDERED `event_phase` segments of one named corpus (2,891 for bench-diverse), the ER
+# answers stored as lake records of their own partition, appended to the template caption of a NEW
+# index name by `robosearch index --caption-overlay er:<partition_id>`. The annotation files, the
+# base index, the catalog and the manifest schema are never written.
+#
+# !!! PARTITION IDENTITY (ADR-0023 D-5, ER rule 9.2) !!!
+# `prompt_version`, `thinking_level`, `max_output_tokens`, `keyframe_rule`, `resolution`, `views` and
+# the answer schema enter the options hash of the partition. The values `er-cap-v1`, 1024 output
+# tokens at `thinking_level: low` (8192 at `high`) are frozen by ADR-0023 addendum A-24. Changing
+# ANY of them (the prompt text below included: bump `prompt_version`) starts a new partition and
+# needs an ADR-0023 addendum, a dry-run estimate and the user's approval above $1 or 1,000 calls.
+# The runner sends `ERRequest(thinking_level, max_output_tokens, schema=ERCaptionAnswer)` through
+# `reason_json_detailed` (P7-RV3a), so the request itself carries the values the hash covers and
+# the schema it sends is the registered one whose digest is in the options.
+version: 1
+description: "ER caption overlay: event_phase segments, labelled keyframes, post-checked captions"
+
+prompt_version: er-cap-v1
+task: er_annotate                 # the guard row that pays for the run (configs/providers.yaml)
+
+# ------------------------------------------------------------------------------------ keyframes
+# ADR-0004 decision 3 / ADR-0023 D-1 "event-first-k6": the nearest PERSISTED frame of each event of
+# the segment (at most `event_frames`, earliest first), the other slots uniformly spaced including
+# the first and last frame of the window; the model sees `F00 t=..s` labels (the Captioner adapter
+# writes them) and the post-check reads the same stored times back from the record.
+camera: third_person_cam
+fps: 30.0                         # container frame rate of the stored mp4
+keyframes: 6
+event_frames: 4
+min_frames: 2                     # fewer stored frames inside the window: the segment is skipped
+keyframe_rule: event-first-k6
+resolution: [320, 240]            # (width, height) of the stored frames; never upscaled
+views: [third_person_cam]
+
+# --------------------------------------------------------------------------------- request caps
+thinking_level: low               # ADR-0023 D-1 default (`high` bills thoughts as output)
+max_output_tokens: 1024           # thoughts included; A-24: 1,024 at `low` (8,192 at `high`)
+timeout_sec: 120.0                # per attempt (D-1)
+max_retries: 2                    # schema retries per request, each attempt paid (D-6)
+
+# ------------------------------------------------------------------------------------ selection
+selection:
+  segment_types: [event_phase]    # only rendered event_phase segments; others need a new decision
+
+# ---------------------------------------------------------------------------------- dry run
+dry_run:
+  expected_output_tokens: 160     # an estimate: a 1 to 3 sentence caption plus the JSON wrapper
+
+# -------------------------------------------------------------------------------- trust status
+# ADR-0023 addendum A-23 / A-24: the overlay is NOT a D-9 consumer (it is an evaluation-only index,
+# each caption is accepted or rejected by the deterministic ADR-0004 post-check), so there is no
+# `caption` capability, no trust row and no trust key here. Using the overlay index for serving, LTR
+# training or any label is a new consumer and needs the trust policy first.
+
+# ------------------------------------------------------------------------------------- overlay
+overlay:
+  index_suffix: "-er"             # default new index name: <corpus><suffix>
+  reembed_text: true              # ADR-0004: the text embedder sees the final caption (local, no API)
+  apply_batch_size: 64            # documents fetched, rewritten and re-fed per batch
+
+# ----------------------------------------------------------------------------------------- prompt
+prompt:
+  # Prompt A2 of ADR-0004 decision 4, verbatim (positive instruction only; prompt B, which added a
+  # "do not mention" sentence, made the model invent events: 28/100 hard contradictions against
+  # 6/100). Human-readable facts come from the template vocabulary, never raw identifiers.
+  # Placeholders: {n_frames} {times} {max_words} {robot} {entities} {events} {peak_force} {success}.
+  max_words: 60
+  template: |-
+    These {n_frames} images are keyframes of one robot manipulation segment, taken at {times} from the episode start. Write a caption in English: 1 to 3 sentences, at most {max_words} words, describing what the robot does and what happens to the objects. The caption MUST be consistent with these ground-truth physics facts and must not contradict them:
+    - robot: {robot}
+    - scene entities: {entities}
+    - physics events in time order: {events}
+    - peak contact force: {peak_force}
+    - task success: {success}
+    Output only the caption text.
+
+# -------------------------------------------------------------------------------------- post-check
+# ADR-0004 rules R1 to R9 and Q1 to Q5, run in code on every stored caption (the verdict is
+# recomputed offline from the record and the annotation, never stored): same thresholds as
+# configs/pipeline/vlm_captioner.yaml.
+check:
+  max_words: 66
+  repeat_shingle_words: 6
+  loop_shingle_words: 3
+  loop_shingle_min_count: 4
+  max_word_run: 3
+  max_non_ascii_ratio: 0.05
+  force_tol_n: 0.06
+  force_tol_int_n: 0.5
+  time_tol_sec: 0.051
+  unitless_tol: 0.011
+  slip_stat_support_mps: 0.005
+  contact_force_n: 1.0
+  use_slip_stat: false

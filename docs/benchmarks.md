@@ -761,6 +761,409 @@ Source: `data/reports/p6/g6.json`, `checks["G6-7"]`, from the G6 acceptance run 
 
 Sample counts: four examples times five repetitions for each preset; 35 probes times five for `/v1/similar`. Task: P6-E1.
 
+## Phase 7 (ER-Sim-Bench, measured 2026-12-20)
+
+Measured on 2026-12-20 in Phase 7 task P7-A8 (calibration analysis) of the base run P7-A6 and the paid pilot P7-A5. The ER runs call the Gemini API (`gemini_api`, paid). The local baseline runs on-device (`mlx_local`, no API, $0). The design is in [ADR-0023](decisions/0023-embodied-reasoning-er2.md) and [phase7-embodied-reasoning.md](phase7-embodied-reasoning.md). The full analysis is in `data/reports/p7/er-bench/gemini-robotics-er-2-preview__erb-v1__acd6c44b/report.md` (run report), `data/reports/p7/calibration/calibration.md` (ER calibration), `data/reports/p7/calibration/calibration-baseline.md` (ER against the local baseline) and `data/reports/p7/calibration/trust_proposal.csv` (trust proposal, 412 rows).
+
+### Paid runs and spend
+
+| Run | Scope | Estimate (USD) | Spend (USD) | Task |
+| :--- | :--- | ---: | ---: | :--- |
+| Paid pilot | 8 episodes | 0.9661 | 1.6439 | P7-A5 |
+| Base run, `gemini-robotics-er-2-preview__erb-v1__acd6c44b` | 200 sample episodes + 55 counterfactual hosts; 2,417 requests | 42.4763 expected (dry run); ceiling 67.98 | 38.8232 (ledger, this run) | P7-A6 |
+| Annotation audit, `gemini-robotics-er-2-preview__erb-v1__acd6c44b` (259 episodes, 176 new calls, 0 failed) | 259 episodes | 9.9755 (ceiling 13.052) | 9.1542 (ledger) | P7-C2 |
+| Judge overlap, `er-v`, 500 pairs (0 failed) | 500 overlap pairs | 9.6562 | 7.7715 (ledger) | P7-B3 |
+| Judge overlap, `er-vf`, 500 pairs (0 failed) | 500 overlap pairs | 9.9739 | 7.8060 (ledger) | P7-B3 |
+| Judge on `visual-v1`, `er-v` pilot, 450 pairs (0 failed) | 450 pairs | 8.9628 | 7.2222 (ledger) | P7-B3 |
+| Caption pilot, `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc` | 60 segments | 0.8626 | 0.8235 (ledger) | P7-K2a |
+| Agent pilot, `gemini-robotics-er-2-preview__er-agent-v1__a92893e2` | 6 pairs | 1.5346 | 0.7443 (ledger) | P7-E5a |
+| Caption full run, `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc` | 2,763 calls (60 from the pilot cached), 0 failed | 40.1838 expected (ceiling 64.0561) | 38.6917 (ledger, this run; reported 38.3436) | P7-K2b |
+| Media query parse, `gemini-robotics-er-2-preview__media-parse-v1__7c4f67cb` | 60 parses, 0 failed | 0.4060 expected (ceiling 1.4548) | about 0.35 (ledger) | P7-D3 |
+| Cumulative, ledger total after all paid runs (er_bench 40.47, er_annotate 48.32, er_judge 22.80, er_agent 0.74, media_query 0.35) | ledger rows: reserve = settle 6,979, usage 6,976 | | 112.68 | |
+
+- Ledger reconciliation (2026-12-22): the cumulative row is the SUM OF THE `usage` ROWS of `data/.cache/api_ledger.jsonl` (reported cost of each call): er_bench 40.47, er_annotate 48.32 (C2 9.1542, K2a 0.8235, K2b 38.3436), er_judge 22.80, er_agent 0.74, media_query 0.35, total 112.68. The per-run figures printed as 'spent this run (ledger)' (C2 9.1542, K2a 0.8235, K2b 38.6917) are what the guard CHARGED (the larger of the reported and the token-estimated cost per call), so the charged total is about 113.03; the K2b difference is 0.3481. Reserve and settle rows are equal (6,979), usage rows 6,976.
+- Pilot overrun: the pilot spent $1.6439 against an estimate of $0.9661. The cause was a measured frame cost of 1,075 tokens per 320×240 frame against the assumed 258. The estimates were then re-based on measurements in `configs/pipeline/er/tokens.yaml`: `small_tokens` 1075 and `tile_tokens` 1075 (measured), video about 61 tokens/s measured (configured 65). The progress and temporal prompts are about 81 % of the cost.
+- Base run dry run: 2,417 requests, of which 95 were already recorded from the pilot and 2,322 were new calls (all ok). Ledger rows: reserve 2,417, settle 2,417, usage 2,414. The run started about 01:34Z and finished before 05:50Z on 2026-12-20 (about 15 calls per minute early in the run).
+- Base run result: 2,417 items, 2,416 ok, 1 failed (0 failed new calls in the run). The failed item is `erb-contact-v1` / K1 of episode `01KB3W4Z39N5CJZEMCSCS8V02M`, error class `incomplete` (the output cap of 1,024 tokens was reached; not retried).
+- Report digest (`report.json` sha256): `b150bc299f6260849eb4cbd7309b532c7dd0dbd438480c0c68e135f008a4baf6`. An offline rescore from the lake records reproduces this digest.
+- Not run, by user decision (standard price, base run only): ablations of thinking level, resolution, `code_execution`, multi-view, repeatability and batch.
+
+### Configuration of the base run
+
+Partition `gemini-robotics-er-2-preview__erb-v1__acd6c44b`; provider `gemini_api`; prompt version `erb-v1`; options hash `acd6c44bbac80c3a`; `thinking_level` low; `store` false; no tools; one view (`third_person_cam`); 320×240; keyframe rule `kf2fps-v1+k1=first_at_or_after_contact_start`; one repeat. Scored: 255 episodes (200 sample + 55 counterfactual hosts outside the sample).
+
+### ER-Sim-Bench headline per capability (ER base run)
+
+Rates carry a Wilson 95 % interval on k_eff; means carry a seeded episode bootstrap (2,000 resamples). `n units` counts distinct episodes (pairs for `counterfactual`, items for `count` and `contact`). Trivial baselines are computed by the evaluator on the same 200 sample episodes (derived; not in `report.json`). The local baseline column is "all items, failed = 0" from `calibration-baseline.md`.
+
+| Capability | Primary metric | n units | ER value [95 % interval] | Trivial baseline, same sample | Local baseline, all items (failed = 0) |
+| :--- | :--- | ---: | :--- | :--- | :--- |
+| `point_named` | hit rate of the first point on the target (visible targets) | 200 | 0.895 [0.845, 0.930] | not measured (a random-point baseline needs mask truth) | 0.004 [0.000, 0.009] |
+| `point_all` | precision: share of returned points on an item | 200 | 0.896 [0.845, 0.930] | not measured | 0.281 [0.228, 0.340] |
+| `boxes` | precision at IoU >= 0.5 (Hungarian, same label family) | 200 | 0.492 [0.422, 0.559] | not measured | 0.000 |
+| `count` | exact count rate | 57 | 0.719 [0.592, 0.819] | per-scenario modal count 0.439 (25/57) | 0.246 [0.140, 0.351] |
+| `contact` | share within 10 px at 320 wide | 188 | 0.516 [0.445, 0.586] | not measured | 0.000 |
+| `trajectory` | 2D valid rate (every applicable test holds) | 114 | 0.588 [0.496, 0.674] | not measured | 0.000 (5 of 114 answered; not comparable) |
+| `outcome_binary` | binary success accuracy (unclear counts as wrong) | 200 | 0.620 [0.551, 0.684] | always-failure 0.790 (158/200); 0.751 (127/169) on the 169 episodes left after excluding 31 goal-true failures | 0.275 [0.218, 0.341] |
+| `outcome_mode` | failure-mode agreement | 200 | 0.415 [0.349, 0.484] | majority mode (drop) 0.215 (43/200) | 0.235 [0.182, 0.298] |
+| `completion` (keyframe labels) | share within 1 s of the truth (null = miss) | 42 | 0.619 [0.468, 0.750] | best constant frame 0.571 (24/42), chosen after the fact | 0.238 [0.135, 0.385] |
+| `failure_time` | share within 1 s of the truth (null = miss) | 116 | 0.112 [0.067, 0.182] | best constant frame 0.560 (65/116), chosen after the fact | 0.293 [0.218, 0.382] |
+| `progress` | exact bucket rate (130 of 600 cuts ambiguous, excluded) | 177 | 0.330 [0.263, 0.400] | modal bucket (60-80) 0.323 (152/470) | 0.117 [0.079, 0.175] |
+| `progress_within1` | share within one bucket | 177 | 0.647 [0.571, 0.711] | best constant bucket (40-60) 0.651 (306/470) | 0.389 [0.321, 0.463] |
+| `counterfactual` | accuracy on pairs (design base rate 0.5) | 57 | 0.754 [0.629, 0.848] | always-A 0.596 (34/57); ER vs always-A exact McNemar p = 0.093 | 0.596 [0.467, 0.714] |
+| `refusal_correct` (`point_named`, target not visible) | rate (39 items) | 38 | 0.462 [0.325, 0.627] | — | — |
+| `moment_mp4` (report only) | share within 1 s, documented MP4 prompt | 42 | 0.714 [0.564, 0.828] | — | not attempted (a local model cannot read video) |
+
+Reading the headline (interpretation of the numbers above, from `calibration.md` sections 2 to 4):
+
+- Below or at a trivial baseline: `outcome_binary` (0.620 against always-failure 0.790); `progress` and `progress_within1` (at the constant); `completion` (at the constant, paired exact McNemar p = 0.804); `failure_time` (0.112 against a constant 0.560, which is optimistic because the constant was chosen after the fact); `counterfactual` (not significantly above always-A).
+- `point_named` hit rates are conditional on the target being visible. ER still returns a point in 53.8 % of the cases where the named target is not visible (`refusal_correct` 0.462). ER cannot be used as a visibility oracle.
+- ER answers "success" for 106 of 200 episodes (truth 42), never answers `collision`, and answers `unclear` 0 times.
+- `boxes` is affected by the label protocol: 129 of 431 returned boxes carry no label family and 95 carry the frame tag "K1". The truth includes one robot and one table-top box per frame, and ER returns no table label.
+- `point_all` precision differs by robot (`franka_panda` 0.816, `ur5e_2f85` 0.996). The Franka misses are on `table_top` labelled "yellow stick"; the element is not identified.
+- About 400 cells were looked at across seven stratification dimensions over 200 episodes. Strata with fewer than 20 units are flagged `insufficient`; some cells that look good will be chance.
+
+### Local baseline (no API, $0)
+
+Partition `mlx-community-qwen2-vl-2b-instruct-4bit-r01af461c__erb-v1__acd6c44b` (`mlx_local`, model revision `01af461c...`, greedy decoding, one run). Items 2,217: 1,825 ok, 392 failed (all `invalid_output`). Report digest `f44356a24ffdc7c9048ac2cbba4e015c6a8dc238aa91c8df4f69b0090ccd656b` (short `f44356a2`); an offline rescore reproduces it. Run on the reference machine under the heavy-job lock (`scripts/heavy_lock.py`), resumable: a first start at about 06:03Z was stopped at about 06:09Z with 13 episodes recorded, the resume at 06:18Z processed the rest (87 of 200 episodes at 06:50Z); the finish time was not recorded, it was found complete at 10:40Z. Measured pace about 2.3 episodes per minute.
+
+- Failures by prompt (lake records): trajectory 109 of 114, boxes 142 of 200, point_all 60 of 200, point_named 79 of 600, contact 1 of 189, count 1 of 57. None on progress, temporal or counterfactual prompts. The raw text of failed items is not stored, so the cause of the failures is not measured.
+- ER is higher on 12 of 13 capabilities. ER's interval lies entirely above the baseline's on 11 of 13; the counterfactual intervals overlap (paired difference 0.158 [0.000, 0.316]); the baseline is higher on `failure_time` (0.293 against ER 0.112; paired difference -0.181 [-0.293, -0.078]).
+- The baseline answers constants: progress "0-20" in 461 of 470 scored cuts, counterfactual "A" in 57 of 57. It is therefore a floor, not a cheap-model reference, and it is not a trust argument.
+
+### Trust status and caveats
+
+- No ER output is above `audit_only` until the P7-A9 addendum is accepted (`calibration.md` header). The trust proposal counts are mechanical 387 / 19 / 5 / 1 (`audit_only` / `soft_boost` / `pseudo_label` / `hard_filter`) and proposed 398 / 9 / 5 / 0. This is a proposal, not a decision.
+- One repeat only: model non-determinism is not measured, so every interval reflects episode sampling only, not run-to-run variance.
+- Valid only for the measured configuration (above). Any other model id, prompt version, option or partition is a new partition and a re-measurement (CLAUDE.md section 9.2, ER rule).
+- The ablations (thinking, resolution, `code_execution`, multi-view, repeatability, batch) were not run, so no conclusion about whether they would lift a weak capability is possible from this data.
+
+### Annotation audit (P7-C2, run 2026-12-21)
+
+Measured on 2026-12-21: the audit run is task P7-C2 and the triage is task P7-C3 (evaluator, offline analysis of stored files; no API). The audit is an ER second opinion on the physics annotations. It uses the base-run partition `gemini-robotics-er-2-preview__erb-v1__acd6c44b` and adds temporal answers (prompt `erb-temporal-v1`, one call per episode). The run report is in `data/reports/p7/er-audit/gemini-robotics-er-2-preview__erb-v1__acd6c44b/` (report digest `26e079e8d410622f8ec9dae55cd83f74017f4cced2ec57df100c636b6e93275c`). The triage is in `data/reports/p7/er-audit/triage/` (`triage.md`, `issues.md`).
+
+Run and spend:
+
+- Selection: 259 episodes of the 600 rendered (S1 stack/shelf drop 31, S2 success with slip 22, S3 UR5e capsule 31, S4 collision near parts 61, S5 failure without token 54, seeded control 60).
+- Calls: 83 episodes were already in the lake; 176 new calls, all ok, 0 failed.
+- Spend $9.1542 (ledger) against an estimate of $9.9755 (ceiling $13.052). Ledger total after the run: $49.62.
+
+Disagreements (triage of 192 listed episodes; "listed" = any of rules a, b, c or c_gap; "strict" = rules a, b or c only; rule c_gap lists 14 episodes where ER and the label agree):
+
+| stratum | n | strict rate [Wilson 95 %] | risk difference vs control (Fisher p) |
+| :--- | ---: | :--- | :--- |
+| S1 stack/shelf drop | 31 | 20/31 = 0.645 [0.469, 0.789] | +0.145 (p = 0.27) |
+| S2 success with slip | 22 | 8/22 = 0.364 [0.197, 0.570] | -0.136 (p = 0.32) |
+| S3 UR5e capsule | 31 | 31/31 = 1.000 [0.890, 1.000] | +0.500 (p < 1e-4) |
+| S4 collision near parts | 61 | 60/61 = 0.984 [0.913, 0.997] | +0.484 (p < 1e-4) |
+| S5 failure without token | 54 | 29/54 = 0.537 [0.406, 0.663] | +0.037 (p = 0.71) |
+| control | 60 | 30/60 = 0.500 [0.377, 0.623] | (reference) |
+| all | 259 | 178/259 = 0.687 (listed 192/259 = 0.741) | |
+
+Reading (from `triage.md` section 1):
+
+- S1, S2 and S5 do not exceed the control on the raw rate.
+- S3 and S4 sit at the ceiling by construction: rule b maps `collision` only to the ER outcome `collision`, and ER answered `collision` for 1 of the 94 collision-mode episodes. Their rates say nothing about collisions.
+- S1 is the one stratum where listing carries information: 13 of the 21 listed S1 episodes hold a confirmed defect (below), against 0 of the 10 unlisted, Fisher p = 0.0013. The same 13 are also found without ER.
+
+Triage of the 192 listed episodes (one class per episode, from a deterministic rule on stored physics and segmentation, with the viewed sample overriding the rule where they differ):
+
+| class | n of 192 | share [Wilson 95 %] |
+| :--- | ---: | :--- |
+| detector_gap | 14 | 0.073 [0.044, 0.119] |
+| label_policy | 86 | 0.448 [0.379, 0.519] |
+| er_error | 67 | 0.349 [0.285, 0.419] |
+| render_issue | 25 | 0.130 [0.090, 0.185] |
+
+- `label_policy` (86): 42 episodes where the goal predicate is true at the last sample and the label keeps the failure event (the documented precedence of a failure event over the goal); 29 where ER names the visible consequence and the label keeps the earlier cause; 12 are the T1 label defects below; 3 other rows (1 borderline 30 mm fall, 2 time-gap rows of rounded objects).
+- `er_error` (67): 46 are coarse answers, not wrong ones (ER says `not_completed` for a collision- or drop-labelled episode whose task visibly was not completed); 11 lenient; 9 ER says `success` on a visibly unplaced object; 1 the only `collision` answer of the run, with no collision visible.
+- `render_issue` (25): 11 `push_slide` episodes where no target position is rendered; 13 where the target leaves the camera view in the last frames; 1 where the target is never visible.
+
+Precision of the audit as a detector of annotation problems. The D-10 literal formula counts every documented-policy case as a hit, so the confirmed-defect tiers are reported next to it:
+
+| definition of "annotation problem found" | n of 192 | precision [Wilson 95 %] |
+| :--- | ---: | :--- |
+| D-10 literal: `detector_gap` + `label_policy` | 100 | 0.521 [0.450, 0.590] |
+| confirmed defects, T1 + T2 | 13 | 0.068 [0.040, 0.112] |
+| T1 + T2 + T3 (adds the documented topple vocabulary gap) | 29 | 0.151 [0.107, 0.209] |
+| T1 to T4 (adds the unconfirmed threshold-edge candidates) | 40 | 0.208 [0.157, 0.271] |
+
+- T1, label defect (12, all S1): a settling release on a stack or shelf is counted as a drop, because `OutcomeMonitor` measures the drop height against the object's start height on the table (`_rest_z`; backlog B-85).
+- T2, real detector miss (1, S1 `shelf_place`): a real 184 mm drop with no `OBJECT_DROP` or `GRASP_LOSS` (backlog B-86).
+- T3, documented vocabulary gap (16, S5): a topple has no token; 14 of the 16 are capsules or ellipsoids (backlog B-86).
+- T4, threshold-edge, unconfirmed (11): slip onsets and one collision whose monitor metric is 7 % to 167 % above its threshold; the stored arrays do not confirm them.
+
+Confirmed defects per stratum (all 259 episodes):
+
+| stratum | n | T1 + T2 [Wilson 95 %] | T1 + T2 + T3 |
+| :--- | ---: | :--- | :--- |
+| S1 | 31 | 13/31 = 0.419 [0.264, 0.592] | 13/31 |
+| S2 | 22 | 0/22 [0.000, 0.149] | 0/22 |
+| S3 | 31 | 0/31 [0.000, 0.110] | 0/31 |
+| S4 | 61 | 0/61 [0.000, 0.059] | 0/61 |
+| S5 | 54 | 0/54 [0.000, 0.066] | 16/54 = 0.296 [0.191, 0.428] |
+| control | 60 | 0/60 [0.000, 0.060] | 0/60 |
+
+Limits of the triage (from `triage.md` section 0 and 3):
+
+- 71 of the 74 sampled rows were viewed frame by frame; the 121 rule-only rows were not. The rules were revised after the first viewing round, so the 71 of 71 agreement is in-sample and is not an accuracy figure; the first-pass agreement was roughly 80 % (approximate, from the evaluator's notes).
+- The triage is by one evaluator. The orchestrator's spot check is partial (`spotcheck.json`, a tag-6 draw of 20, 17 of them rule-only rows).
+- Not measured: ER repeatability (one call per episode); whether the T4 slips are real; the size of T1 over the whole 6,000-episode corpus and in non-rendered episodes (recommended, not run); any human-labelled ground truth (the physics reference is the monitor, which T1 shows to be wrong in places).
+- Intervals describe episode sampling only.
+
+What the numbers do not show: they do not show that ER found annotation errors (92 of 192 are `er_error` or `render_issue`), and ER's `success` is not evidence of success (ER says `success` for 50 of the 51 failed audited episodes whose goal predicate is true at the end). The audit changes no label and no trust cell; ER temporal outputs stay `audit_only` (ADR-0023 A-50 to A-58). Open items are backlog B-85 (monitor drop reference height), B-86 (topple token, the shelf-drop miss and the slip token mismatch), B-87 (the ADR-0023 D-10 audit rules overstate annotation problems) and B-88 (`push_slide` has no rendered target marker).
+
+### Judge overlap study (P7-B3, run 2026-12-21)
+
+Measured on 2026-12-21: the run is task P7-B3; the analysis is in P7-B4 part 1 (`data/reports/p7/judge/judge-overlap.md`, evaluator, offline, no API, no label written). The study runs the ER variant `er-v` (six labelled frames, no physics facts) on 500 pairs of the local 7B Tier 2 qrels view v3. The 500 pairs cover 114 queries (EN 60, JA 54) and 43 episodes.
+
+- ER partition `gemini-robotics-er-2-preview__norev__er-v-v1__2e7562f4__c64353459d`: 500 judged, 0 failed.
+- Spend $7.7715 (ledger) against an estimate of $9.6562. Ledger total after the run: $57.39 (er_bench 40.47, er_annotate 9.15, er_judge 7.77).
+
+Headline (ER `er-v` against the 7B, n = 500). Intervals are cluster bootstraps (B = 2,000, seed 20261221), by query (114 clusters) and by episode (43 clusters):
+
+| measure | ER `er-v` vs 7B | 95 % interval, query cluster | 95 % interval, episode cluster |
+| :--- | ---: | :--- | :--- |
+| quadratic weighted kappa | -0.065 | [-0.171, 0.049] | [-0.169, 0.027] |
+| exact agreement | 0.280 | not reported | not reported |
+| within 1 grade | 0.660 | not reported | not reported |
+| gate AUC, ER | 0.569 | [0.487, 0.642] | not reported |
+| gate AUC, 7B | 0.651 | [0.546, 0.751] | not reported |
+| gate AUC, ER minus 7B | -0.083 | [-0.229, 0.059] | [-0.227, 0.031] |
+| within-query Spearman, mean (23 queries; interval unit as stated in the analysis file) | 0.037 | [-0.142, 0.223] | not reported |
+
+- Permutation null (ER grades shuffled, 2,000 draws): QWK mean -0.001, 97.5th percentile 0.076. The observed -0.065 sits inside the null.
+- Constant "3" predictor of the 7B grade: exact 0.398, MAE 0.994, within 1 grade 0.790. ER against the 7B: exact 0.280, MAE 1.254, within 1 grade 0.660. ER is worse than the constant on exact agreement, MAE and within-1.
+- By language, QWK is 0.029 [-0.120, 0.179] for EN and -0.101 [-0.238, 0.040] for JA. The gate AUC gap is -0.202 [-0.351, -0.042] for EN (query cluster), the only gap whose interval excludes 0.
+- Grade distribution (grades 0 to 4):
+
+| judge | 0 | 1 | 2 | 3 | 4 | mean |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ER `er-v` | 2 | 48 | 149 | 210 | 91 | 2.68 |
+| 7B (v2s) | 91 | 14 | 105 | 199 | 91 | 2.37 |
+
+Reading (measurement first): on these 500 pairs ER `er-v` and the 7B show no measurable agreement; the kappa interval straddles 0. The gate AUC difference is within noise overall (both intervals include 0). The gates are physics facts that the 7B reads and `er-v` cannot see, so the AUC table shows what the 7B and ER do with gates, not which judge a human would prefer.
+
+Frame review of disagreements (labelled interpretation, not a rate): a seeded draw of 14 pairs where ER is at least 2 grades higher and 14 where the 7B is, one reviewer (the evaluator). 23 of the 28 sheets were viewed. The 7B was right or closer on 12, ER right or closer on 8, and 3 were undecidable. The draw is 14 + 14 by design, while the population is 105 ER-higher and 65 7B-higher, so the counts do not estimate population rates. The pattern (23 pairs) is that ER is right where the requirement is a visible relation, and the 7B is right where it is a physics event or a parameter. This is a hypothesis for the `er-vf` variant to test.
+
+Not measured (no artifact exists for these):
+
+- `er-vf` (ER with the facts the 7B reads): not run when this study was written; it was run later the same day on the same 500 pairs (next subsection).
+- The `visual-v1` pools (4,500 pairs, dry-run estimate $88.68) and the 7B on `visual-v1`: only a 450-pair `er-v` pilot of the pools was run later the same day (subsection after next); the other 4,050 pairs and the 7B on `visual-v1` were not run.
+- The video-leg diagnostic (RRF with and without the video legs): needs `visual-v1` judgments of the RRF rows, only a 300-row part exists (the 450-pair pilot).
+- ER repeatability (one call per pair; run-to-run variance unmeasured).
+- Agreement with humans: none exists for either judge on these pairs.
+
+The trust policy keeps the judge advisory: ER has no judge-capability row (A-50 to A-58). These numbers describe an advisory output and change no label, no ranker and no trust cell.
+
+### Judge with facts, er-vf (P7-B3, 500 overlap pairs)
+
+Run 2026-12-21 on the same 500 overlap pairs as the `er-v` study above, with the ER variant `er-vf` (`er-v` plus the physics facts that the 7B reads). Partition `gemini-robotics-er-2-preview__norev__er-vf-v2__58e1beca__6328a02489`: 500 judged, 0 failed. Spend $7.8060 against an estimate of $9.9739. The ledger holds 501 usage rows for this partition against 500 judgments; the cause is not visible in the files. This run supersedes the "er-vf not run" item of the overlap study above. Source: `data/reports/p7/judge/judge-part2.md` section 1 (evaluator, offline, no API, no label written); intervals are cluster bootstraps by query.
+
+- Agreement with the 7B: quadratic weighted kappa 0.198 [0.060, 0.339] against -0.065 [-0.171, 0.049] for `er-v`; paired gain +0.263 [0.114, 0.409]. Exact agreement 0.224 (`er-v` 0.280).
+- A constant grade 3 (the 7B's mode) beats both judges on exact agreement (0.398), within 1 grade (0.790) and MAE (0.994); `er-vf` gives 0.224, 0.646 and 1.290.
+- Gate AUC: `er-vf` 0.878 [0.828, 0.919], `er-v` 0.569, 7B 0.651. The gates are made of the facts shown to `er-vf`, so this AUC is circular and does not measure judge quality.
+- `er-vf` is lenient: 286 of 500 pairs (57 %) get grade 4; mean grade 3.19 against 2.37 for the 7B.
+- Frame review of 16 pairs with the largest `er-vf` and `er-v` shifts (labelled interpretation, not a rate): `er-vf` right or consistent with the physics and the gates on 15, undecidable on 1, `er-v` right on none.
+
+### Judge on visual-v1, er-v pilot (P7-B3, 450 pairs)
+
+Run 2026-12-21: 450 pairs (145 queries, 290 episodes) of `visual-v1`, judged with the same `er-v` partition as the overlap study (the pairs are separated by query set). 0 failed. Spend $7.2222 against an estimate of $8.9628. Source: `data/reports/p7/judge/judge-part2.md` section 2.
+
+- Gate AUC 0.586 [0.515, 0.658] (query cluster); RRF rows only 0.541. Hard negatives alone form one class, so they give no AUC.
+- Grades 0 to 4: 68 / 172 / 128 / 22 / 60.
+- Knowing only "is a hard negative" (no judge) gives AUC 0.708 [0.688, 0.730], above the pooled `er-v` AUC.
+- The go criterion suggested in the judge analysis (judge-part2 section 2.4; lower bound above 0.65) is not met. The local 7B has not judged `visual-v1`, so no comparison exists.
+- The gates are weak episode-level proxies for a 2 s window and cannot check relations. A low AUC therefore does not prove that ER is bad, and nothing here proves that it is good.
+- Not run: the remaining 4,050 `visual-v1` pairs (about $65.00 at the pilot rate; `er_judge` cap remainder $52.20).
+- The judge is not used as a label source; A-50 to A-58 are unchanged.
+
+### Caption pilot (P7-K2a)
+
+Partition `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc`: 60 segments in 59 episodes of `bench-diverse`; 60 calls, 0 failed. Spend $0.8235 against an estimate of $0.8626. Post-check: 51 accepted, 9 rejected (R2_success_claim 4, R4_drop 1, R8_wrong_object 4), a rejection rate of 15.0 % against a ceiling of 50 %. The pilot gate allows the full run to be requested. Source: orchestrator run record of 2026-12-21 (no report file cited).
+
+- Full run (2,891 rendered `event_phase` segments; index `bench-diverse-er`): estimated $41.05 expected, $65.44 ceiling, $20.52 as a batch. The expected cost is above the `er_annotate` cap of $40. **Not approved and not run at the time of the pilot;** the full run was run on 2026-12-22, see [Caption full run (P7-K2b)](#caption-full-run-p7-k2b-run-2026-12-22) below.
+
+### Caption full run (P7-K2b, run 2026-12-22)
+
+Partition `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc` (the pilot partition, so the 60 pilot answers were cache hits); prompt `er-cap-v1`; options hash `53d2c5cc4dc1`. Interactive calls (no batch).
+
+Run:
+
+- Scope: 2,902 rendered `event_phase` segments of `bench-diverse` in 600 episodes. 79 were skipped for no frames (`request:no_frames`). Of the rest, 60 were done in the pilot and 2,763 were called in the full run; all calls ok, 0 failed.
+- Time: about 3.7 hours (10:41Z to about 14:20Z), about 12 calls per minute.
+- Cost: reported cost 38.3436 USD; ledger spend of the run 38.6917 USD. Estimate 40.1838 USD expected, ceiling 64.0561 USD; `--max-usd` 50.2297.
+
+Post-check of the full partition (offline report, digest `2a7882465c52a94153175dc48a40551fc4519f44ed60b08d3913479b37262e6c`):
+
+- Checked 2,823 (including the 60 pilot segments); accepted 2,308; rejected 515 = 18.2 %.
+- Rejections by rule: R2_success_claim 163, R8_wrong_object 322, R4_drop 43, R4_collision 8, R4_slip 2, R6_negated_present 5. The rule counts sum to 543, more than the 515 rejected captions, so one caption can break more than one rule (inferred from the counts).
+
+Overlay identity (the overlay index is not built yet):
+
+- Model `gemini-robotics-er-2-preview`, prompt `er-cap-v1`, options `53d2c5cc4dc1`; captions 2,308.
+- Records sha256 `e70c91376d7f257e9c81f472bb12db224a65d4d14fe1be6594d208fbf9c04333`; overlay sha256 `271e596706063203d9c9483350c67fa8edb469cc8fb8d81e503df01b387a65de`.
+- ER captions are an overlay (index name `bench-diverse-er`) and change no document schema.
+
+Not done yet:
+
+- Building the overlay index `bench-diverse-er` and the NDCG@10 comparison on `visual-v1`.
+- The circularity disclosure for that comparison (to be carried by the report): the captions were written by ER from the same keyframes whose physics facts define the Tier 1 labels, and `visual-v1` intended gates are episode-level proxies of the same facts, so an NDCG@10 gain of `bench-diverse-er` over `bench-diverse` on `visual-v1` partly measures agreement of ER with the physics that built the queries; it is not evidence of better retrieval on real data.
+- The local 7B judge cross-check cannot run as planned because the pinned 7B judge weights (`Qwen2.5-7B-Instruct-4bit`) are absent from the cache (D-094, [decisions-2.md](plans/decisions-2.md)).
+
+Source: orchestrator run record of 2026-12-22 (no report file cited).
+
+### Agent pilot (P7-E5a)
+
+Partition `gemini-robotics-er-2-preview__er-agent-v1__a92893e2`, prompt set `er-agent-v1` (sha256 `03ce572f6737b4d965e60729d6f9f1f101d3acee66ce0a315469df037745513c`). 6 pairs, 51 model turns, 0 failed; invalid-call rate 0.0 % (limit 30 %). Spend $0.7443 against an estimate of $1.5346; cost per pair $0.124 (estimate $0.2558, limit $0.3837). Source: orchestrator run record of 2026-12-21 (no report file cited).
+
+- Success rates were deliberately not read (pre-registered no-peeking rule); this pilot reports cost and validity only.
+- Full experiment (100 pairs): estimated at $25.58. **Not approved and not run.**
+
+### Media-query evaluation (P7-D3, run 2026-12-22)
+
+ER parses an image or video frame into search fields (prompt `media-parse-v1`) and is scored against the physics ground truth of rendered episodes; the parse then drives the end-to-end retrieval. Source: `data/reports/p7/media/gemini-robotics-er-2-preview__media-parse-v1__7c4f67cb/report.md` and `report.json`; analysis in `data/reports/p7/media/analysis.md` (evaluator, offline, no API; the evaluator reproduced all 9 fields, every stratum cell and the end-to-end numbers with 0 mismatches).
+
+Run:
+
+- Partition `gemini-robotics-er-2-preview__media-parse-v1__7c4f67cb`; options `7c4f67cbe7da`; records `6c08a601e60c`.
+- Sample: 60 of the 600 rendered `bench-diverse` episodes (seed 7001, tag 13), equal allocation (robot 30/30, outcome 30/30, shapes 12 each). One `third_person` frame at fraction 0.5 (mid-episode), 320x240. 60 of 60 parses ok.
+- Cost: about 0.35 USD actual (ledger); estimate 0.4060 USD expected; ceiling 1.4548 USD. Report digest (`report.json` sha256) `9cb556facb9d29e552b7a39bc381e9ed19c27f1b169018b4a6d4d3df4fb003eb`.
+- The first paid run stopped after 28 calls at the `--max-usd` stop (the stop counts per-call ceiling estimates) and was resumed with `--max-usd 1.0`.
+- The SigLIP2 embedding step (cache `c146d66c516b`) runs in its own torch-only process; the end-to-end pass runs in a process without torch, because DuckDB plus torch segfaults in one process.
+
+Parse accuracy per field against the physics ground truth (k/60, Wilson 95 % interval; "when answered" uses the answered count; the best constant is chosen after the fact, so it favours the baseline; McNemar exact, paired, parse against constant):
+
+| field | parse k/60 [Wilson 95 %] | when answered (n) | best constant | parse-only / constant-only (McNemar p) |
+| :--- | :--- | :--- | :--- | :--- |
+| `robot_model` | 0.850 (51) [0.739, 0.919] | 0.911 (56) | ur5e 0.500 (30) | 22 / 1 (p 5.7e-06) |
+| `task_type` | 0.367 (22) [0.256, 0.493] | 0.373 (59) | pick_and_place 0.150 (9) | 16 / 3 (p 0.0044) |
+| `shape` (target among parsed) | 0.733 (44) [0.610, 0.829] | 0.746 (59) | capsule 0.200 (12) | 35 / 3 (p 6.7e-08) |
+| `shape_exact` | 0.583 (35) [0.457, 0.699] | 0.593 (59) | 0.200 (12) | 26 / 3 (p 1.5e-05) |
+| `environment_part` (exact set) | 0.650 (39) [0.524, 0.758] | 0.650 (60) | always-empty 0.433 (26) | 17 / 4 (p 0.0072) |
+| `outcome` | 0.000 (0) [0.000, 0.060] | n/a (0 answered) | failure 0.500 (30) | 0 / 30 (p 1.9e-09) |
+| `failure_kind` | 0.000 (0) [0.000, 0.060] | n/a (0 answered) | none 0.500 (30) | 0 / 30 (p 1.9e-09) |
+| `visible_events` | 0.017 (1) [0.003, 0.089] | 1.000 (1) | abstain 0 | 1 / 0 (p 1.0) |
+| `failure_frame` (validity check) | 1.000 (60) [0.940, 1.000] | 1.000 (60) | null 60 | n/a |
+| `material` (evaluator's scoring, not in `report.json`) | 0.200 (12) [0.118, 0.318] | 0.250 (48) | rubber 0.417 (25) | n/a |
+
+Reading:
+
+- `outcome` and `failure_kind` score 0 only because all 60 answers are `unknown`. One mid-episode frame mostly cannot decide the outcome, so abstention is the safe behaviour; forcing a guess is not recommended.
+- Hard-filter safety (does the filter keep the true source): robot_model 51/56 = 0.911, shape 44/59 = 0.746, environment parts 26/32 = 0.812, task_type 22/59 = 0.373; all filters together 14/60 = 0.233. The parsed `task_type` is therefore not usable as a filter.
+- `material`: ER answered `plastic` in 46 of 48 answers (truth: rubber 25, wood 11, metal 11, plastic 10, none 3).
+
+End-to-end, leave-one-out (the source episode is not a candidate; k = 10; real cached SigLIP2 vectors; intervals are bootstrap over the 60 episodes):
+
+| policy | class precision@10 [95 %] | same class in top 10, k/60 [Wilson 95 %] | no result | difference to `current` (paired bootstrap) |
+| :--- | :--- | :--- | ---: | :--- |
+| `current` (accepted trust policy = plain SigLIP2 retrieval) | 0.1733 [0.1183, 0.2333] | 30 [0.377, 0.623] | 0 | baseline |
+| `all_soft` (hypothetical) | 0.0650 [0.0233, 0.1150] | 9 [0.081, 0.261] | 0 | -0.1083 [-0.1784, -0.0367] |
+| `all_hard` (hypothetical) | 0.1100 [0.0483, 0.1817] | 12 [0.118, 0.318] | 15 | -0.0633 [-0.1533, +0.0333] |
+| chance | 0.0092 (600 rendered episodes) | | | |
+
+- `all_soft` is significantly below `current`. `all_hard` is below it on any-hit (McNemar p 9.1e-04 for the any-hit difference) and indistinguishable on precision.
+- The visual leg alone already returns the true robot in 99.3 % of the stored top-10 rows (shape 69 %, scenario 60 %); the analysis concludes that the parse (robot 0.911, shape 0.746, task 0.373 when answered) is not better than that retrieval for any field.
+
+Latency: parse p50 3.58 s, p95 5.06 s (max 8.87 s); total p95 5.21 s.
+
+Decision (ADR-0023 A-59 to A-66, proposed; acceptance is at the P7 closing review): no `media_parse.*` row; all eight `media_parse.*` capabilities stay `audit_only`. Consumers may use the parse for the audit-only echo; they may not filter or boost on it.
+
+Limits: n = 60 with strata of 8 to 12 (scenario, shape) or 30 (robot, outcome); one frame, mid-episode, third_person, 320x240; one prompt version and one model; no repeats. The queries are renderings of the indexed corpus, so the `current` figures are optimistic for real images. The MP4 path is not measured. The Franka errors are not shown to come from the rangefinder ray (B-91), which is only suggestively linked to Franka `obstacle` false positives.
+
+## Phase 8 (Code as Search Policies, first iteration)
+
+Measured 2026-12-23 and 2026-12-23 with the local generator only (`mlx-community/Qwen2.5-Coder-7B-Instruct-4bit`, revision `019cc73c45c770444708a6dd8690c66243cc5c80`); API cost 0 USD. Pilot scale: 60 counted tasks. The H1 label, its caveats and the pins are in [phase8-code-as-search-policies.md](phase8-code-as-search-policies.md). Source paths in the tables below are relative to `data/reports/p8/` (`x5/` holds the counted look, `probe/` the dev runs and the model-time envelope).
+
+### Dev (`casp-dev`, 20 tasks, tuned on; not counted)
+
+| System | Dev pass | H1 pool, T3 to T7 (14 tasks) | Source |
+| :--- | --: | --: | :--- |
+| B1 (existing path) | 1 of 20 | 0 of 14 | `probe/envelope.md`; `x5/report.md` (Dev against v1) |
+| B4 (`casp-b4-v3`, hints `casp-b4-hints-v1`) | 8 of 20 | 4 of 14 | same |
+| P (`casp-gen-v3`, `casp-repair-v3`) | 14 of 20 | 10 of 14 | same |
+| O (oracle) | 20 of 20 | not reported | `probe/envelope.md` (row H0); `x5/report.md` (Dev against v1) |
+
+Ablations on the 14 pool tasks, P with `casp-gen-v3`: full 10 of 14; A8 (repair off) 7 of 14; A1 (workspace off) 10 of 14. Source: `probe/envelope.md` (update 2026-12-23, P iteration 2).
+
+### Counted look (`casp-v1`, 60 tasks, one scored run per system)
+
+| | O | B1 | P | B4 |
+| :-- | --: | --: | --: | --: |
+| all 60 tasks | 60 | 4 (6.7 %) | 44 (73.3 %) | 18 (30.0 %) |
+| H1 pool T3 to T7 (45 tasks, 14 templates) | 45 | 0 | 34 (75.6 %) | 9 (20.0 %) |
+
+Source: `x5/report.md` (headline); `x5/results.json`.
+
+- **H0:** oracle 60 of 60; no gap in any class.
+- **H1** (P minus B4, pool, template-clustered, 2,000 resamples, seed 20261222): +55.56 points, 95 % interval [+36.96, +74.42]. Pre-registered label: supported. Source: `x5/report.md`; `x5/results.json` (`H1`).
+- **H6:** zero violations observed; budget overshoot 0 calls.
+- **Cost:** P 72 generation calls on the pool (mean 1.6 per task); B4 284 (mean 6.31). Both 0 USD. Source: `x5/report.md`.
+
+Per class (passed / n), source `x5/report.md` (per class table):
+
+| class | n | O | B1 | P | B4 |
+| :-- | --: | --: | --: | --: | --: |
+| T1 | 3 | 3 | 0 | 0 | 2 |
+| T2 | 4 | 4 | 0 | 4 | 0 |
+| T3 | 10 | 10 | 0 | 10 | 4 |
+| T4 | 9 | 9 | 0 | 8 | 1 |
+| T5 | 9 | 9 | 0 | 5 | 3 |
+| T6 | 9 | 9 | 0 | 6 | 1 |
+| T7 | 8 | 8 | 0 | 5 | 0 |
+| T8 | 8 | 8 | 4 | 6 | 7 |
+
+Seen templates (39 tasks): P 25, B4 12. Unseen templates (21 tasks): P 19, B4 6. Source: `x5/report.md`.
+
+### Post-hoc supplement (D-099, not pre-registered; B4 with the task `params`)
+
+Run `p8-v1-B4-params-dev`: a non-counted `--dev` run in a new partition, same B4 prompt, with the structured task parameters added. Post-hoc; quoted only as a sensitivity result.
+
+| | P | B4 counted | B4 with params |
+| :-- | --: | --: | --: |
+| all 60 | 44 | 18 | 26 |
+| H1 pool T3 to T7 (45) | 34 | 9 | 15 |
+| T1 / T2 / T3 / T4 / T5 / T6 / T7 / T8 | 0 / 4 / 10 / 8 / 5 / 6 / 5 / 6 | 2 / 0 / 4 / 1 / 3 / 1 / 0 / 7 | 3 / 0 / 4 / 3 / 5 / 3 / 0 / 8 |
+
+- P minus B4 with params (pool): +42.2 points, 95 % interval [+20.0, +65.2].
+- Effect of the params on B4 (pool): +13.3 points, 95 % interval [-2.2, +30.2].
+
+Source: `x5/supp/report.md`.
+
+### Speeds (counted look)
+
+| run | system | median wall per task | sum of per-task wall, 60 tasks | run wall | model seconds (`costs.jsonl`) |
+| :-- | :-- | --: | --: | --: | --: |
+| `p8-v1-O` | O | not reported | 40.8 s (`oracle_wall_sec_total`) | 83 s | 0 |
+| `p8-v1-B1` | B1 | not reported | not reported | 63 s | 0 |
+| `p8-v1-P` | P | 7.9 s | 812.0 s | 825 s | 812 |
+| `p8-v1-B4` | B4 | 35.7 s | 2,029.8 s | 2,057 s | 2,030 |
+
+Sources: `x5/report.md` (median wall 7.9 s against 35.7 s); `x5/results.json` (`oracle_wall_sec_total`; `wall_sec` of P and B4; P median 7.86 s, B4 median 35.66 s); `probe/envelope.md` (rows X2: wall and model seconds of each run). Run wall includes model load and start-up; per-task sums do not.
+
+### Model-time envelope (D-096: cap 4 hours = 240 min of local model time)
+
+| stage | run id | what | wall s | model s | source |
+| :-- | :-- | :-- | --: | --: | :-- |
+| H0 | `p8-h0-dev` | oracle O on `casp-dev` (no LLM) | about 60 | 0 | `probe/envelope.md` (20 of 20 pass; not model time) |
+| PB | `p8-pb-a8` | P, ablation A8 (one greedy attempt, repair off), `casp-dev` 20 | 172 | 152.1 | `probe/envelope.md` |
+| X1 it.0 | `p8-x1-p0` | P default (3 attempts), `casp-dev` 20 | 295 | 284.1 | `probe/envelope.md` |
+| X1 it.1 | `p8-x1-p1` | P with `casp-gen-v2` and `casp-repair-v2`, `casp-dev` 20 | 323 | 304.9 | `probe/envelope.md` |
+| X1 B1 | `p8-x1-B1-0` | B1, no model | 24 | 0 | `probe/envelope.md` |
+| X1 B4 it.0 | `p8-x1-B4-0` | B4 with `casp-b4-v2`, `casp-dev` 20 | 407 | 399.1 | `probe/envelope.md` |
+| X1 B4 it.1 | `p8-x1-B4-1` | B4 with `casp-b4-v3` and `casp-b4-hints-v1`, `casp-dev` 20 | 716 | 709.5 | `probe/envelope.md` |
+| X1 P it.2 | `p8-x1-p2` | P with `casp-gen-v3` and `casp-repair-v3`, `casp-dev` 20 | 284 | 276.7 | `probe/envelope.md` |
+| X1 A8 frozen | `p8-x1-A8-frozen` | A8 on the 14 pool tasks | 188 | see costs | `probe/envelope.md` |
+| X1 A1 frozen | `p8-x1-A1-frozen` | A1 on the 14 pool tasks | 251 | see costs | `probe/envelope.md` |
+| X4 | unit red-team groups and run-directory scan | 394 tests pass | about 10 | 0 | `probe/envelope.md` |
+| X2 O | `p8-v1-O` | oracle, `casp-v1` | 83 | 0 | `probe/envelope.md` |
+| X2 B1 | `p8-v1-B1` | existing path, `casp-v1` | 63 | 0 | `probe/envelope.md` |
+| X2 P | `p8-v1-P` | policy generator, `casp-v1` | 825 | 812 | `probe/envelope.md` |
+| X2 B4 | `p8-v1-B4` | tool-call driver, `casp-v1` | 2,057 | 2,030 | `probe/envelope.md` |
+| D-099 | `p8-v1-B4-params-dev` | B4 with params, `--dev`, `casp-v1` | not given | 2,087 | `probe/envelope.md` (supplement); `x5/supp/report.md` |
+
+Used: about 128 of 240 minutes (53 percent), as stated in `probe/envelope.md`. The model seconds of the listed rows add up to about 118 minutes; the A8 and A1 frozen rows give model time only as "see costs", so the difference is not explained in the file.
+
 ## Change log
 
 | Date | Change | Task |
@@ -777,3 +1180,7 @@ Sample counts: four examples times five repetitions for each preset; 35 probes t
 | 2026-12-04 | Second Phase 4 iteration recorded: `bench-gate2` build, index and Tier 2 counts, counted look duration (22 min) and judge call counts of the look and the negative control; verdicts in phase4-feedback.md | P4-16, P4-17 |
 | 2026-12-04 | G3 closed: one valid latency block under rule `adr-0020-v1` attached to `p3-eval-cf330fdf543c` (four profiles; DTW warm and cold); the quality verdict `pass` under `adr-0012-rev1` re-derived; latency section, gate status, Phase 3 harness row and open items updated; the 2026-11-29 latency values marked superseded; G4 passed after the final full gate run | P4-00 (G3) |
 | 2026-12-05 | Phase 6 section added: `bench-diverse-tiny` build time, `bench-diverse` build, annotate and index, G6-7 latency smoke (reported, not gated); G6 overall PASS in `data/reports/p6/g6.md` | P6-F1, P6-F2, P6-E1; doc P6-DOC |
+| 2026-12-20 | Phase 7 section added: paid pilot P7-A5 and base run P7-A6 (estimates, spend, digest, one failed item), ER-Sim-Bench headlines with intervals and trivial baselines, local Qwen2-VL-2B baseline as a floor, trust status; ablations not run | P7-A5, P7-A6, P7-A8; doc task P7-DOCb (ad hoc, recorded in log-phase-7-4.md) |
+| 2026-12-21 | Phase 7 subsections added: annotation audit P7-C2 (259 episodes, 176 new calls, spend, strict rates per stratum, triage classes, confirmed-defect tiers against the D-10 literal, limits) and judge overlap study P7-B3 (500 pairs, kappa, gate AUC, grade distributions, frame review, not-measured list); visual-v1 pools and er-vf not run; judge stays advisory (no judge row) | P7-C2, P7-C3, P7-B3, P7-B4 (part 1); doc task P7-DOCc (ad hoc) |
+| 2026-12-21 | Phase 7 subsections added: judge with facts `er-vf` on the 500 overlap pairs (kappa, gate AUC and its circularity, leniency, frame review), `er-v` pilot on 450 `visual-v1` pairs (gate AUC, source-only baseline, go criterion not met, 4,050 pairs not run), caption pilot P7-K2a (60 segments, 15.0 % rejected, full run not approved), agent pilot P7-E5a (6 pairs, cost per pair, full run not approved); paid-runs cumulative row set to the ledger total $73.99 | P7-B3, P7-B4 (part 2), P7-K2a, P7-E5a; doc task P7-DOCd (ad hoc) |
+| 2026-12-22 | Phase 7 subsections added: caption full run P7-K2b (2,763 calls, 0 failed, 18.2 % of 2,823 checked rejected, overlay identity; overlay build and NDCG@10 comparison not done) and media-query evaluation P7-D3 (60 parses, per-field accuracy with intervals and best constants, end-to-end leave-one-out, latency, ADR-0023 A-59 to A-66 proposed with no `media_parse` row); paid-runs table rows for C2, B3, K2a, E5a, K2b and D3 added; cumulative row set to the ledger total 112.68 USD, with a TODO on the er_annotate split | P7-K2b, P7-D3, P7-C2, P7-B3, P7-K2a, P7-E5a; doc task P7-DOCe (ad hoc) |

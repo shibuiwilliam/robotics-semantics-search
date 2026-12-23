@@ -64,6 +64,16 @@ scenario episode adds the D-4 keys (``ResolvedScenario.controller_params()`` plu
 block (resolved parameters and the layout) to ``ground_truth.json``. A legacy corpus takes exactly
 the pre-Phase-6 path (no scenario key anywhere).
 
+ER-planned episodes (ADR-0023 A-22, :mod:`robosearch.sim._pass1.er_plan`). A job whose plan
+resolves (from ``config.er_plan`` through the lake's ``.plan.json`` records, or handed with the job
+for a replay) runs the ``er_planned`` controller: ``er_plan`` and ``er_plan_sha256`` are merged into
+the controller parameters, the digest is recomputed and a mismatch refused
+(``ERPlanDigestMismatchError``) before the scene is built or any state is stepped, and the stored
+``controller_id`` is ``er_planned``. A job without plan keeps the unchanged scripted path, whose
+``controller_params`` are byte-identical to the pre-Phase-7 dump. The episode directory of a slot
+may already hold the derived ``er`` and ``er_frames`` entries (Pass 0, the plan stage); Pass 1
+treats it as "not done" and publishes its own files next to them.
+
 Only a missing object (``FileNotFoundError``) or unusable content (torn JSON, another run) means
 "not committed". Every other storage error propagates and fails the shard: reading it as "not
 committed" would delete a finished episode's commit markers and simulate it again. Presence is
@@ -105,6 +115,7 @@ from robosearch.sim._pass1.config import (
     Pass1Config,
     controller_configs_sha256,
 )
+from robosearch.sim._pass1.er_plan import JobPlan, resolve_job_plan
 from robosearch.sim._pass1.stability import StabilityBreakdown, stability_breakdown, total_energy_j
 from robosearch.sim.base import EpisodeEngine, PhysicsEngine
 from robosearch.sim.canonical import CanonicalRecorder
@@ -140,6 +151,7 @@ __all__ = [
     "EpisodeJob",
     "EpisodeResult",
     "JobScene",
+    "NoAcceptedPlanError",
     "PhysicsBackendConflictError",
     "ScenarioEpisode",
     "StepBuffers",
@@ -182,6 +194,10 @@ class EpisodeJob:
     episode_id: str
     seed: int  # sampler child seed (Episode.random_seed)
     params: dict[str, ParamValue]
+    # ER-planned replay (ADR-0023 A-22): the stored ``controller_params["er_plan"]`` and its
+    # digest, handed back to re-run a stored episode without the lake's plan record
+    er_plan: dict[str, JsonValue] | None = None
+    er_plan_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -328,6 +344,13 @@ def _scale(params: Mapping[str, ParamValue], key: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"{key} must be a number, got {value!r}")
     return float(value)
+
+
+def _with_plan(
+    params: Mapping[str, ParamValue], plan_params: Mapping[str, object]
+) -> Mapping[str, object]:
+    """``params`` plus the plan keys; ``params`` itself (unchanged) when there is no plan."""
+    return {**params, **plan_params} if plan_params else params
 
 
 def _json_safe(value: object) -> JsonValue:
@@ -570,6 +593,14 @@ def compile_job_scene(job: EpisodeJob, config: Pass1Config) -> JobScene:
     )
 
 
+class NoAcceptedPlanError(RuntimeError):
+    """An ER-planned corpus was asked to run a slot that has no accepted plan record.
+
+    :func:`robosearch.sim.pass1_physics.run_shard` skips such slots; only a direct
+    :func:`run_episode` call can meet this.
+    """
+
+
 # ----------------------------------------------------------------------- one backend per file
 class PhysicsBackendConflictError(RuntimeError):
     """An episode committed by another physics backend would be overwritten (ADR-0018)."""
@@ -644,17 +675,21 @@ def run_episode(
     run_id: str,
     controller_factory: ControllerFactory | None = None,
     engine: PhysicsEngine | None = None,
+    plan: JobPlan | None = None,
 ) -> EpisodeResult:
     """Simulate ``job`` and store ``model.xml``, ``telemetry.zarr`` and ``ground_truth.json``.
 
     Always simulates (and atomically replaces earlier files of the same episode written by the
     same physics backend); resumable callers use :func:`load_committed` first. Deterministic:
     the same ``(job, config)`` gives the same stored arrays on the same platform and backend.
-    ``engine`` defaults to the engine of ``config.physics_backend``.
+    ``engine`` defaults to the engine of ``config.physics_backend``. ``plan`` is the job's
+    already resolved ER plan (``run_shard`` passes it); ``None`` resolves it here.
 
     Raises:
         ValueError: invalid sampled parameters, the built scene's timestep differs from
             ``config.timestep_sec``, or ``engine`` is not of the configured backend.
+        ERPlanDigestMismatchError: the job's plan does not match its digest (before any step).
+        NoAcceptedPlanError: ``config.er_plan`` is set and the slot has no accepted plan.
         KeyError: no controller registered for the sampled ``(robot_model, task_type)``.
         PhysicsBackendConflictError: another backend committed this episode (nothing is written).
         UnsupportedPhysicsError: the engine cannot simulate the scene (nothing is written).
@@ -668,6 +703,10 @@ def run_episode(
         )
     refuse_other_backend(paths, job.episode_id, engine.backend)
     provenance = engine.provenance()
+    job_plan = resolve_job_plan(job, config, paths) if plan is None else plan  # digest refusal
+    if job_plan is None and config.er_plan is not None:
+        raise NoAcceptedPlanError(f"slot {job.episode_id} has no accepted ER plan record")
+    plan_params: dict[str, object] = {} if job_plan is None else job_plan.params()
 
     params = job.params
     robot_model = str(params["robot_model"])
@@ -681,17 +720,19 @@ def run_episode(
         factory: ControllerFactory = (
             make_controller if controller_factory is None else controller_factory
         )
-        controller = factory(robot_model, task_type, params)
+        controller = factory(robot_model, task_type, _with_plan(params, plan_params))
     elif controller_factory is None:
         controller = make_controller(
             robot_model,
             task_type,
-            scenario.resolved.params,
+            _with_plan(scenario.resolved.params, plan_params),
             desc=desc,
             scene=scenario.scene_task(),
         )
     else:  # test seam: a scenario-unaware factory gets the resolved row
-        controller = controller_factory(robot_model, task_type, scenario.resolved.params)
+        controller = controller_factory(
+            robot_model, task_type, _with_plan(scenario.resolved.params, plan_params)
+        )
     n_steps = max(1, round(controller.duration_sec / float(model.opt.timestep)))
     if config.max_steps is not None:
         n_steps = min(n_steps, config.max_steps)
@@ -834,6 +875,7 @@ def load_committed(
     *,
     run_id: str,
     provenance: PhysicsProvenance | None = None,
+    er_plan_sha256: str | None = None,
 ) -> EpisodeResult | None:
     """The finished episode of ``job`` from disk, or ``None`` when it must be (re)simulated.
 
@@ -841,7 +883,9 @@ def load_committed(
     and matches ``(episode_id, run_id, random_seed, sampled parameters)``, it carries the current
     ``pass1_layout_version``, and ``model.xml`` and
     ``telemetry.zarr`` exist, and its physics provenance equals ``provenance`` (the calling
-    engine's: ``None`` for the reference). Anything else (missing or torn files, a stale file from
+    engine's: ``None`` for the reference) and, for an ER-planned slot, the stored
+    ``er_plan_sha256`` equals ``er_plan_sha256`` (a changed plan is simulated again). Anything
+    else (missing or torn files, a stale file from
     another run or parameter set, another engine) returns ``None`` and the caller simulates again,
     atomically replacing the leftovers -- except that :func:`run_episode` refuses to replace an
     episode of another physics backend. ``telemetry.zarr`` exists when its root ``zarr.json``
@@ -881,6 +925,10 @@ def load_committed(
         or truth.get("sampled_params") != _json_safe(job.params)  # pyright: ignore[reportUnknownMemberType]
     ):
         return None
+    if er_plan_sha256 is not None and record.controller_params.get("er_plan_sha256") != (
+        er_plan_sha256
+    ):
+        return None  # committed under another plan (or a scripted run): simulate again
     return EpisodeResult(
         record=record,
         telemetry_bytes=_dir_bytes(paths.telemetry_zarr(episode_id)),

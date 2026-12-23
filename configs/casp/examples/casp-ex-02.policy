@@ -1,0 +1,11 @@
+def policy(ctx, objective):
+    pool = ctx.episodes(task_type="bin_place")
+    tbl = ctx.table(
+        ctx.group_by(pool, keys=["controller_style", "target_object"]),
+        n=ctx.count(),
+        success_rate=ctx.rate("task_success"),
+        mean_duration_sec=ctx.mean("duration_sec"),
+        count_slip=ctx.count_where("failure_mode", "slip"),
+        count_collision=ctx.count_where("failure_mode", "collision"),
+    )
+    return ctx.result(table=tbl)

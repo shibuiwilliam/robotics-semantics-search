@@ -1,0 +1,83 @@
+# ER-Sim-Bench scorer and report (ADR-0023 D-4, D-7, D-9); loaded by
+# robosearch.pipeline._er.scoring.load_scoring_config (validated pydantic loader, unknown keys
+# rejected). The ground-truth definitions live in gt.yaml; the trust thresholds (hard filter 0.95,
+# pseudo label 0.85, soft boost 0.80, min_n 20) live in the TrustPolicy file and in
+# schemas.er.TrustThresholds, not here. Changing any value here changes the report digest.
+# Units: seconds (_sec), pixels (_px), percent for percentiles.
+version: 1
+description: "ER-Sim-Bench scoring: bootstrap, strata, item kinds, per-capability definitions"
+
+# Episode-level bootstrap of means (D-4): 2,000 resamples, percentile interval. The generator of
+# every cell is np.random.default_rng(SeedSequence(seed, spawn_key=(tag, h))) with h = the first 4
+# bytes of sha256("<capability>|<metric>|<dimension>|<value>"), so the draw of a cell does not
+# depend on the order in which cells are computed. seed 7001 and tag 7 are ADR-0023 D-4.
+bootstrap:
+  resamples: 2000
+  seed: 7001
+  tag: 7
+  lower_percentile: 2.5
+  upper_percentile: 97.5
+
+# Strata (D-7): the dimensions of schemas.er.TRUST_DIMENSIONS that the report cells are made for.
+# A cell with fewer than min_units units is flagged `insufficient` (reported, never dropped).
+# min_units equals the trust policy's min_n (D-4: 20 episodes).
+strata:
+  dimensions: [scenario, shape, material, controller_style, robot, lighting_preset, outcome]
+  min_units: 20
+
+# Item id prefix (the prompt id before the first "/") -> the scorer that reads the item.
+items:
+  erb-point-named-v1: point_named
+  erb-point-all-v1: point_all
+  erb-boxes-v1: boxes
+  erb-count-v1: count
+  erb-contact-v1: contact
+  erb-traj-v1: trajectory
+  erb-temporal-v1: temporal
+  erb-progress-v1: progress
+  erb-mp4-v1: moment_mp4
+  erb-cf-v1: counterfactual
+
+# What a sampling unit is for the sample size of a capability (D-4): "episode" (default; several
+# items per episode share the episode's scene and are not independent, so n = distinct episodes
+# and k_eff = round(pooled rate * n)) or "item" (counterfactual pairs: one pair per variation
+# family, the unit is the pair).
+units:
+  counterfactual: item
+
+# point_all precision (D-1 item 4): a returned point is correct when it lies in (the dilated mask
+# of) a visible entity of one of these kinds. Table top and floor are background, not items.
+# Recall counts the visible entities of geometry.count_kinds (gt.yaml) that at least one point hits.
+point_all:
+  hit_kinds: [object, distractor, obstacle, stack_base, bin, shelf_board, robot]
+
+# Contact point (D-4): within_px_at_reference pixels at a frame 320 px wide, scaled by W / 320.
+contact:
+  within_px_at_reference: 10.0
+  reference_width_px: 320
+
+# Moments and failure times (D-4): shares within each tolerance; the primary one feeds the trust
+# policy (capability completion / failure_time: share within 1.0 s).
+temporal:
+  tolerances_sec: [0.5, 1.0]
+  primary_tolerance_sec: 1.0
+
+# Progress (D-4): exact is the primary metric; progress_within1 counts a cut as correct when the
+# bucket distance is at most within_buckets.
+progress:
+  within_buckets: 1
+
+# Counterfactual (D-4): accuracy against the base rate of the balanced pair form.
+counterfactual:
+  base_rate: 0.5
+
+# Failure modes for the per-mode recall of the outcome capability (FailureMode values).
+failure_modes: [none, slip, drop, collision, timeout]
+
+# Capabilities whose cells of a scenario are flagged `insufficient` when more than
+# gt.yaml temporal.max_unavailable_share of that task's successful episodes have no completion
+# time (D-3). Progress is included because Rule 1 of the progress table reads the completion time.
+gt_unavailable_flags: [completion, moment_mp4, progress, progress_within1]
+
+# Decimals of every float in report.json (platform-independent digest).
+rounding_digits: 6

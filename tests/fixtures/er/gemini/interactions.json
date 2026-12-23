@@ -1,0 +1,144 @@
+{
+  "note": "Gemini Interactions API responses and SDK errors for tests/unit/providers/test_gemini_*.py. The responses follow the Interaction object of google-genai 3.6.1 (id, status, model, steps[thought | model_output{content[text]} | function_call], usage.total_*_tokens, errors). The live runs of 2026-12-20/21 did not store raw responses (only the normalised text, usage, served model version, calls and thought signature), so every value here is sanitized and synthetic; tests/fixtures/er/gemini/README.md lists what was observed live and what is unverified. The 'legacy_outputs' section keeps the pre-live spelling (an outputs list) that the parser still reads.",
+  "provenance": {
+    "completed_points": "shape_sdk_typed; text_and_usage_observed_live_in_kind",
+    "completed_judge": "text_usage_model_observed_live",
+    "completed_temporal": "text_usage_model_observed_live",
+    "incomplete_at_cap": "status_class_observed_live; usage_unrecorded; shape_sdk_typed",
+    "agent_function_call_requires_action": "calls_ids_usage_signature_observed_live; status_unverified",
+    "agent_function_call_completed": "calls_ids_usage_signature_observed_live; status_unverified",
+    "agent_finish_call": "calls_ids_usage_signature_observed_live; status_unverified",
+    "blocked_billed": "unverified_never_seen_live; shape_sdk_typed",
+    "blocked_unbilled": "unverified_never_seen_live; shape_sdk_typed",
+    "completed_empty": "unverified_never_seen_live; shape_sdk_typed",
+    "failed_no_reason": "unverified_never_seen_live; shape_sdk_typed",
+    "errors": "unverified_never_seen_live",
+    "legacy_outputs": "pre_live_spelling_not_returned_by_the_service"
+  },
+  "responses": {
+    "completed_points": {
+      "id": "interaction-points-1",
+      "status": "completed",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "c2lnbmF0dXJl"},
+        {"type": "model_output", "content": [{"type": "text", "text": "{\"items\":[{\"y\":412,\"x\":388,\"label\":\"cylinder\"}]}"}]}
+      ],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 40, "total_thought_tokens": 120, "total_tokens": 460}
+    },
+    "completed_judge": {
+      "id": "interaction-judge-1",
+      "status": "completed",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "c2lnbmF0dXJl"},
+        {"type": "model_output", "content": [{"type": "text", "text": "{\"grade\": 2, \"rationale\": \"contains unexpected collision\"}"}]}
+      ],
+      "usage": {"total_input_tokens": 3898, "total_output_tokens": 15, "total_thought_tokens": 245, "total_tokens": 4158}
+    },
+    "completed_temporal": {
+      "id": "interaction-temporal-1",
+      "status": "completed",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "c2lnbmF0dXJl"},
+        {"type": "model_output", "content": [{"type": "text", "text": "{\n  \"completion_frame\": null,\n  \"failure_frame\": \"F06\",\n  \"outcome\": \"object_toppled\"\n}"}]}
+      ],
+      "usage": {"total_input_tokens": 24902, "total_output_tokens": 35, "total_thought_tokens": 201, "total_tokens": 25138}
+    },
+    "incomplete_at_cap": {
+      "id": "interaction-cap-1",
+      "status": "incomplete",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "model_output", "content": [{"type": "text", "text": "[{\"point\": [5"}]}
+      ],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 0, "total_thought_tokens": 1024, "total_tokens": 1324}
+    },
+    "agent_function_call_requires_action": {
+      "id": "interaction-agent-1",
+      "status": "requires_action",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "RW5jcnlwdGVkLXNpZ25hdHVyZS1maXh0dXJl"},
+        {"type": "function_call", "id": "call_4866976877829341193", "name": "outcome_stats", "arguments": {"object_shape": "box", "robot_model": "franka_panda", "task_type": "bin_place"}}
+      ],
+      "usage": {"total_input_tokens": 2765, "total_output_tokens": 39, "total_thought_tokens": 42, "total_tokens": 2846}
+    },
+    "agent_function_call_completed": {
+      "id": "interaction-agent-2",
+      "status": "completed",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "RW5jcnlwdGVkLXNpZ25hdHVyZS1maXh0dXJl"},
+        {"type": "function_call", "id": "call_4702419770381150320", "name": "search_past_cases", "arguments": {"object_shape": "box", "robot_model": "franka_panda", "task_type": "bin_place", "top_k": 3}}
+      ],
+      "usage": {"total_input_tokens": 2953, "total_output_tokens": 47, "total_thought_tokens": 73, "total_tokens": 3073}
+    },
+    "agent_finish_call": {
+      "id": "interaction-agent-3",
+      "status": "requires_action",
+      "model": "gemini-robotics-er-2-preview",
+      "steps": [
+        {"type": "thought", "signature": "RW5jcnlwdGVkLXNpZ25hdHVyZS1maXh0dXJl"},
+        {"type": "function_call", "id": "call_1553684049953937010", "name": "finish", "arguments": {"attempt_index": 3}}
+      ],
+      "usage": {"total_input_tokens": 15656, "total_output_tokens": 14, "total_thought_tokens": 147, "total_tokens": 15817}
+    },
+    "blocked_billed": {
+      "id": "interaction-blocked-1",
+      "status": "failed",
+      "steps": [],
+      "errors": [{"code": "SAFETY", "message": "blocked by the safety filter"}],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 0, "total_thought_tokens": 0, "total_tokens": 300}
+    },
+    "blocked_unbilled": {
+      "id": "interaction-blocked-2",
+      "status": "failed",
+      "steps": [],
+      "errors": [{"code": "SAFETY", "message": "blocked by the safety filter"}],
+      "usage": {"total_input_tokens": 0, "total_output_tokens": 0, "total_thought_tokens": 0, "total_tokens": 0}
+    },
+    "completed_empty": {
+      "id": "interaction-empty-1",
+      "status": "completed",
+      "steps": [{"type": "thought", "signature": "c2ln"}],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 0, "total_thought_tokens": 50, "total_tokens": 350}
+    },
+    "failed_no_reason": {
+      "id": "interaction-failed-1",
+      "status": "failed",
+      "steps": [],
+      "usage": {"total_input_tokens": 0, "total_output_tokens": 0, "total_thought_tokens": 0, "total_tokens": 0}
+    }
+  },
+  "legacy_outputs": {
+    "completed_points": {
+      "status": "completed",
+      "model": "gemini-robotics-er-2-preview",
+      "outputs": [
+        {"type": "thought", "signature": "c2lnbmF0dXJl"},
+        {"type": "text", "text": "{\"items\":[{\"y\":412,\"x\":388,\"label\":\"cylinder\"}]}"}
+      ],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 40, "total_thought_tokens": 120, "total_tokens": 460}
+    },
+    "blocked_billed": {
+      "status": "failed",
+      "block_reason": "SAFETY",
+      "outputs": [],
+      "usage": {"total_input_tokens": 300, "total_output_tokens": 0, "total_thought_tokens": 0, "total_tokens": 300}
+    }
+  },
+  "errors": {
+    "bad_request": {"code": 400, "message": "INVALID_ARGUMENT: response_format.schema has an unsupported keyword"},
+    "unauthorized": {"code": 401, "message": "UNAUTHENTICATED: API key not valid"},
+    "forbidden": {"code": 403, "message": "PERMISSION_DENIED: the key is not restricted for this API"},
+    "not_found": {"code": 404, "message": "NOT_FOUND: models/gemini-robotics-er-2-preview is not found"},
+    "rate_limited": {"code": 429, "message": "RESOURCE_EXHAUSTED: quota exceeded"},
+    "rate_limited_retry_after": {"code": 429, "message": "RESOURCE_EXHAUSTED: quota exceeded", "retry_after": 30},
+    "rate_limited_retry_after_huge": {"code": 429, "message": "RESOURCE_EXHAUSTED: quota exceeded", "retry_after": 900},
+    "internal": {"code": 500, "message": "INTERNAL: try again"},
+    "unavailable": {"code": 503, "message": "UNAVAILABLE: the model is overloaded"},
+    "gateway_timeout": {"code": 504, "message": "DEADLINE_EXCEEDED"}
+  }
+}

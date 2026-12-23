@@ -1,0 +1,39 @@
+# Phase 7 conditional corpus `bench-erplan-ref` (ADR-0023 addendum A-22): the REFERENCE run of
+# bench-erplan. The same 400 slots (same scenario specs, run_seed 7101, same Sobol streams and
+# episode seeds, hence the same sampled parameters, layouts and initial states) executed by the
+# scripted nominal controller, Pass 1 physics only (not rendered, annotated or indexed).
+#
+# Slot i of this run is the pair of slot i of bench-erplan. The two runs share the lake, so their
+# episode ids must differ: `episode_epoch_ms` is shifted by 10**9 ms, which changes the ULID
+# timestamp field only (the 80 random bits are a function of (7101, slot index) alone). The paired
+# comparison joins on the slot index = the timestamp offset of the id.
+# Rebuild: `robosearch corpus build bench-erplan-ref` (idempotent, resumable; heavy lock).
+name: bench-erplan-ref
+description: "bench-erplan-ref: the 400 bench-erplan slots with the scripted controller (paired reference)"
+
+pass1:
+  robot_models: [franka_panda, ur5e_2f85]
+  scenario_mix:
+    - {spec: configs/sim/er_plan/scenarios/bin_place.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/shelf_place.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/stack.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/cluttered_pick.yaml, n_episodes: 100}
+  n_episodes: 400
+  run_seed: 7101        # pinned (A-22): the same slots as bench-erplan
+  episode_epoch_ms: 1765288000000   # default epoch + 10**9 ms: distinct ids, same random bits
+  shard_size: 8
+  catalog_batch_size: 32
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    render_count: 0     # Pass 1 physics only: nothing is rendered
+    min_clean_fraction: 0.0
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40

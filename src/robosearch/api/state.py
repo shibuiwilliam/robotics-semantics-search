@@ -83,6 +83,10 @@ class Services:
     serving: ServingInfo = field(default_factory=ServingInfo)
     """The serving wiring facts for ``/v1/health`` (DTW cache, feature logger, skipped models)
     and the feedback sink."""
+    image_embedder: ImageTextEmbedder | None = None
+    """The image-text embedder the orchestrator was built with (``None``: not known to the
+    bundle). The media query embeds an upload with THIS instance (ADR-0023 D-11); the bundle's
+    closers own it."""
 
     @property
     def feedback(self) -> FeedbackSink | None:
@@ -224,8 +228,13 @@ def build_default_services(
     reranker: Reranker | None = None,
     config: ApiConfig | None = None,
     feedback_sink: FeedbackSink | None = None,
+    image_embedder: ImageTextEmbedder | None = None,
 ) -> Services:
     """Open ``<index_dir>/<index_name>`` and wire the orchestrator (local backend, no network).
+
+    ``image_embedder`` replaces the image-text embedder of the providers config (``video_embed``);
+    the caller owns it (it is not closed with the bundle). The media evaluation passes a cache
+    reader so that the process holding the index never loads a model.
 
     Refuses (``ManifestMismatchError``) an index that was written by other code or with other
     embedding options: the backend factory verifies the stored ``schema_version`` and
@@ -254,8 +263,13 @@ def build_default_services(
     try:
         text = cast(TextEmbedder, _embedder_task_provider(providers, settings, "text_embed"))
         closers.append(text.close)
-        image = cast(ImageTextEmbedder, _embedder_task_provider(providers, settings, "video_embed"))
-        closers.append(image.close)
+        if image_embedder is not None:
+            image = image_embedder
+        else:
+            image = cast(
+                ImageTextEmbedder, _embedder_task_provider(providers, settings, "video_embed")
+            )
+            closers.append(image.close)
         ts = cast(TSEmbedder, _embedder_task_provider(providers, settings, "ts_embed"))
         closers.append(ts.close)
         wired = (
@@ -290,6 +304,7 @@ def build_default_services(
         closers,
         warnings,
         ServingInfo() if wired is None else wired.info,
+        image,
     )
 
 

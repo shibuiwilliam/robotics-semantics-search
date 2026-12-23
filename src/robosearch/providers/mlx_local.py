@@ -9,6 +9,9 @@ a missing model raises ``ProviderUnavailableError`` naming ``model@revision``).
   ``mlx-vlm`` (images), greedy decoding, ``max_new_tokens`` bounded, ``timeout_sec`` polled between
   generated tokens. ``StructuredLLM`` is grammar-free: the prompt carries the schema, output is
   extracted and validated with bounded corrective retries (``GenerativeMixin``).
+* :class:`MlxPolicyGenerator` (``casp_gen``, ADR-0024 D-6): ``mlx-lm`` multi-turn chat completion
+  (system + alternating user/assistant messages through the tokenizer's chat template), greedy
+  decoding, the RAW text back (no code extraction), token counts and the finish reason of the call.
 * :class:`MlxTextEmbedder` (``text_embed``): hidden-state pooling of an ``mlx-lm`` model (mean or
   last token, ``extra.pooling``, optional ``extra.append_eos``), one text per forward pass (no
   padding, so results never depend on batch composition). Use an embedding-trained checkpoint
@@ -25,7 +28,9 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -38,11 +43,18 @@ from robosearch.providers._hf.runtime import import_module
 from robosearch.providers._hf.snapshot import resolve_local_snapshot
 from robosearch.providers._images import check_frame, encode_png
 from robosearch.providers._mlx.runner import SingleThreadRunner
-from robosearch.providers.base import ClosableProviderMixin, EmbedRole, ProviderInfo
+from robosearch.providers.base import (
+    ClosableProviderMixin,
+    EmbedRole,
+    GenerationResult,
+    PolicyRequest,
+    ProviderInfo,
+    Usage,
+)
 from robosearch.schemas.errors import ProviderError, ProviderUnavailableError
 from robosearch.settings import ProviderTaskConfig, Tier
 
-__all__ = ["MlxGenerator", "MlxTextEmbedder"]
+__all__ = ["MlxGenerator", "MlxPolicyGenerator", "MlxTextEmbedder", "PolicyCallStats"]
 
 _MLX: Final = "mlx_local"
 _EPS: Final = 1e-12
@@ -253,6 +265,149 @@ class MlxGenerator(_MlxBase, GenerativeMixin):
                 if deadline.expired():
                     raise self._timeout(deadline)
             return "".join(pieces)
+
+
+# ----------------------------------------------------------------------------- policy generator
+_DEFAULT_POLICY_MAX_NEW_TOKENS: Final = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyCallStats:
+    """Measurements of one :meth:`MlxPolicyGenerator.generate` call (never part of a result key).
+
+    ``finish_reason`` is ``stop`` (the model emitted an end token) or ``length`` (generation stopped
+    at ``max_new_tokens``: the text is probably truncated). The speeds are ``None`` when the
+    backend did not report them.
+    """
+
+    prompt_tokens: int
+    generated_tokens: int
+    finish_reason: str
+    prompt_tps: float | None = None
+    generation_tps: float | None = None
+    peak_memory_gb: float | None = None
+
+
+def _optional_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+class MlxPolicyGenerator(_MlxBase):
+    """``PolicyGenerator`` (task ``casp_gen``) on an ``mlx-lm`` chat model, greedy decoding.
+
+    Loads lazily from the local snapshot at the pinned revision (never a download unless
+    ``extra.allow_download``), runs all MLX work on one worker thread (calls are serialised) and
+    returns the raw generated text. ``extra.max_new_tokens`` (default 1024) is the CAP of the row:
+    a request asking for more raises ``ValueError`` (the options hash must stay honest), a request
+    asking for fewer is honoured. ``timeout_sec`` is polled between generated tokens (the prefill of
+    a long prompt is not interruptible, as for :class:`MlxGenerator`). Greedy decoding is a
+    configuration, not a bit-for-bit promise (ADR-0024 D-6).
+
+    :attr:`last_finish_reason` and :attr:`last_stats` describe the most recent completed call.
+    """
+
+    def __init__(self, cfg: ProviderTaskConfig, *, task: str = "casp_gen") -> None:
+        super().__init__(task, cfg)
+        model_class = extra_str(self._extra, "model_class", "llm")
+        if model_class != "llm":
+            raise ValueError(f"{task}: extra.model_class must be 'llm', got {model_class!r}")
+        self._max_new_tokens_cap = extra_int(
+            self._extra, "max_new_tokens", _DEFAULT_POLICY_MAX_NEW_TOKENS
+        )
+        if self._max_new_tokens_cap < 1:
+            raise ValueError(f"{task}: extra.max_new_tokens must be >= 1")
+        self._model: Any = None
+        self._tokenizer: Any = None
+        self._stats_lock = threading.Lock()
+        self._last_stats: PolicyCallStats | None = None
+
+    def _load(self, path: str) -> None:
+        lm: Any = import_module("mlx_lm")
+        self._model, self._tokenizer = lm.load(path)
+
+    def _release(self) -> None:
+        self._model = None
+        self._tokenizer = None
+
+    @property
+    def last_stats(self) -> PolicyCallStats | None:
+        with self._stats_lock:
+            return self._last_stats
+
+    @property
+    def last_finish_reason(self) -> str | None:
+        stats = self.last_stats
+        return None if stats is None else stats.finish_reason
+
+    def generate(
+        self, request: PolicyRequest, *, timeout_sec: float | None = None
+    ) -> GenerationResult:
+        if not isinstance(request, PolicyRequest):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"request must be a PolicyRequest, got {type(request).__name__}")
+        if request.max_new_tokens > self._max_new_tokens_cap:
+            raise ValueError(
+                f"{self._task}: request.max_new_tokens={request.max_new_tokens} exceeds the "
+                f"configured cap extra.max_new_tokens={self._max_new_tokens_cap}"
+            )
+        self._ensure_loaded()
+        deadline = Deadline(timeout_sec)  # loading does not count against the timeout
+
+        def _run() -> tuple[str, PolicyCallStats]:
+            return self._generate(request, deadline)
+
+        text, stats = self._runner.run(_run)
+        with self._stats_lock:
+            self._last_stats = stats
+        usage = Usage(
+            calls=1,
+            input_tokens=stats.prompt_tokens,
+            output_tokens=stats.generated_tokens,
+            cost_usd=0.0,
+        )
+        return GenerationResult(text=text, usage=usage, request_sha256=request.content_sha256)
+
+    def _generate(self, request: PolicyRequest, deadline: Deadline) -> tuple[str, PolicyCallStats]:
+        lm: Any = import_module("mlx_lm")
+        tokenizer: Any = self._tokenizer
+        chat: list[dict[str, str]] = [{"role": "system", "content": request.system}]
+        chat.extend({"role": m.role, "content": m.content} for m in request.messages)
+        prompt: str = tokenizer.apply_chat_template(
+            chat, add_generation_prompt=True, tokenize=False
+        )
+        pieces: list[str] = []
+        last: Any = None
+        # no sampler argument: the mlx_lm default is argmax (temperature 0), as in MlxGenerator
+        for response in lm.stream_generate(
+            self._model, tokenizer, prompt, max_tokens=request.max_new_tokens
+        ):
+            pieces.append(str(response.text))
+            last = response
+            if deadline.expired():
+                raise ProviderUnavailableError(
+                    f"{self._model_id}: generation exceeded timeout_sec={deadline.timeout_sec}"
+                )
+        text = "".join(pieces)
+        prompt_tokens = getattr(last, "prompt_tokens", None)
+        if not isinstance(prompt_tokens, int):
+            prompt_tokens = len(tokenizer.encode(prompt))
+        generated = getattr(last, "generation_tokens", None)
+        if not isinstance(generated, int):
+            generated = len(tokenizer.encode(text)) if text else 0
+        finish = getattr(last, "finish_reason", None)
+        if finish not in ("stop", "length"):
+            # a backend that does not report it: reaching the cap means the text was cut
+            finish = "length" if generated >= request.max_new_tokens else "stop"
+        stats = PolicyCallStats(
+            prompt_tokens=prompt_tokens,
+            generated_tokens=generated,
+            finish_reason=str(finish),
+            prompt_tps=_optional_float(getattr(last, "prompt_tps", None)),
+            generation_tps=_optional_float(getattr(last, "generation_tps", None)),
+            peak_memory_gb=_optional_float(getattr(last, "peak_memory", None)),
+        )
+        return text, stats
 
 
 # ----------------------------------------------------------------------------- text embedder

@@ -72,6 +72,9 @@ from robosearch.schemas.index import VECTOR_FIELD_TO_TASK
 from robosearch.schemas.uri import is_local, uri_from_local_path, validate_storage_uri
 
 __all__ = [
+    "CASP_TASKS",
+    "ER_API_TASKS",
+    "ER_LOCAL_TASKS",
     "OPTIONAL_TASK_NAMES",
     "PROVIDERS_BY_TIER",
     "PROVIDER_TASKS",
@@ -175,7 +178,32 @@ REQUIRED_TASK_NAMES: Final[tuple[str, ...]] = (
     "router_llm",
     "judge",
 )
-OPTIONAL_TASK_NAMES: Final[tuple[str, ...]] = ("router_llm_fallback",)
+ER_API_TASKS: Final[tuple[str, ...]] = (
+    "er_bench",
+    "er_judge",
+    "er_annotate",
+    "media_query",
+    "er_agent",
+)
+"""Embodied-reasoning tasks (ADR-0023 D-6) that may use the ``api`` tier, only through
+``gemini_api`` and only with a ``budget_usd``. ``er_agent`` stays unconfigured until the second
+go (ADR-0023 D-12). They are separate tasks because ``configs/providers.yaml`` has one row per
+task name and the local ``judge`` row must stay."""
+
+ER_LOCAL_TASKS: Final[tuple[str, ...]] = ("er_baseline",)
+"""The local baseline of ER-Sim-Bench: ``mlx_local``, pinned revision, never api, no budget."""
+
+CASP_TASKS: Final[tuple[str, ...]] = ("casp_gen",)
+"""Code as Search Policies (ADR-0024 D-6): ``casp_gen`` writes policy programs. Tiers ``mock`` and
+``local`` only (``mlx_local`` with a pinned revision, no budget); the ``api`` tier is a load error
+in this iteration (ADR-0024 D-13: no API arm)."""
+
+OPTIONAL_TASK_NAMES: Final[tuple[str, ...]] = (
+    "router_llm_fallback",
+    *ER_API_TASKS,
+    *ER_LOCAL_TASKS,
+    *CASP_TASKS,
+)
 TASK_NAMES: Final[tuple[str, ...]] = REQUIRED_TASK_NAMES + OPTIONAL_TASK_NAMES
 
 # Tasks whose output is stored in the index; derived from the schema contract so the two
@@ -197,10 +225,10 @@ _LLM_TASKS = frozenset({"captioner", "judge", "router_llm", "router_llm_fallback
 PROVIDER_TASKS: Final[Mapping[str, frozenset[str]]] = {
     "mock": frozenset(TASK_NAMES),
     "hf_local": _EMBED_TASKS_ALL | _LLM_TASKS,
-    "mlx_local": _LLM_TASKS | {"text_embed"},
+    "mlx_local": _LLM_TASKS | {"text_embed"} | frozenset(ER_LOCAL_TASKS) | frozenset(CASP_TASKS),
     "ollama": _LLM_TASKS,
     "openai_api": frozenset({"captioner", "judge", "router_llm_fallback"}),
-    "gemini_api": frozenset({"captioner", "judge", "router_llm_fallback"}),
+    "gemini_api": frozenset({"captioner", "judge", "router_llm_fallback", *ER_API_TASKS}),
 }
 """Capability matrix: which tasks each provider can serve (a config naming e.g.
 ``video_embed: ollama`` is rejected)."""
@@ -902,9 +930,15 @@ class ProviderTaskConfig(BaseModel):
 
 
 class ProvidersConfig(BaseModel):
-    """The six required provider tasks plus the optional ``router_llm_fallback``.
+    """The six required provider tasks plus the optional ``router_llm_fallback``, the six
+    optional embodied-reasoning tasks (ADR-0023 D-6) and the optional ``casp_gen`` (ADR-0024 D-6).
 
-    Unknown task names are rejected and missing required ones are an error.
+    Unknown task names are rejected and missing required ones are an error. ER tier rules:
+    ``mock`` for all six; ``api`` (``gemini_api``, ``budget_usd`` required) for ``er_bench``,
+    ``er_judge``, ``er_annotate``, ``media_query`` and ``er_agent``; ``local`` (``mlx_local``,
+    pinned ``revision``, no budget) only for ``er_baseline``, which is never ``api``.
+    ``casp_gen`` is ``mock`` or ``local`` (``mlx_local``, pinned ``revision``, no budget), never
+    ``api``; the row may be absent.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -918,6 +952,13 @@ class ProvidersConfig(BaseModel):
     router_llm: ProviderTaskConfig
     judge: ProviderTaskConfig
     router_llm_fallback: ProviderTaskConfig | None = None
+    er_bench: ProviderTaskConfig | None = None
+    er_judge: ProviderTaskConfig | None = None
+    er_annotate: ProviderTaskConfig | None = None
+    media_query: ProviderTaskConfig | None = None
+    er_agent: ProviderTaskConfig | None = None
+    er_baseline: ProviderTaskConfig | None = None
+    casp_gen: ProviderTaskConfig | None = None
 
     @model_validator(mode="after")
     def _check_task_policies(self) -> Self:
@@ -945,6 +986,40 @@ class ProvidersConfig(BaseModel):
                 "router_llm: the api tier is only allowed as router_llm_fallback "
                 "(CLAUDE.md section 2.2: router fallback allowlist)"
             )
+        for name in ER_API_TASKS:
+            er_conf: ProviderTaskConfig | None = getattr(self, name)
+            if er_conf is not None and er_conf.tier is Tier.LOCAL:
+                raise ValueError(
+                    f"{name}: tier must be 'mock' or 'api' (ADR-0023 D-6), not 'local'"
+                )
+        baseline = self.er_baseline
+        if baseline is not None:
+            if baseline.tier is Tier.API:
+                raise ValueError(
+                    "er_baseline: tier must be 'mock' or 'local' (mlx_local); the baseline "
+                    "never uses the api (ADR-0023 D-6)"
+                )
+            if baseline.budget_usd is not None:
+                raise ValueError("er_baseline: a local baseline has no budget_usd")
+            if baseline.tier is Tier.LOCAL and not baseline.revision:
+                raise ValueError(
+                    "er_baseline: tier 'local' requires a pinned revision (the partition id "
+                    "carries it, ADR-0023 D-5)"
+                )
+        casp = self.casp_gen
+        if casp is not None:
+            if casp.tier is Tier.API:
+                raise ValueError(
+                    "casp_gen: tier must be 'mock' or 'local' (mlx_local); the api tier is not "
+                    "available in this iteration (ADR-0024 D-6, D-13)"
+                )
+            if casp.budget_usd is not None:
+                raise ValueError("casp_gen: a local generator has no budget_usd")
+            if casp.tier is Tier.LOCAL and not casp.revision:
+                raise ValueError(
+                    "casp_gen: tier 'local' requires a pinned revision (the partition id "
+                    "carries it, ADR-0024 D-7)"
+                )
         return self
 
     def tasks(self) -> dict[str, ProviderTaskConfig]:

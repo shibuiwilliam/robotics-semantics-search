@@ -20,6 +20,12 @@ import numpy as np
 
 from robosearch.sim.controllers.base import Controller, ControllerParams
 from robosearch.sim.controllers.config import ControllerConfig, load_controller_config
+from robosearch.sim.controllers.er_planned import (
+    ERPlannedBinPlace,
+    ERPlannedClutteredPick,
+    ERPlannedShelfPlace,
+    ERPlannedStack,
+)
 from robosearch.sim.controllers.fsm import ProgramController
 from robosearch.sim.controllers.lift_hold import LiftHoldController
 from robosearch.sim.controllers.pick_place import PickPlaceController
@@ -36,6 +42,7 @@ from robosearch.sim.robot_descriptor import RobotDescriptor, load_robot_descript
 __all__ = [
     "controller_config_for",
     "list_controllers",
+    "list_er_planned_controllers",
     "make_controller",
     "register_controller",
 ]
@@ -48,6 +55,9 @@ class _Entry:
 
 
 _REGISTRY: dict[tuple[str, str], _Entry] = {}
+_ER_PLANNED: dict[tuple[str, str], _Entry] = {}
+"""``er_planned`` entries (ADR-0023 A-22): chosen instead of the scripted entry of the same
+``(robot_model, task_type)`` iff the parameters carry an ER plan."""
 
 
 def register_controller(
@@ -63,6 +73,11 @@ def register_controller(
 def list_controllers() -> tuple[tuple[str, str], ...]:
     """Sorted registered ``(robot_model, task_type)`` pairs."""
     return tuple(sorted(_REGISTRY))
+
+
+def list_er_planned_controllers() -> tuple[tuple[str, str], ...]:
+    """Sorted ``(robot_model, task_type)`` pairs that have an ``er_planned`` controller."""
+    return tuple(sorted(_ER_PLANNED))
 
 
 def controller_config_for(
@@ -95,13 +110,23 @@ def make_controller(
     facts (required by the scene-place and push programs).
 
     Raises:
-        KeyError: no controller for the pair (message lists the registered pairs).
+        KeyError: no controller for the pair (message lists the registered pairs); with an ER plan
+            in ``params`` the ``er_planned`` pairs.
         ValueError: invalid / unknown parameters.
     """
-    entry = _REGISTRY.get((robot_model, task_type))
+    # an ER plan in the parameters selects ``er_planned`` (A-22); the pair is checked before the
+    # parameters are validated, as for every scripted controller
+    planned = (
+        params.er_plan is not None
+        if isinstance(params, ControllerParams)
+        else params.get("er_plan") is not None
+    )
+    entry = (_ER_PLANNED if planned else _REGISTRY).get((robot_model, task_type))
     if entry is None:
-        known = ", ".join(f"{r}/{t}" for r, t in list_controllers())
-        raise KeyError(f"no controller for {robot_model}/{task_type}; registered: {known}")
+        pairs = list_er_planned_controllers() if planned else list_controllers()
+        known = ", ".join(f"{r}/{t}" for r, t in pairs)
+        kind = "er_planned controller" if planned else "controller"
+        raise KeyError(f"no {kind} for {robot_model}/{task_type}; registered: {known}")
     parsed = (
         params if isinstance(params, ControllerParams) else ControllerParams.from_sampled(params)
     )
@@ -134,3 +159,13 @@ _SCENARIO_CONTROLLERS: tuple[tuple[str, type[ProgramController]], ...] = (
 for _robot, _config in (("franka_panda", "franka.yaml"), ("ur5e_2f85", "ur5e_2f85.yaml")):
     for _task, _cls in _SCENARIO_CONTROLLERS:
         register_controller(_robot, _task, _cls, _config)
+
+_ER_PLANNED_CONTROLLERS: tuple[tuple[str, type[ProgramController]], ...] = (
+    ("bin_place", ERPlannedBinPlace),
+    ("shelf_place", ERPlannedShelfPlace),
+    ("stack", ERPlannedStack),
+    ("cluttered_pick", ERPlannedClutteredPick),
+)
+for _robot, _config in (("franka_panda", "franka.yaml"), ("ur5e_2f85", "ur5e_2f85.yaml")):
+    for _task, _cls in _ER_PLANNED_CONTROLLERS:
+        _ER_PLANNED[(_robot, _task)] = _Entry(_cls, _config)

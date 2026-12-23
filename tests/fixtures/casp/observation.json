@@ -1,0 +1,74 @@
+{
+  "trace_id": "casp-fixture/t001",
+  "cell": 0,
+  "handles": [
+    {
+      "handle": "eps1",
+      "kind": "episode_set",
+      "count": 24,
+      "exhaustive": true,
+      "nms_clean": null,
+      "summary": {
+        "outcome": {
+          "success": 12,
+          "failure": 12
+        }
+      }
+    },
+    {
+      "handle": "seg1",
+      "kind": "segment_set",
+      "count": 3,
+      "exhaustive": false,
+      "nms_clean": true,
+      "summary": {}
+    }
+  ],
+  "samples": [
+    {
+      "is_data": true,
+      "handle": "eps1",
+      "columns": [
+        "episode_id",
+        "task_type",
+        "caption"
+      ],
+      "rows": [
+        [
+          "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+          "pick_and_place",
+          "the gripper slips and the cube falls"
+        ]
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "error_class": "ValidationError",
+      "error": {
+        "code": "UnknownPrimitive",
+        "line": 3,
+        "message": "unknown primitive 'ctx.episode'",
+        "hint": "did you mean 'episodes'?"
+      }
+    }
+  ],
+  "remaining": {
+    "wall_sec": 120.0,
+    "steps": 200000,
+    "calls": {
+      "free": 500,
+      "cheap": 200,
+      "moderate": 40,
+      "expensive": 8
+    },
+    "rows": 20000,
+    "output_rows": 500,
+    "output_bytes": 200000,
+    "generation_attempts": 3,
+    "generated_tokens": 4096
+  },
+  "size_cap_tokens": 1200,
+  "estimated_tokens": 310,
+  "trace_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

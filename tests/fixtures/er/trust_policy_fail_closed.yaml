@@ -1,0 +1,6 @@
+# version 0 = fail closed: every capability is audit_only (ADR-0023 D-9).
+version: 0
+model: gemini-robotics-er-2-preview
+partitions: []
+thresholds: {hard_filter: 0.95, pseudo_label: 0.85, soft_boost: 0.8, min_n: 20, confidence: 0.95}
+capabilities: {}

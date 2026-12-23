@@ -1,0 +1,22 @@
+{
+  "robot_model": "franka_panda",
+  "task_type": "bin_place",
+  "objects": [
+    {
+      "shape": "cylinder",
+      "material": "metal"
+    }
+  ],
+  "environment_parts": [
+    "bin"
+  ],
+  "outcome": "failure",
+  "failure_kind": "drop",
+  "visible_events": [
+    "CONTACT_START",
+    "GRASP_ACQUIRED",
+    "OBJECT_DROP"
+  ],
+  "failure_frame": "F03",
+  "confidence": 0.8
+}

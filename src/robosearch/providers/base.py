@@ -32,7 +32,9 @@ Array conventions (all arrays are C-contiguous when produced by the reference im
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -40,9 +42,10 @@ from typing import Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
 
 from robosearch.schemas import SegmentDocument
+from robosearch.schemas.er import THINKING_LEVELS, ThinkingLevel, canonical_json_bytes
 from robosearch.schemas.errors import (
     ApiNotAllowedError,
     BudgetExceededError,
@@ -53,18 +56,34 @@ from robosearch.schemas.errors import (
 from robosearch.settings import Tier
 
 __all__ = [
+    "ER_TOOLS",
+    "MAX_POLICY_NEW_TOKENS",
     "ApiNotAllowedError",
     "BudgetExceededError",
     "CaptionRequest",
     "CaptionResult",
     "Captioner",
     "ClosableProviderMixin",
+    "ERAgentMessage",
+    "ERAgentReasoner",
+    "ERAgentRequest",
+    "ERAgentTurn",
+    "ERFrame",
+    "ERRequest",
+    "ERToolCall",
+    "ERToolDeclaration",
+    "ERToolResult",
     "EmbedRole",
+    "EmbodiedReasoner",
+    "GenerationResult",
     "ImageTextEmbedder",
     "Judge",
     "JudgeRequest",
     "JudgeVerdict",
     "PhysicsFacts",
+    "PolicyGenerator",
+    "PolicyMessage",
+    "PolicyRequest",
     "Provider",
     "ProviderError",
     "ProviderInfo",
@@ -465,3 +484,539 @@ class Judge(Provider, Protocol):
     """Multimodal relevance judge. ``api`` tier is allowlisted for this task only (section 2.2)."""
 
     def judge(self, request: JudgeRequest, *, timeout_sec: float | None = None) -> JudgeVerdict: ...
+
+
+# ----------------------------------------------------------------------------- policy generator
+PolicyRole = Literal["user", "assistant"]
+_PROMPT_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_POLICY_NEW_TOKENS = 8192
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyMessage:
+    """One chat message of a policy-generation request (``content`` is non-blank text)."""
+
+    role: PolicyRole
+    content: str
+
+    def __post_init__(self) -> None:
+        if self.role not in ("user", "assistant"):
+            raise ValueError(f"role must be 'user' or 'assistant', got {self.role!r}")
+        if not self.content.strip():
+            raise ValueError("PolicyMessage.content must be non-blank")
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRequest:
+    """One generation call of Code as Search Policies (ADR-0024 D-6).
+
+    ``system`` is the rules and SDK reference, ``messages`` the history (the first message is a
+    ``user`` message, roles alternate, the last is a ``user`` message: the task, then after a repair
+    round the observation with the errors as data). ``prompt_version`` (``casp-gen-v1``) is part of
+    the partition id. ``max_new_tokens`` has no default (decoding options are part of the options
+    hash). :attr:`content_sha256` is the provider-independent request key.
+    """
+
+    system: str
+    messages: tuple[PolicyMessage, ...]
+    prompt_version: str
+    max_new_tokens: int
+
+    def __post_init__(self) -> None:
+        if not self.system.strip():
+            raise ValueError("PolicyRequest.system must be non-blank")
+        if not _PROMPT_VERSION_RE.fullmatch(self.prompt_version):
+            raise ValueError(f"prompt_version must match {_PROMPT_VERSION_RE.pattern}")
+        if not 1 <= self.max_new_tokens <= MAX_POLICY_NEW_TOKENS:
+            raise ValueError(
+                f"max_new_tokens must be in 1..{MAX_POLICY_NEW_TOKENS}, got {self.max_new_tokens}"
+            )
+        messages = tuple(self.messages)
+        if not messages:
+            raise ValueError("messages must not be empty")
+        for i, message in enumerate(messages):
+            if not isinstance(message, PolicyMessage):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise TypeError(f"messages must be PolicyMessage, got {type(message).__name__}")
+            if message.role != ("user" if i % 2 == 0 else "assistant"):
+                raise ValueError("messages must alternate user, assistant, ... starting with user")
+        if messages[-1].role != "user":
+            raise ValueError("the last message must be a user message")
+        object.__setattr__(self, "messages", messages)
+
+    @property
+    def content_sha256(self) -> str:
+        """sha256 of the canonical JSON of system, messages, prompt version and token limit."""
+        material: dict[str, JsonValue] = {
+            "system": self.system,
+            "messages": [[m.role, m.content] for m in self.messages],
+            "prompt_version": self.prompt_version,
+            "max_new_tokens": self.max_new_tokens,
+        }
+        return hashlib.sha256(canonical_json_bytes(material)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationResult:
+    """The RAW model text of one generation call, its usage and the request key.
+
+    ``text`` is exactly what the model produced (possibly empty or truncated at
+    ``max_new_tokens``): extracting the fenced code block is the job of ``casp/generate.py``, the
+    provider knows nothing about PolicyPy. ``usage`` counts the tokens of the call (``calls=1``,
+    ``cost_usd=0`` for mock and local); ``request_sha256`` is the implementation's request key
+    (64 hex, for the mock tier :attr:`PolicyRequest.content_sha256`).
+    """
+
+    text: str
+    usage: Usage
+    request_sha256: str
+
+    def __post_init__(self) -> None:
+        if not _SHA256_RE.fullmatch(self.request_sha256):
+            raise ValueError("request_sha256 must be 64 lowercase hex characters")
+
+
+@runtime_checkable
+class PolicyGenerator(Provider, Protocol):
+    """Policy-program generator (task ``casp_gen``; tiers mock and local, no api in this
+    iteration, ADR-0024 D-6, D-13). Returns raw text plus usage and never extracts code.
+
+    Local implementations decode greedily with the pinned ``max_new_tokens``; greedy output is a
+    configuration, not a bit-for-bit promise (replay never calls the model).
+    """
+
+    def generate(
+        self, request: PolicyRequest, *, timeout_sec: float | None = None
+    ) -> GenerationResult:
+        """One completion; a timeout raises ``ProviderUnavailableError`` (None: no limit)."""
+        ...
+
+
+# ----------------------------------------------------------------------------- embodied reasoner
+ER_TOOLS: tuple[str, ...] = ("code_execution",)
+"""Tools an :class:`ERRequest` may enable (ADR-0023 D-1: the ``code_execution`` ablation only).
+Google Search grounding is never allowed."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ERFrame:
+    """One labelled RGB keyframe for an embodied-reasoning request (ADR-0023 D-1).
+
+    ``image`` is an ``(H, W, 3)`` uint8 RGB array, copied into a read-only private array at
+    construction; ``t_sec`` is the persisted ``frame_timestamps_sec`` value of the frame (never
+    ``k / fps``, invariant 2); ``camera`` is the camera name; ``label`` is the single token that
+    the answer uses to refer to the frame (``F07``, ``F07T``, ``K1``). ``eq=False``: identity
+    comparison and hash (numpy ``==`` on arrays is ambiguous).
+
+    An implementation sends :attr:`text` as a text part IMMEDIATELY BEFORE the image, whether the
+    request travels interactively or in a batch, so both build the same logical request.
+    """
+
+    image: NDArray[np.uint8]  # shape: (H, W, 3), RGB
+    t_sec: float
+    camera: str
+    label: str
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.t_sec) or self.t_sec < 0.0:
+            raise ValueError(f"t_sec must be finite and >= 0, got {self.t_sec}")
+        if not self.camera.strip():
+            raise ValueError("camera must be non-empty")
+        if not self.label or self.label.split() != [self.label]:
+            raise ValueError(
+                f"label must be one non-empty token without whitespace: {self.label!r}"
+            )
+        (frozen,) = _freeze_frames((self.image,))
+        object.__setattr__(self, "image", frozen)
+
+    @property
+    def text(self) -> str:
+        """``"<label> t=<t_sec to 3 decimals>s"``, e.g. ``F07 t=3.500s`` (keyframe rule)."""
+        return f"{self.label} t={self.t_sec:.3f}s"
+
+    @property
+    def image_sha256(self) -> str:
+        """Image identity: ``sha256(b"RGB" || H (4 bytes, big endian) || W (4 bytes, big endian) ||
+        pixel bytes)`` over the decoded array, independent of the encoder and of inline versus
+        uploaded transport (ADR-0023 D-1). The cache key of the API guard uses it."""
+        height, width = int(self.image.shape[0]), int(self.image.shape[1])
+        digest = hashlib.sha256()
+        digest.update(b"RGB")
+        digest.update(height.to_bytes(4, "big"))
+        digest.update(width.to_bytes(4, "big"))
+        digest.update(np.ascontiguousarray(self.image).tobytes())
+        return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class ERRequest:
+    """One embodied-reasoning request: media, the prompt and the generation settings.
+
+    The caller (L3 ``pipeline/``, L4 ``search/`` for the media route, L5 ``ltr/_labels`` for the
+    judge) owns the prompt text (ADR-0004 prompt ownership); the provider never writes task
+    prompts. ``frames`` (labelled, in send order) and ``video`` (the stored MP4 bytes of the
+    documented-prompt comparability item) are mutually exclusive; both empty is a text-only
+    request. ``max_output_tokens`` has no default: it includes thought tokens and must be
+    explicit on every request (ADR-0023 D-1). ``thinking_level`` defaults to ``low`` (the ER 2
+    default ``high`` bills thoughts as output). ``tools`` is empty except in the
+    ``code_execution`` ablation. ``repeat`` (1-based) separates repeatability runs in the cache
+    key; the base run is 1. An API implementation must hash the system instruction, prompt, schema,
+    the frames' :attr:`ERFrame.image_sha256` (or the video bytes) in send order and the
+    generation settings into the response-cache key, so the same logical request has the same key
+    interactively and in a batch.
+    """
+
+    prompt: str
+    max_output_tokens: int
+    frames: tuple[ERFrame, ...] = ()
+    video: bytes | None = None
+    system_instruction: str | None = None
+    thinking_level: ThinkingLevel = "low"
+    tools: tuple[str, ...] = ()
+    repeat: int = 1
+
+    def __post_init__(self) -> None:
+        if not self.prompt.strip():
+            raise ValueError("ERRequest.prompt must be non-empty")
+        if self.system_instruction is not None and not self.system_instruction.strip():
+            raise ValueError("ERRequest.system_instruction must be non-empty when set (use None)")
+        if self.max_output_tokens <= 0:
+            raise ValueError(f"max_output_tokens must be > 0, got {self.max_output_tokens}")
+        if self.thinking_level not in THINKING_LEVELS:
+            raise ValueError(
+                f"thinking_level must be one of {', '.join(THINKING_LEVELS)}, "
+                f"got {self.thinking_level!r}"
+            )
+        unknown = sorted(set(self.tools) - set(ER_TOOLS))
+        if unknown:
+            raise ValueError(f"unsupported tools {unknown}; allowed: {', '.join(ER_TOOLS)}")
+        if self.repeat < 1:
+            raise ValueError(f"repeat is 1-based, got {self.repeat}")
+        frames = tuple(self.frames)
+        for frame in frames:
+            if not isinstance(frame, ERFrame):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise TypeError(f"frames must be ERFrame instances, got {type(frame).__name__}")
+        if self.video is not None:
+            if len(self.video) == 0:
+                raise ValueError("video must be non-empty bytes when set (use None)")
+            if frames:
+                raise ValueError("frames and video are mutually exclusive")
+        object.__setattr__(self, "frames", frames)
+        object.__setattr__(self, "tools", tuple(self.tools))
+
+
+@runtime_checkable
+class EmbodiedReasoner(Provider, Protocol):
+    """Embodied-reasoning model (Gemini Robotics ER 2 or the pinned local baseline), ADR-0023.
+
+    Same shape as :class:`StructuredLLM` with media: the answer is validated against a pydantic
+    ``schema`` of ``robosearch.schemas.er``. ``api`` implementations (tasks ``er_bench``,
+    ``er_judge``, ``er_annotate``, ``media_query``, ``er_agent``) are reached only through the
+    budgeted API guard and never from the serving path; the ``mlx_local`` baseline
+    (``er_baseline``) never spends money.
+    """
+
+    def reason_json[T: BaseModel](
+        self,
+        request: ERRequest,
+        schema: type[T],
+        *,
+        max_retries: int = 2,
+        timeout_sec: float | None = None,
+    ) -> StructuredResult[T]:
+        """Return a validated ``schema`` instance with usage aggregated over ALL attempts.
+
+        Retries up to ``max_retries`` times after the first attempt when the answer fails schema
+        or code validation (each attempt is paid and recorded, the payload is not cached); raises
+        :class:`StructuredOutputError` when no attempt validates. ``timeout_sec`` bounds each
+        attempt; a timeout raises ``ProviderUnavailableError``. ``api`` implementations call
+        ``UsageSink.check`` before and ``record`` after EVERY attempt (see :class:`UsageSink`);
+        the returned usage is informational. A model that stops at its output cap (status
+        ``incomplete``) is a ``ProviderError`` that is not retried.
+        """
+        ...
+
+
+# ----------------------------------------------------------------------------- embodied agent turns
+_TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_HEX64_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+class ERToolDeclaration(BaseModel):
+    """A function the model may call (ADR-0023 addendum A-20).
+
+    ``parameters_schema`` is the JSON schema of the arguments, normally
+    ``gemini_response_schema(<args model>)`` of ``robosearch.schemas.er`` (an object schema using
+    only keywords the Gemini structured output honours). :attr:`schema_sha256` covers the name, the
+    description and the schema, so a changed declaration is a different request key.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    description: str = Field(min_length=1)
+    parameters_schema: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def _well_formed(self) -> ERToolDeclaration:
+        if _TOOL_NAME_PATTERN.fullmatch(self.name) is None:
+            raise ValueError(f"tool name must match {_TOOL_NAME_PATTERN.pattern}: {self.name!r}")
+        if not self.description.strip():
+            raise ValueError("tool description must not be blank")
+        if self.parameters_schema.get("type") != "object":
+            raise ValueError("parameters_schema must be an object schema")
+        canonical_json_bytes(self.parameters_schema)  # JSON-clean, no NaN
+        return self
+
+    @property
+    def schema_sha256(self) -> str:
+        """sha256 of the canonical JSON of ``{name, description, parameters_schema}``."""
+        material = {
+            "name": self.name,
+            "description": self.description,
+            "parameters_schema": self.parameters_schema,
+        }
+        return hashlib.sha256(canonical_json_bytes(material)).hexdigest()
+
+
+class ERToolCall(BaseModel):
+    """A call the model made: an id that the result must repeat, the tool name and the arguments."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    call_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    arguments: dict[str, JsonValue] = Field(default_factory=lambda: {})
+
+    @model_validator(mode="after")
+    def _finite(self) -> ERToolCall:
+        canonical_json_bytes(self.arguments)  # ValueError on NaN or infinity
+        return self
+
+    @property
+    def arguments_json(self) -> str:
+        """Canonical JSON of the arguments (sorted keys, compact), as the trace stores it."""
+        return canonical_json_bytes(self.arguments).decode("utf-8")
+
+
+class ERToolResult(BaseModel):
+    """The loop's answer to one call (``call_id`` and ``name`` repeat the call's)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    call_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    is_error: bool = False
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class ERAgentMessage:
+    """One message of the history that an agent request resends in full on every turn.
+
+    * ``user``: ``text`` and/or labelled ``frames``; the first message and every reminder.
+    * ``model``: what the model said: ``text`` and/or ``tool_calls``, plus its ``thought_signature``
+      (opaque; stored and returned UNCHANGED). No frames.
+    * ``tool``: one result per call of the preceding ``model`` message (``tool_results``), with
+      optional ``text`` and ``frames`` that accompany them (the observation of an attempt).
+    """
+
+    role: Literal["user", "model", "tool"]
+    text: str = ""
+    frames: tuple[ERFrame, ...] = ()
+    tool_calls: tuple[ERToolCall, ...] = ()
+    tool_results: tuple[ERToolResult, ...] = ()
+    thought_signature: str | None = None
+
+    def __post_init__(self) -> None:
+        frames, calls, results = (
+            tuple(self.frames),
+            tuple(self.tool_calls),
+            tuple(self.tool_results),
+        )
+        for frame in frames:
+            if not isinstance(frame, ERFrame):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise TypeError(f"frames must be ERFrame instances, got {type(frame).__name__}")
+        has_content = bool(self.text.strip()) or bool(frames)
+        if self.role == "user":
+            if calls or results or self.thought_signature is not None:
+                raise ValueError("a user message has no calls, results or thought_signature")
+            if not has_content:
+                raise ValueError("a user message needs text or frames")
+        elif self.role == "model":
+            if results or frames:
+                raise ValueError("a model message has no results or frames")
+            if not self.text.strip() and not calls:
+                raise ValueError("a model message needs text or tool_calls")
+            ids = [c.call_id for c in calls]
+            if len(set(ids)) != len(ids):
+                raise ValueError("call ids must be unique within a message")
+        else:
+            if calls or self.thought_signature is not None:
+                raise ValueError("a tool message has no calls or thought_signature")
+            if not results:
+                raise ValueError("a tool message needs tool_results")
+            ids = [r.call_id for r in results]
+            if len(set(ids)) != len(ids):
+                raise ValueError("result call ids must be unique within a message")
+        if self.thought_signature is not None and not self.thought_signature:
+            raise ValueError("thought_signature must be non-empty when set (use None)")
+        object.__setattr__(self, "frames", frames)
+        object.__setattr__(self, "tool_calls", calls)
+        object.__setattr__(self, "tool_results", results)
+
+    def json_material(self) -> dict[str, JsonValue]:
+        return {
+            "role": self.role,
+            "text": self.text,
+            "frames": [
+                {"text": f.text, "camera": f.camera, "image_sha256": f.image_sha256}
+                for f in self.frames
+            ],
+            "tool_calls": [
+                {"call_id": c.call_id, "name": c.name, "arguments": c.arguments}
+                for c in self.tool_calls
+            ],
+            "tool_results": [r.model_dump(mode="json") for r in self.tool_results],
+            "thought_signature": self.thought_signature,
+        }
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class ERAgentRequest:
+    """One turn of a function-calling episode: the full history and the tools on offer.
+
+    Stateless (``store=false``): ``messages`` is the whole history, resent on every turn. The first
+    message is a ``user`` message and the last is never a ``model`` message (the model speaks
+    next); every call id of a ``model`` message is answered by exactly one result of the
+    ``tool`` message that follows it, and a ``tool`` message follows only a ``model`` message with
+    calls. ``max_output_tokens`` (thought tokens included) has no default; ``thinking_level``
+    defaults to ``low``. :attr:`content_sha256` is the provider-independent part of the request
+    key: an implementation folds provider, model and generation settings it adds into the actual
+    cache key, so the same history is a cache hit.
+    """
+
+    system_instruction: str
+    messages: tuple[ERAgentMessage, ...]
+    tools: tuple[ERToolDeclaration, ...]
+    max_output_tokens: int
+    thinking_level: ThinkingLevel = "low"
+
+    def __post_init__(self) -> None:
+        if not self.system_instruction.strip():
+            raise ValueError("ERAgentRequest.system_instruction must be non-empty")
+        if self.max_output_tokens <= 0:
+            raise ValueError(f"max_output_tokens must be > 0, got {self.max_output_tokens}")
+        if self.thinking_level not in THINKING_LEVELS:
+            raise ValueError(
+                f"thinking_level must be one of {', '.join(THINKING_LEVELS)}, "
+                f"got {self.thinking_level!r}"
+            )
+        messages, tools = tuple(self.messages), tuple(self.tools)
+        if not messages:
+            raise ValueError("messages must not be empty")
+        if not tools:
+            raise ValueError("tools must not be empty (the episode ends with a call to finish)")
+        names = [t.name for t in tools]
+        if len(set(names)) != len(names):
+            raise ValueError("tool names must be unique")
+        if messages[0].role != "user":
+            raise ValueError("the first message must be a user message")
+        if messages[-1].role == "model":
+            raise ValueError("the last message must not be a model message")
+        seen_ids: set[str] = set()
+        previous: ERAgentMessage | None = None
+        for message in messages:
+            if not isinstance(message, ERAgentMessage):  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise TypeError(f"messages must be ERAgentMessage, got {type(message).__name__}")
+            owed = previous.tool_calls if previous is not None and previous.role == "model" else ()
+            if message.role == "tool":
+                if {(r.call_id, r.name) for r in message.tool_results} != {
+                    (c.call_id, c.name) for c in owed
+                }:
+                    raise ValueError("a tool message must answer exactly the calls before it")
+            elif owed:
+                raise ValueError("every tool call needs a result in the next message")
+            if message.role == "model":
+                ids = {c.call_id for c in message.tool_calls}
+                if ids & seen_ids:
+                    raise ValueError("call ids must be unique within a request")
+                seen_ids |= ids
+            previous = message
+        object.__setattr__(self, "messages", messages)
+        object.__setattr__(self, "tools", tools)
+
+    @property
+    def content_sha256(self) -> str:
+        """sha256 of the canonical JSON of the system text, every message (frames by text, camera
+        and :attr:`ERFrame.image_sha256`), the tools' :attr:`ERToolDeclaration.schema_sha256` in
+        order, ``max_output_tokens`` and ``thinking_level``."""
+        material: dict[str, JsonValue] = {
+            "system_instruction": self.system_instruction,
+            "messages": [m.json_material() for m in self.messages],
+            "tools": [t.schema_sha256 for t in self.tools],
+            "max_output_tokens": self.max_output_tokens,
+            "thinking_level": self.thinking_level,
+        }
+        return hashlib.sha256(canonical_json_bytes(material)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ERAgentTurn:
+    """One model turn: its text, the calls it made and the identity the trace stores.
+
+    ``text`` is the concatenated text parts; ``response_text`` is the exact deterministic text
+    whose sha256 the trace keeps as ``response_sha256`` (text parts plus the canonical JSON of the
+    calls). ``thought_signature`` is opaque: store it and return it unchanged in the next request.
+    ``request_sha256`` is the implementation's actual request key (:attr:`ERAgentRequest.
+    content_sha256` plus what the implementation adds). ``usage`` is informational.
+
+    ``invalid_reason`` is set by the provider adapter when the model's call is unusable: an unknown
+    tool, arguments that fail the tool's argument model, or no call at all (``None`` for a valid
+    first call). Such a turn is RETURNED, never raised: the loop answers it with an error result
+    or a reminder and it still costs a turn. Calls after the first are the loop's ``ignored: one
+    call per turn`` case and are not judged here.
+    """
+
+    text: str
+    tool_calls: tuple[ERToolCall, ...]
+    thought_signature: str | None
+    usage: Usage | None
+    request_sha256: str
+    response_text: str
+    served_model_version: str | None = None
+    invalid_reason: str | None = None
+
+    @property
+    def is_valid(self) -> bool:
+        return self.invalid_reason is None
+
+    def __post_init__(self) -> None:
+        if _HEX64_PATTERN.fullmatch(self.request_sha256) is None:
+            raise ValueError("request_sha256 must be 64 lower-case hex digits")
+        if self.thought_signature is not None and not self.thought_signature:
+            raise ValueError("thought_signature must be non-empty when set (use None)")
+        object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
+
+
+@runtime_checkable
+class ERAgentReasoner(Provider, Protocol):
+    """Multi-turn function-calling embodied reasoner for the task ``er_agent`` (ADR-0023 A-20).
+
+    Rules: stateless (``store=false``; the full history is resent on every turn); a
+    ``thought_signature`` is stored and returned unchanged; the same history is a response-cache
+    hit (the key covers :attr:`ERAgentRequest.content_sha256` and the provider, model and options);
+    the loop accepts at most ONE tool call per turn (an extra call receives an error result
+    ``ignored: one call per turn``, because every call id needs a result); calls block (the loop
+    executes the call and answers before the next turn); a model answer without a call is an error
+    turn that the loop answers with a reminder; the terminal step is a call to ``finish`` (no
+    structured-output answer is mixed with function calling). ``api`` implementations are reached
+    only through the budgeted guard (``UsageSink.check`` before and ``record`` after every paid
+    call); an answer that stops at its output cap is a ``ProviderError`` that is not retried.
+    """
+
+    def agent_turn(
+        self, request: ERAgentRequest, *, timeout_sec: float | None = None
+    ) -> ERAgentTurn:
+        """One turn for ``request``; a ``timeout_sec`` overrun is ``ProviderUnavailableError``."""
+        ...

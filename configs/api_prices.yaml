@@ -28,5 +28,8 @@
 #     gemini_api/<model-id>:
 #       input_usd_per_mtok: <fill in>
 #       output_usd_per_mtok: <fill in>
-
-models: {}
+models:
+  gemini_api/gemini-robotics-er-2-preview:
+    input_usd_per_mtok: 2.00     # 2026-12-31 までは 1.00。高い方が安全側です
+    output_usd_per_mtok: 10.00   # 2026-12-31 までは 5.00
+    batch_factor: 0.5            # 任意。Batch API を半額で見積もる場合

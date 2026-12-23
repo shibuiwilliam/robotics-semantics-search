@@ -29,6 +29,7 @@ from robosearch.schemas.uri import local_path_from_uri
 from robosearch.settings import Settings
 from robosearch.sim import corpus
 from robosearch.sim.corpus import (
+    DERIVED_EPISODE_DIRS,
     CorpusConfig,
     CorpusError,
     CorpusMismatchError,
@@ -496,6 +497,75 @@ def test_fingerprint_ignores_temp_directories_and_files_of_killed_workers(
         (stale / "c" / "0").write_bytes(b"x")
         (host / ".cafe0123.tmp").write_bytes(b"temp file")
     assert corpus_fingerprint("bench-fp", st) == base
+
+
+def _add_derived_data(ep_dir: Path) -> None:
+    (ep_dir / "er").mkdir()
+    (ep_dir / "er" / "x.json").write_bytes(b'{"partition": "p"}')
+    (ep_dir / "er_frames" / "cam" / "deep").mkdir(parents=True)
+    (ep_dir / "er_frames" / "cam" / "meta.json").write_bytes(b"{}")
+    (ep_dir / "er_frames" / "cam" / "deep" / "0.jpg").write_bytes(b"jpeg")
+
+
+def test_fingerprint_and_bytes_ignore_the_derived_er_entries(
+    tmp_path: Path, template: EpisodeRecord
+) -> None:
+    """ER records and keyframe sets (ADR-0023 D-5) never change a legacy corpus fingerprint."""
+    assert frozenset({"er", "er_frames"}) == DERIVED_EPISODE_DIRS
+    st = _settings(tmp_path)
+    records = seed_lake(st, template)
+    paths = LakePaths.from_settings(st)
+    base = corpus_fingerprint("bench-fp", st)
+    ep_dir = local_path_from_uri(paths.episode_dir(records[1].episode_id))
+    bytes_before = corpus._episode_bytes(paths, records[1].episode_id)  # pyright: ignore[reportPrivateUsage]
+    _add_derived_data(ep_dir)
+    assert corpus_fingerprint("bench-fp", st) == base
+    assert corpus._episode_bytes(paths, records[1].episode_id) == bytes_before  # pyright: ignore[reportPrivateUsage]
+    # also when every episode has them
+    for rec in records:
+        other = local_path_from_uri(paths.episode_dir(rec.episode_id))
+        if not (other / "er").exists():
+            _add_derived_data(other)
+    assert corpus_fingerprint("bench-fp", st) == base
+
+
+def test_fingerprint_still_hashes_er_named_entries_below_the_top_level(
+    tmp_path: Path, template: EpisodeRecord
+) -> None:
+    st = _settings(tmp_path)
+    records = seed_lake(st, template)
+    paths = LakePaths.from_settings(st)
+    base = corpus_fingerprint("bench-fp", st)
+    ep_dir = local_path_from_uri(paths.episode_dir(records[0].episode_id))
+    nested = ep_dir / "video" / "er"
+    nested.mkdir(parents=True)
+    (nested / "a.bin").write_bytes(b"a")
+    with_nested = corpus_fingerprint("bench-fp", st)
+    assert with_nested != base
+    deeper = ep_dir / "telemetry.zarr" / "er_frames"
+    deeper.mkdir()
+    (deeper / "b.bin").write_bytes(b"b")
+    assert corpus_fingerprint("bench-fp", st) not in {base, with_nested}
+    # byte accounting of a stored array tree named "er" is not skipped either
+    sizes = corpus._episode_bytes(paths, records[0].episode_id)  # pyright: ignore[reportPrivateUsage]
+    assert sizes["telemetry"] >= len(b"b")
+
+
+def test_derived_dirs_do_not_change_the_temp_entry_rules(
+    tmp_path: Path, template: EpisodeRecord
+) -> None:
+    st = _settings(tmp_path)
+    records = seed_lake(st, template)
+    base = corpus_fingerprint("bench-fp", st)
+    ep_dir = local_path_from_uri(LakePaths.from_settings(st).episode_dir(records[2].episode_id))
+    _add_derived_data(ep_dir)
+    (ep_dir / ".deadbeef.tmp").mkdir()
+    (ep_dir / ".deadbeef.tmp" / "x").write_bytes(b"x")
+    (ep_dir / ".cafe0123.tmp").write_bytes(b"t")
+    (ep_dir / ".DS_Store").write_bytes(b"ds")
+    assert corpus_fingerprint("bench-fp", st) == base
+    (ep_dir / "notes.tmp").write_bytes(b"not an atomic temp name")  # still hashed
+    assert corpus_fingerprint("bench-fp", st) != base
 
 
 def test_fingerprint_ignores_other_runs_and_temp_files(

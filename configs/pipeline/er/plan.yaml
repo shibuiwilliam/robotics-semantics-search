@@ -1,0 +1,103 @@
+# ER plan stage of the ER-planned corpus `bench-erplan` (ADR-0023 addendum A-22, A-24, A-25; workstream
+# E2, `P7-E4`; second go P7-GO2, D-080); loaded by robosearch.pipeline.er_plan.load_plan_config
+# (validated pydantic loader, unknown keys rejected). Task `er_agent`.
+#
+# What the stage does, per candidate slot of configs/sim/bench-erplan.yaml, in the order of
+# `selection.visit_order` (round robin over the scenarios by default): build two
+# requests on the Pass 0 frame (the t = 0 render, label K0), store the answers as an ER lake record,
+# lift the points to 3D with the Pass 0 depth, camera pose and intrinsics, run the physical
+# feasibility checks and write the plan record (`<partition>.plan.json`). It stops at
+# `selection.target_accepted` accepted plans.
+#
+# !!! PARTITION IDENTITY (ADR-0023 D-5, ER rule 9.2) !!!
+# `prompt_version`, `partition.thinking_level`, the caps, `frame.keyframe_rule`, `frame.resolution`,
+# `frame.camera` and the two answer schemas enter the options hash of the partition
+# `<model-slug>__er-plan-v1__<hash8>`. Changing ANY of them (the wording included: see below) starts
+# a new partition, needs a new prompt version, an ADR-0023 addendum, a dry-run estimate and the
+# user's approval (above $1 or 1,000 calls, and Q-16 asks for every paid run).
+#
+# !!! PIN BEFORE THE PLAN STAGE !!!
+# The Pass 0 slot key hashes `Pass1Config.identity()`, which includes the `er_plan` block of the
+# corpus config (the pinned plan partition). Pinning the partition AFTER Pass 0 changes every slot
+# key: the stored frames (facts and keyframe-set meta.json) are then stale and the runner skips them
+# as `pass0_mismatch` with no model call. Pin first, then render Pass 0, then plan.
+#
+# !!! WORDING IS REUSED, NOT COPIED !!!
+# A-22: the two requests have "the wording of erb-traj-v1 and erb-point-named-v1, with the shape word
+# and the task end phrase of D-1 request 11". The texts live ONLY in configs/pipeline/er/prompts.yaml
+# (the ER-Sim-Bench prompt set `erb-v1`) and are built by the bench's own `EpisodeRequestBuilder`.
+# `wording.sha256` pins what `er-plan-v1` means: the sha256 of the canonical JSON of
+# {system instruction, the two templates, the task end phrases, the two caps, source prompt
+# version}. A change of any of them in prompts.yaml makes the stage refuse to run until a NEW plan
+# prompt version (`er-plan-v2`) is created here with the new fingerprint. A unit test recomputes it.
+version: 1
+description: "ER plan stage of bench-erplan: two K0 requests per slot, lift, physical feasibility checks"
+
+prompt_version: er-plan-v1
+task: er_agent                      # the guard row that pays for the run (configs/providers.yaml)
+
+# ------------------------------------------------------------------------------------- the frame
+# K0 = the Pass 0 frame (t = 0 of a slot that has not been simulated). The size and camera are those
+# at which the `trajectory` and pointing capabilities were calibrated (D-1 K0); a stored Pass 0 set of
+# another camera or size is refused.
+frame:
+  camera: third_person_cam
+  tag: K0
+  resolution: [320, 240]            # (width, height)
+  keyframe_rule: pass0-t0-v1        # enters the options hash: the single stored frame at t = 0.0
+
+# ------------------------------------------------------------------------------------ partition
+partition:
+  thinking_level: low               # D-1 default (`high` bills thoughts as output)
+  views: [third_person_cam]
+  tools: []
+
+# ------------------------------------------------------------------------------------- requests
+# The two requests of a slot, in the order they are asked. `prompt_id` is the prompts.yaml entry
+# whose wording is reused; `item_id` is the item of the ER record (the builder names it
+# `<prompt id>/<tag>`); `cap` is max_output_tokens INCLUDING thoughts at `low` (A-24: 3,072 and
+# 1,024). The stage checks that `cap` equals the `cap_low` of prompts.yaml.
+requests:
+  trajectory: {prompt_id: erb-traj-v1, item_id: erb-traj-v1/K0, cap: 3072}
+  point: {prompt_id: erb-point-named-v1, item_id: erb-point-named-v1/K0, cap: 1024}
+
+wording:
+  source_prompt_version: erb-v1
+  sha256: d22104bab7a84801a8c9f8d19f959a961a32262233ff50f1b4d8beb2545e4fa0  # recomputed by tests/unit/pipeline/test_er_plan.py
+
+# ------------------------------------------------------------------------------------- selection
+# A-22: the stage STOPS as soon as `target_accepted` plans are accepted or the slots are exhausted.
+# `visit_order` (ADR-0023 addendum P7-RV3a) decides which slots are reached first:
+#   scenario_round_robin (default)  slot i of every scenario in turn (0, 100, 200, 300, 1, 101, ...
+#                                   for four blocks of 100), so the stop at 300 leaves about 75 of
+#                                   each scenario and `cluttered_pick` is not starved. Scenarios and
+#                                   block sizes are read from the slots of the corpus config.
+#   slot_index                      plain slot order (the first scenarios fill the target first)
+# Pass 0 runs lazily, `pass0_lookahead` slots of the VISITING order at a time (the slots after the
+# 300th acceptance of a window are rendered but never asked: at most lookahead - 1 wasted renders,
+# no API cost).
+selection:
+  target_accepted: 300
+  pass0_lookahead: 20
+  visit_order: scenario_round_robin
+
+# ------------------------------------------------------------------------------------- lift
+# The blocking checks that are plain arithmetic live in the stage; the workspace boxes, the surface
+# band, the path margin and the IK tolerance are in configs/sim/er_plan/workspace.yaml (read through
+# sim.controllers.workspace, never repeated here).
+lift:
+  min_steps: 2                      # check (a): fewer steps is `too_few_steps`
+  max_via: 4                        # at most this many intermediate steps become transit points
+
+# ------------------------------------------------------------------------------------- run
+run:
+  timeout_sec: 120.0                # per attempt (D-1)
+  max_retries: 2                    # schema retries per request, each attempt paid (D-6)
+
+# ------------------------------------------------------------------------------------- precondition
+# A-22: precondition = policy file exists (version >= 1); A-24: no capability check (E2 is not a D-9
+# consumer, no row is added to the policy). On the api tier PlanRunner.run() refuses to start,
+# before any model call or Pass 0 render, unless this file exists and validates as a TrustPolicy
+# with version >= 1. Relative to the repository root. Mock and local tiers are never gated; the dry
+# run and the offline evaluation never read it. Plans are gated by the physical-feasibility checks.
+policy_file: configs/pipeline/er/trust_policy.yaml

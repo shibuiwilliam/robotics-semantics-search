@@ -4,6 +4,7 @@
 closed at shutdown), the typed JSON error handlers, the body-size limit and the routes::
 
     POST /v1/search                         POST /v1/search/example   (segment / waveform / clip)
+    POST /v1/search/media                   (multipart image or MP4; routes_media_search.py)
     GET  /v1/similar/{segment_id}           GET /v1/segments/{segment_id}
     POST /v1/feedback                       (play / bookmark / export events)
     POST /v1/export                         (dataset archive: parquet / hdf5 / lerobot_v3)
@@ -60,10 +61,12 @@ from robosearch import __version__
 from robosearch.api.config import ApiConfig
 from robosearch.api.errors import install_error_handlers
 from robosearch.api.media_paths import MediaRoots
+from robosearch.api.media_search import MEDIA_SEARCH_PATH, MediaSearch, MediaSearchWiring
 from robosearch.api.middleware import BodyLimitMiddleware
 from robosearch.api.routes_export import build_export_router
 from robosearch.api.routes_feedback import build_feedback_router
 from robosearch.api.routes_media import build_media_router
+from robosearch.api.routes_media_search import build_media_search_router
 from robosearch.api.routes_search import build_search_router
 from robosearch.api.routes_ui import UiSecurityHeadersMiddleware, build_ui_router
 from robosearch.api.serving import wire_export
@@ -102,6 +105,7 @@ def create_app(
     on_ready: Callable[[Services], None] | None = None,
     feedback_sink: FeedbackSink | None = None,
     exporter: DatasetExporter | None = None,
+    media_search: MediaSearchWiring | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -120,7 +124,10 @@ def create_app(
     was actually loaded; its failure is logged and ignored. ``feedback_sink`` replaces the sink of
     every wiring mode (tests; the caller owns and closes it); the default wiring then opens none.
     ``ApiConfig.feedback.enabled=False`` ignores it. ``exporter`` replaces the dataset exporter
-    built over ``media_roots`` (``ApiConfig.export.enabled=False`` ignores it).
+    built over ``media_roots`` (``ApiConfig.export.enabled=False`` ignores it). ``media_search``
+    overrides parts of the lazily built media-query runtime (service, ER parser, trust policy,
+    image embedder; tests): without it the parser comes from the ``media_query`` row of
+    ``providers.yaml`` and the policy from ``configs/pipeline/er/trust_policy.yaml``.
     """
     if (orchestrator is None) != (backend is None):
         raise ValueError("pass `orchestrator` and `backend` together (or neither)")
@@ -148,6 +155,7 @@ def create_app(
     else:
         export = wire_export(resolved, cfg.export, roots, cfg.cameras)
         state.exporter, state.export_note = export.exporter, export.note
+    media_runtime = MediaSearch(resolved, cfg.media, media_search)
     if orchestrator is not None and backend is not None:
         state.services = Services(orchestrator, backend)
     elif orchestrator_factory is not None:
@@ -191,6 +199,7 @@ def create_app(
             services, state.services = state.services, None
             if services is not None and state.owns_services:
                 services.close()
+            media_runtime.close()
 
     app = FastAPI(
         title="RoboSearch API",
@@ -202,8 +211,10 @@ def create_app(
         openapi_url="/v1/openapi.json",
     )
     app.state.robosearch = state
+    app.state.media_search = media_runtime
     install_error_handlers(app)
     app.include_router(build_search_router(cfg))
+    app.include_router(build_media_search_router(cfg))
     app.include_router(build_media_router(cfg))
     app.include_router(build_feedback_router(cfg))
     app.include_router(build_export_router(cfg))
@@ -216,7 +227,12 @@ def create_app(
             allow_headers=["Content-Type", "Range"],
             expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
         )
-    app.add_middleware(BodyLimitMiddleware, max_body_bytes=cfg.max_body_bytes)
+    media_limit = media_runtime.body_limit() if cfg.media.enabled else None
+    app.add_middleware(
+        BodyLimitMiddleware,
+        max_body_bytes=cfg.max_body_bytes,
+        path_limits=None if media_limit is None else {MEDIA_SEARCH_PATH: media_limit},
+    )
     app.add_middleware(UiSecurityHeadersMiddleware)  # outermost: its 413 carries them too
     return app
 

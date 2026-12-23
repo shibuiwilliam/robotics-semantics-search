@@ -1,0 +1,8 @@
+def policy(ctx, objective):
+    labelled = ctx.where(ctx.episodes(), material_class__ne=None)
+    cells = ctx.table(
+        ctx.group_by(labelled, keys=["controller_style", "material_class", "robot_model"]),
+        failures=ctx.count_where("task_success", False),
+    )
+    sparse = ctx.where(cells, failures__lt=120)
+    return ctx.result(table=sparse)

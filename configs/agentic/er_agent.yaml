@@ -1,0 +1,155 @@
+# E1 agent experiment: every number of ADR-0023 addendum A-21 and the prompt set `er-agent-v1` (A-24).
+# Loaded and validated by robosearch.agentic.config.load_agent_config. A change of any prompt text,
+# tool description, limit or generation cap is a new prompt version, a new partition and discarded
+# pilot data (A-21 "No effect peeking"); tests/unit/agentic/test_config.py pins the prompt set digest.
+# Revision note (P7-RV3f, before any paid call): the frame labels carry no realised time (A-34), so the
+# system instruction, the task prompt and `attempt_result` were reworded and the pin was updated. The
+# version id stays `er-agent-v1` because no run ever used the earlier text; `--resume` refuses a run
+# whose manifest holds another prompt_set_sha256 (A-36).
+version: er-agent-v1
+
+experiment:
+  n_tasks: 100                  # task instances, one per pair
+  scene_seed: 7001              # SeedSequence(7001, spawn_key=(10, i)) draws the scene of instance i
+  scene_tag: 10
+  order_tag: 11                 # SeedSequence(7001, spawn_key=(11, i)) draws the N-then-T order
+  scenarios:                    # name order; round robin gives the quotas 15, 15, 14, 14, 14, 14, 14
+    - bin_place
+    - cluttered_pick
+    - lift_and_hold_with_disturbance
+    - pick_and_place
+    - push_slide
+    - shelf_place
+    - stack
+  robots: [franka_panda, ur5e_2f85]   # alternating by instance index
+  pilot_pairs: 6                # the first 6 pairs: mechanics, cost and invalid-call rate only
+  max_scene_redraws: 20         # fresh-scene guard: a collision with a corpus digest redraws
+
+limits:
+  max_attempts: 3
+  max_turns: 12                 # every model turn counts, invalid calls included
+  max_tool_calls: 6             # arm T; a further call is the error "tool budget exhausted"
+
+generation:
+  thinking_level: low
+  max_output_tokens: 2048       # per turn, thought tokens included
+
+tools:
+  corpus_run_id: bench-diverse  # the catalog run the tools read (read-only)
+  result_max_tokens: 600
+  min_group_n: 5                # outcome_stats: groups below this return "too few cases"
+  caption_max_words: 40
+  default_top_k: 3
+  max_top_k: 5
+  descriptions:
+    search_past_cases: >-
+      Search past simulated cases of this robot platform (one result per episode) by optional
+      free text and optional facets. Each result shows the scene facts, the four controller knob
+      values that case used, its outcome and a short caption. Read-only.
+    similar_to_current: >-
+      Find cases similar to a case returned earlier in this conversation (reference must be one of
+      its case_id values). keep lists the facets that must stay equal, vary the facets that must
+      differ, outcome says whether the result should have the same or the opposite outcome as the
+      reference. Read-only.
+    outcome_stats: >-
+      Summary statistics over all past cases that match the given facets: how many cases, the
+      success rate, the share of each failure kind and the mean knob values of the successful
+      cases. Groups with fewer than 5 cases return no rate. Read-only.
+    get_episode_facts: >-
+      Facts of one past episode whose episode_id was returned earlier in this conversation:
+      outcome, failure kind, ordered event tokens, parameters and duration. Read-only.
+    run_attempt: >-
+      Run one complete attempt of the scripted controller from the start of the task with these
+      four knob values and receive four frames of that attempt (start, one third, two thirds and
+      end). A knob that does not apply to this task is accepted and has no effect. You never
+      learn whether an attempt worked; judge it from the frames.
+    finish: >-
+      End the episode. attempt_index names the attempt that counts (1, 2 or 3, as in the frame
+      labels); null counts the last attempt.
+
+statistics:
+  alpha: 0.05
+  bootstrap_resamples: 2000
+  bootstrap_seed: 7001
+  bootstrap_spawn_key: [7, 101]   # the primary Delta interval; extra quantities append one index
+  insufficient_n: 20              # rows with fewer cases are shown with the flag, not interpreted
+  max_excluded_pairs: 5           # more than this flags the report `underpowered`
+
+stops:
+  check_after_pairs: 12           # the pre-registered stop is read once, after these pairs
+  # invalid-call rate = failed turns / model turns (a turn whose status is not ok: no call, an unknown
+  # tool, arguments that fail validation, a provider error that became a failed turn). A call refused by
+  # a limit ("tool budget exhausted", "ignored: one call per turn") is counted apart. A-21 said "of
+  # attempts"; A-33 item 1 amends it to "of model turns" (the 30 % threshold stays).
+  max_invalid_call_rate: 0.30
+  max_cost_multiple: 1.5          # mean cost per pair, times the dry-run estimate
+  max_usd_multiple: 1.25          # default --max-usd, times the dry-run estimate
+  max_calls_multiple: 1.25        # default --max-total-calls, times the dry-run estimate
+  max_infrastructure_failures: 2  # the first failure is re-run once; the second excludes the pair
+
+audit:                            # A-35: case-insensitive substrings searched in the text the harness
+  stems:                          # wrote after the task prompt (attempt, finish, error results and
+    - success                     # notices). The list may only grow: a removal is a new prompt version.
+    - succeed
+    - succe
+    - fail
+    - slip
+    - drop
+    - collid
+    - collision
+    - timeout
+    - timed out
+    - diverg
+    - outcome
+    - unstable
+    - task success
+    - duration
+
+budget:                           # estimates at 2027 prices (A-21), replaced by the pilot measurement
+  expected_usd_per_pair: 0.175    # reference figure of the ADR (input $2 / output $10 per Mtok)
+  expected_calls_per_pair: 11     # = arm_n.turns + arm_t.turns
+  output_tokens_per_turn: 600
+  tool_result_tokens: 500
+  arm_n: {turns: 4, attempts: 2, tool_calls: 0}   # mean episode shape of arm N
+  arm_t: {turns: 7, attempts: 2, tool_calls: 3}   # mean episode shape of arm T
+
+prompts:
+  system_instruction: >-
+    You control a simulated robot arm by calling functions. Call exactly one function per turn.
+    The robot runs a scripted controller; you choose only the four knob values of each attempt.
+    Frames are labelled with the attempt number, the frame number and the moment of the attempt
+    that they show: A1F2-two-thirds is the third frame of attempt 1, taken two thirds of the way
+    through it. The t= value printed beside a frame is a placeholder, not a time. You are never
+    told whether an attempt reached the goal, so look at the frames and decide. When you are
+    satisfied, or when you cannot improve, call finish.
+  task_prompt: >-
+    Robot: {robot_model}. Task type: {task_type}. Target object shape: {target_shape}.
+    Goal: {goal_sentence}
+    The first frame, I0-initial-scene, shows the scene before any motion. You have at most {max_attempts}
+    attempts and at most {max_turns} turns in total; every turn counts, including a turn whose
+    call is rejected. Attempts are numbered 1, 2, 3 in the order you run them. Call finish with
+    the number of the attempt that should count.
+  tool_sentence: You may consult a database of past simulated cases.
+  forced_finish: No attempts left. Call finish.
+  no_call_reminder: >-
+    You must respond with exactly one function call. Call run_attempt to try a set of knob values
+    or finish to end the episode.
+  attempt_result: >-
+    Attempt {attempt_index} ran. Frames A{attempt_index}F0-start, A{attempt_index}F1-third,
+    A{attempt_index}F2-two-thirds and A{attempt_index}F3-end follow, taken at the start, one third,
+    two thirds and the end of the attempt.
+  tool_budget_exhausted: "Error: tool budget exhausted."
+  no_attempts_left: "Error: No attempts left. Call finish."
+  extra_call_ignored: "ignored: one call per turn"
+  bad_attempt_index: "Error: attempt_index {attempt_index} does not exist; attempts made: {made}."
+  finish_result: "Episode ended. Attempt {attempt_index} counts."
+  finish_no_attempt: "Episode ended without an attempt."
+  empty_model_text: "(no output)"
+  goal_sentences:
+    bin_place: Pick up the {target_shape} and place it in the bin.
+    cluttered_pick: Pick up the {target_shape} from the cluttered table and lift it clear of the table.
+    lift_and_hold_with_disturbance: Lift the {target_shape} off the table and hold it steadily in the air for the rest of the episode.
+    pick_and_place: Pick up the {target_shape} and place it at the marked target position on the table.
+    push_slide: Push the {target_shape} along the table to the marked target position.
+    shelf_place: Pick up the {target_shape} and place it on the shelf.
+    stack: Pick up the {target_shape} and stack it on top of the other object.

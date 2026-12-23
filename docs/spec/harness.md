@@ -30,6 +30,8 @@ risks_or_questions: [...]                   # blocked => the exact decision need
 ```
 Reports are short (they replace file dumps); detail stays in the files. Never accept a report that omits skipped checks.
 
+**Paid steps (Phase 7, §4.8.13).** No brief ever asks a subagent to make an `api`-tier call, read `.env` or submit a Batch API job. Every paid run is a separate orchestrator task (`orchestrator (O)` row): dry run, the user's approval above $1 or 1,000 calls, execution, ledger check, log line. Subagents build and test against the ER mock and analyse stored lake records and label partitions.
+
 ### 10.9 Parallelism plan by phase (dependency-aware)
 
 | Phase | Serial first | Parallel fan-out | Serial after |
@@ -40,3 +42,5 @@ Reports are short (they replace file dumps); detail stays in the files. Never ac
 | 3 | — | `dev-search`: dtw_reranker ‖ `dev-ltr`: features+logger ‖ labeler ‖ trainer/exporter | wiring into `orchestrator`; `evaluator` runs Tier 1 + Tier 2; gate |
 | 4–5 | per-item contract check | independent items (UI, retrain loop, Vespa backend, MJX backend) as separate WPs | gates per item |
 | 6 (lean, D-063) | `architect`: ADR-0021, then contracts `P6-03` | `dev-sim`: scenario specs and families ‖ object/environment library, then task controllers; `dev-pipeline`: caption templates, event check; `dev-ml`: `mjcf_entities` filter; `dev-search`: shaping ‖ router, then presets → variation search; `dev-api`: API/CLI/UI | `bench-diverse-tiny`; `bench-diverse` under the heavy lock; one review; acceptance script; G6 |
+| 7 (planned, D-071) | user go `P7-00`; `architect`: ADR-0023, then contracts `P7-02`; orchestrator hotspot edits `P7-03` | W1 `dev-ml`: provider ‖ mock; `dev-sim`: camera and keyframe renderer ‖ ER store; `dev-search`: media mapper; `evaluator`: `visual-v1` queries. W2 `dev-ml`: guard and batch; `dev-pipeline`: ground truth, then runner ‖ scorer ‖ audit; `dev-ltr`: ER judge; `dev-api`: media route, then CLI | closure review `P7-RV1`; core review `P7-RV2`; paid runs one at a time by the orchestrator (pilot, full bench, judge, audit, media); analyses by `evaluator`; trust policy; `P7-GO2`; conditional waves; `P7-EV`; reports; G7 |
+| 8 (proposed, D-089) | user go `P8-00`; `architect`: ADR-0024, then contracts `P8-C1`; orchestrator hotspot edits `P8-C2`, `P8-C4` | W1 `evaluator`: tasks, gold, oracle policies (independent of the generator) ‖ `dev-api`: validator, then interpreter ‖ SDK (catalog, retrieval, telemetry) ‖ workspace and runtime; `dev-search`: only conditional gap fixes; `reviewer`: closure review before any model-written code runs. W2 `dev-ml`: mock and local generator; `dev-api`: generator loop, router, bench harness; local model runs hold the heavy lock | mock tier everywhere in tests; the counted look runs once per system; subagents never use the API tier (an API arm is an orchestrator task after Q-19) | two reviews (runtime safety, generation and bench); the G8 acceptance script |

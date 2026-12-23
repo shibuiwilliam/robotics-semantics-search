@@ -11,6 +11,7 @@ Part of the RoboSearch specification: [CLAUDE.md](../../CLAUDE.md) is the entry 
 4. **Pass 2** `sim/pass2_render.py`: stratified selection → `mj_forward` replay → RGB/Depth/Seg render in worker processes → short-GOP MP4 + exact `frame_timestamps_sec`.
 5. `pipeline/`: segment (sliding + event phase) → physics events + SAX → template captions (+ VLM captions on eligible rendered segments) → embeddings.
 6. `pipeline/indexer.py` feeds `Episode`/`Segment` documents to the selected `IndexBackend` and writes `index_manifest.json` (§4.5).
+7. **Optional, Phase 7 (§4.8), never part of the default path:** ER stages run after step 5 on rendered episodes only: ground truth from segmentation, depth, contacts, events and goals; ER-Sim-Bench, the judge and the audit write ER lake records (`episodes/<episode_id>/er/<partition_id>.json`) and label partitions; the conditional caption overlay is applied at index time into a new index name; the conditional E2 path adds Pass 0 (t=0 render) and the ER plan stage before Pass 1. Paid steps follow §4.8.13.
 
 **Read path (online):**
 1. `search/query_router.py`: rules first (numeric bounds, event/causal phrases, JA→EN glossary), local LLM only for what rules cannot parse, always validated against `ParsedSearchPlan`; invalid output → safe default plan (lexical + vector). Output: `{hard_filters, soft_boosts, lexical_query, event_query, vector_queries, ts_query_waveform, ranking_profile}`.
@@ -19,6 +20,7 @@ Part of the RoboSearch specification: [CLAUDE.md](../../CLAUDE.md) is the entry 
 4. Hydration + scoring **in Python** (the L4 orchestrator attaches DTW results to each `CandidatePayload` and calls an **injected `Reranker`**; `ltr/ranker.py` (L5) implements it; L6 wires the two, so L4 never imports L5): `search/dtw_reranker.py` (when a query waveform exists) reads the 50 Hz canonical slices from Zarr and computes Subsequence DTW; `ltr/features.py` builds `LTRFeatureVector`; the profile's LightGBM scores; `ltr/feature_logger.py` asynchronously logs a `QueryLogRecord` per query and a `FeatureLog` per candidate (features, candidate inputs, `rank_pre_postprocess`; `rank_displayed` is written by `Reranker.finalize` after post-processing).
 5. `search/postprocess.py`: per-episode Temporal IoU NMS (mandatory) → optional MMR.
 6. Feedback (play/bookmark/export) joins impressions by `query_id`, IPW-weighted retraining, gate on `tests/ranking_eval/`, promote the model.
+7. **Media query (Phase 7, §4.8.11):** `POST /v1/search/media` is a separate entry: ER (when the `media_query` task is allowed) parses the uploaded image or video into `MediaQueryParse`, local SigLIP2 embeds it for the example-video legs, a deterministic mapping builds a `ParsedSearchPlan` (hard filters only where the trust policy allows), and steps 2 to 5 run unchanged. Without the API it falls back to the SigLIP2 legs. It is outside the §1.3 SLAs; ER is never called by the other routes.
 
 ### 3.3 Infrastructure: local default vs. scale target
 
@@ -57,6 +59,7 @@ Part of the RoboSearch specification: [CLAUDE.md](../../CLAUDE.md) is the entry 
 - `frame_timestamps_sec/<cam>` `float64 (F,)`.
 - Chunking: 500 Hz arrays chunk = 1000 steps (2.0 s), `Blosc(zstd, clevel=3, BITSHUFFLE)`; `canonical_50hz` chunk = 100 samples. A 2 s window with 0.5 s stride touches **at most 2 chunks** (not 1); the 50 Hz array makes this a single tiny read.
 - Video: RGB 30 fps H.264 (`libx264 -crf 20 -pix_fmt yuv420p -g 15 -keyint_min 15 -sc_threshold 0 -movflags +faststart`); Depth = 16-bit mm Zarr or lossless 16-bit PNG (never lossy). Default render size 320×240 (config); embedders resize to model input.
+- **Phase 7 lake additions (§4.8, invariant 15):** `episodes/<episode_id>/er/<partition_id>.json` (ER records: provenance and parsed answers, canonical bytes, atomic publish) and `episodes/<episode_id>/er_frames/<cam>_<W>x<H>/` (selectively re-rendered keyframes with their own timestamps, used for the resolution ablation and for t=0 frames). Neither is indexed; neither changes an existing file.
 
 ### 4.2 Two-pass generation (`sim/`)
 
@@ -97,6 +100,7 @@ MVP scope proves cross-robot behavior with **two arms on the same task** (e.g., 
 3. **Captions** (`vlm_captioner.py`, `captioner_template.py`):
    - *Template captions* (all segments): deterministic text from robot, entities, events, stats, success — emitted in **English and Japanese**.
    - *VLM captions* (eligible rendered segments only, §2.2): 4–8 keyframes prioritizing event times; the prompt injects `robot_model`, `mjcf_entities`, `event_sequence_tokens`, `peak_contact_force_n`, `task_success` and requires consistency with them; output English, stored in `auto_caption_en`.
+   - *ER captions* (Phase 7, conditional on `P7-GO2`, §4.8.12): never written into `annotation.json`; an index-time overlay appends a passing ER caption (same post-check as the VLM path) for rendered `event_phase` segments, into a new index name only.
    - **Language policy:** captions are canonical English. Japanese queries reach them via (a) multilingual dense embeddings, (b) the router's curated JA→EN glossary (`configs/search/glossary_ja_en.yaml`) expanding query terms, (c) `auto_caption_ja` from templates. Japanese text is tokenized with `sudachipy` before lexical indexing.
 4. **Embedders** (`embedders.py`, all through providers):
    - Text-Video space: SigLIP2-class model over keyframes, mean/attention-pooled per segment → `video_emb_*`.

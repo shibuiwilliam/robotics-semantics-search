@@ -447,11 +447,17 @@ class ScenarioSpec(_Frozen):
         return self.sampler.params[key]
 
 
+_PLAN_CARRIER_KEYS: Final[frozenset[str]] = frozenset({"er_plan", "er_plan_sha256"})
+"""``ControllerParams`` fields that carry an ER plan (ADR-0023 A-22): data of a stored episode,
+never a sampled parameter, so a spec may not declare them."""
+
+
 def _known_dr_keys() -> frozenset[str]:
     scene = set(SceneParams.model_fields) - {"object_shape"}
     return frozenset(
         (set(ControllerParams.model_fields) | scene | RUNTIME_PARAM_KEYS | {"ctrl_mode"})
         - DERIVED_KEYS
+        - _PLAN_CARRIER_KEYS
     )
 
 

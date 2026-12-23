@@ -1,0 +1,273 @@
+{
+  "cases": [
+    {
+      "id": "point_documented_fenced",
+      "schema": "ERPointList",
+      "raw_text": "```json\n[\n  {\"point\": [512, 340], \"label\": \"red cube\"},\n  {\"point\": [610, 220], \"label\": \"bin\"}\n]\n```",
+      "expect": "ok",
+      "expected": {
+        "items": [
+          {
+            "y": 512,
+            "x": 340,
+            "label": "red cube"
+          },
+          {
+            "y": 610,
+            "x": 220,
+            "label": "bin"
+          }
+        ]
+      },
+      "note": "documented list form (point = [y, x]) inside a fenced block"
+    },
+    {
+      "id": "point_wrapper",
+      "schema": "ERPointList",
+      "raw_text": "{\"items\":[{\"y\":412,\"x\":388,\"label\":\"cylinder\"}]}",
+      "expect": "ok",
+      "expected": {
+        "items": [
+          {
+            "y": 412,
+            "x": 388,
+            "label": "cylinder"
+          }
+        ]
+      },
+      "note": "the object form that response_format asks for"
+    },
+    {
+      "id": "point_empty_refusal",
+      "schema": "ERPointList",
+      "raw_text": "[]",
+      "expect": "ok",
+      "expected": {
+        "items": []
+      },
+      "note": "an empty list is a legal refusal (target not visible)"
+    },
+    {
+      "id": "box_2d_documented",
+      "schema": "ERBoxList",
+      "raw_text": "[{\"box_2d\":[300,250,520,430],\"label\":\"cube\"}]",
+      "expect": "ok",
+      "expected": {
+        "items": [
+          {
+            "y": 300,
+            "x": 250,
+            "y2": 520,
+            "x2": 430,
+            "label": "cube"
+          }
+        ]
+      },
+      "note": "documented box_2d = [ymin, xmin, ymax, xmax]"
+    },
+    {
+      "id": "box_yx_wrapper",
+      "schema": "ERBoxList",
+      "raw_text": "{\"items\":[{\"y\":300,\"x\":250,\"y2\":520,\"x2\":430,\"label\":\"cube\"}]}",
+      "expect": "ok",
+      "expected": {
+        "items": [
+          {
+            "y": 300,
+            "x": 250,
+            "y2": 520,
+            "x2": 430,
+            "label": "cube"
+          }
+        ]
+      },
+      "note": "y, x, y2, x2 form; equals box_2d_documented"
+    },
+    {
+      "id": "trajectory_documented",
+      "schema": "ERTrajectory",
+      "raw_text": "[{\"step\":1,\"point\":[500,300],\"action\":\"move above the cylinder\"},{\"step\":2,\"point\":[640,300],\"action\":\"grasp\"}]",
+      "expect": "ok",
+      "expected": {
+        "steps": [
+          {
+            "step": 1,
+            "y": 500,
+            "x": 300,
+            "action": "move above the cylinder"
+          },
+          {
+            "step": 2,
+            "y": 640,
+            "x": 300,
+            "action": "grasp"
+          }
+        ]
+      },
+      "note": "steps with point = [y, x]"
+    },
+    {
+      "id": "count_labels",
+      "schema": "ERCount",
+      "raw_text": "{\"count\": 3, \"labels\": [\"box\", \"sphere\", \"cylinder\"]}",
+      "expect": "ok",
+      "expected": {
+        "count": 3,
+        "labels": [
+          "box",
+          "sphere",
+          "cylinder"
+        ]
+      }
+    },
+    {
+      "id": "moment_value",
+      "schema": "ERMoment",
+      "raw_text": "{\"completion_time_seconds\": 6.5}",
+      "expect": "ok",
+      "expected": {
+        "completion_time_seconds": 6.5
+      },
+      "note": "documented moment answer"
+    },
+    {
+      "id": "moment_null",
+      "schema": "ERMoment",
+      "raw_text": "{\"completion_time_seconds\": null}",
+      "expect": "ok",
+      "expected": {
+        "completion_time_seconds": null
+      },
+      "note": "null moment: the task never completes"
+    },
+    {
+      "id": "temporal_null_moment",
+      "schema": "ERTemporalAnswer",
+      "raw_text": "{\"completion_frame\": null, \"failure_frame\": \"F07\", \"outcome\": \"object_dropped\"}",
+      "expect": "ok",
+      "expected": {
+        "completion_frame": null,
+        "failure_frame": "F07",
+        "outcome": "object_dropped"
+      },
+      "note": "labels, never seconds; null completion"
+    },
+    {
+      "id": "temporal_success",
+      "schema": "ERTemporalAnswer",
+      "raw_text": "{\"completion_frame\": \"F10\", \"failure_frame\": null, \"outcome\": \"success\"}",
+      "expect": "ok",
+      "expected": {
+        "completion_frame": "F10",
+        "failure_frame": null,
+        "outcome": "success"
+      }
+    },
+    {
+      "id": "progress_bare_string",
+      "schema": "ERProgressAnswer",
+      "raw_text": "\"40-60\"",
+      "expect": "ok",
+      "expected": {
+        "progress": "40-60"
+      },
+      "note": "documented bare bucket string"
+    },
+    {
+      "id": "judge_ok",
+      "schema": "ERJudgeAnswer",
+      "raw_text": "{\"grade\": 3, \"rationale\": \"wrist view matches grasp but material unconfirmed\"}",
+      "expect": "ok",
+      "expected": {
+        "grade": 3,
+        "rationale": "wrist view matches grasp but material unconfirmed"
+      },
+      "note": "rationale of 8 words"
+    },
+    {
+      "id": "counterfactual_b",
+      "schema": "ERCounterfactualAnswer",
+      "raw_text": "{\"choice\": \"B\"}",
+      "expect": "ok",
+      "expected": {
+        "choice": "B"
+      }
+    },
+    {
+      "id": "prose_instead_of_json",
+      "schema": "ERMoment",
+      "raw_text": "The robot completes the task at about 6 seconds.",
+      "expect": "invalid",
+      "note": "prose: invalid_output, a paid retry"
+    },
+    {
+      "id": "prose_around_json",
+      "schema": "ERMoment",
+      "raw_text": "Sure! Here is the answer: {\"completion_time_seconds\": 6.5}",
+      "expect": "invalid",
+      "note": "JSON inside prose is not accepted"
+    },
+    {
+      "id": "truncated_json",
+      "schema": "ERPointList",
+      "raw_text": "[{\"point\": [512, 340], \"label\": \"red cu",
+      "expect": "invalid",
+      "note": "output cap reached mid-answer"
+    },
+    {
+      "id": "point_out_of_range",
+      "schema": "ERPointList",
+      "raw_text": "[{\"point\": [1200, 300], \"label\": \"cube\"}]",
+      "expect": "invalid",
+      "note": "1200 is outside 0..1000: never clamped"
+    },
+    {
+      "id": "point_empty_label",
+      "schema": "ERPointList",
+      "raw_text": "[{\"point\": [100, 300], \"label\": \"\"}]",
+      "expect": "invalid",
+      "note": "empty label"
+    },
+    {
+      "id": "box_swapped_axes",
+      "schema": "ERBoxList",
+      "raw_text": "[{\"box_2d\": [520, 250, 300, 430], \"label\": \"cube\"}]",
+      "expect": "invalid",
+      "note": "ymin > ymax"
+    },
+    {
+      "id": "box_out_of_range",
+      "schema": "ERBoxList",
+      "raw_text": "[{\"y\": 300, \"x\": 250, \"y2\": 520, \"x2\": 1043, \"label\": \"cube\"}]",
+      "expect": "invalid"
+    },
+    {
+      "id": "moment_nan",
+      "schema": "ERMoment",
+      "raw_text": "{\"completion_time_seconds\": NaN}",
+      "expect": "invalid",
+      "note": "non-finite constant"
+    },
+    {
+      "id": "temporal_label_not_sent",
+      "schema": "ERTemporalAnswer",
+      "raw_text": "{\"completion_frame\": \"F7\", \"failure_frame\": null, \"outcome\": \"success\"}",
+      "expect": "invalid",
+      "note": "malformed label (consumers also check the labels that were sent)"
+    },
+    {
+      "id": "temporal_seconds_instead_of_label",
+      "schema": "ERTemporalAnswer",
+      "raw_text": "{\"completion_frame\": 6.5, \"failure_frame\": null, \"outcome\": \"success\"}",
+      "expect": "invalid",
+      "note": "seconds are not an answer (principle P5)"
+    },
+    {
+      "id": "judge_rationale_too_long",
+      "schema": "ERJudgeAnswer",
+      "raw_text": "{\"grade\": 2, \"rationale\": \"the frames show a box being lifted but the query asks for a cylinder instead\"}",
+      "expect": "invalid",
+      "note": "13 words"
+    }
+  ]
+}

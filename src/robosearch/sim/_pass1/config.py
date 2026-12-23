@@ -26,6 +26,12 @@ spec must be the default, ``task_types`` must be unset, ``n_episodes`` must equa
 mix entries and family members, and ``identity()`` additionally names the mix (path, spec sha256,
 count), the families (with their spec sha256) and ``scenario_library_sha256``. The episodes are
 planned by :func:`robosearch.sim.scenario.plan_scenario_episodes`.
+
+ER-planned corpora (ADR-0023 A-22). ``er_plan`` is optional and absent for every other config,
+whose identity stays byte-identical. When set, Pass 1 runs the ``er_planned`` controller: each
+slot reads its accepted plan record from the lake (``episodes/<id>/er/<partition>.plan.json``) and
+a slot without an accepted plan produces no episode (it is skipped, not an error). It requires a
+scenario corpus; ``identity()`` then names the partition (``None`` = the one plan partition found).
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from pydantic import (
     model_validator,
 )
 
+from robosearch.schemas.er import PARTITION_ID_PATTERN
 from robosearch.schemas.physics import MJX_EPISODE_EPOCH_OFFSET_MS, PhysicsBackend
 from robosearch.sim._mjcf.identity import compute_asset_manifest_sha256
 from robosearch.sim._mjcf.params import CameraConfig
@@ -63,6 +70,7 @@ from robosearch.sim.scenario import (
 __all__ = [
     "DEFAULT_DR_SPEC",
     "PASS1_LAYOUT_VERSION",
+    "ERPlanSource",
     "Pass1Config",
     "controller_configs_sha256",
     "load_pass1_config",
@@ -125,6 +133,19 @@ def _robot_digests(robot_model: str) -> dict[str, JsonValue]:
     }
 
 
+class ERPlanSource(BaseModel):
+    """Where an ER-planned corpus reads its plans from: the lake's ``.plan.json`` records.
+
+    ``partition_id`` names the ER partition (``<model-slug>__<prompt_version>__<options_hash8>``)
+    whose plan record each slot uses; ``None`` accepts the one plan partition an episode has and
+    refuses an episode with several (partitions never mix, invariant 15).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    partition_id: str | None = Field(default=None, pattern=PARTITION_ID_PATTERN)
+
+
 class Pass1Config(BaseModel):
     """One Pass 1 corpus: ``n_episodes`` Sobol-sampled episodes from ``run_seed``.
 
@@ -159,6 +180,8 @@ class Pass1Config(BaseModel):
     """Scenario corpus (ADR-0021 D-6): independent Sobol samples per scenario spec."""
     families: tuple[FamilyEntry, ...] | None = None
     """Variation families (twins, sweeps); requires ``scenario_mix``."""
+    er_plan: ERPlanSource | None = None
+    """ER-planned corpus (ADR-0023 A-22): plans come from the lake; requires ``scenario_mix``."""
 
     @field_validator("robot_models", "task_types")
     @classmethod
@@ -170,6 +193,8 @@ class Pass1Config(BaseModel):
     @model_validator(mode="after")
     def _check_scenarios(self) -> Pass1Config:
         """Structural D-6 rules (the spec files are checked by ``load_scenario_context``)."""
+        if self.er_plan is not None and self.scenario_mix is None:
+            raise ValueError("er_plan requires scenario_mix (ADR-0023 A-22)")
         if self.scenario_mix is None:
             if self.families is not None:
                 raise ValueError("families require scenario_mix (it may be an empty list)")
@@ -305,6 +330,8 @@ class Pass1Config(BaseModel):
             raw["max_steps"] = self.max_steps
         if self.scenario_mix is not None:
             raw.update(self._scenario_identity())
+        if self.er_plan is not None:
+            raw["er_plan"] = {"partition_id": self.er_plan.partition_id}
         return raw
 
 

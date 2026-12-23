@@ -1,0 +1,9 @@
+def policy(ctx, objective):
+    failed = ctx.episodes(task_type="bin_place", shape="capsule", outcome="failure")
+    pairs = ctx.twins(failed, vary="target_object", outcome="success")
+    found = []
+    for pair in pairs:
+        found.append(ctx.evidence(pair, "failed episode and a twin with another object shape that succeeded"))
+    if len(found) == 0:
+        return ctx.result(unresolved=["no failed capsule episode has a successful twin"], stop="no_results")
+    return ctx.result(items=found)

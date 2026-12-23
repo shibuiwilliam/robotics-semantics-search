@@ -103,13 +103,14 @@ The MuJoCo Menagerie robot models in the MJCF snapshots keep their own licenses 
 
 ## Status
 
-This is a proof of concept, and all development phases (0 to 6) are complete:
+This is a proof of concept, and development phases 0 to 6 are complete, Phase 7 (embodied reasoning) is nearly closed and Phase 8 (first iteration) has passed its gate:
 
 - **Phases 0 to 2:** data generation, annotation and hybrid search.
 - **Phase 3:** time-series reranking and Learning to Rank.
 - **Phase 4:** the feedback loop.
 - **Phase 5:** optional scale-out (Vespa, S3, ClickHouse, Dagster, MJX), closed with a reduced scope. Vespa serving is not wired, and MJX has never run on a GPU.
 - **Phase 6:** scenario diversity and use-case search.
+- **Phase 8:** Code as Search Policies, first iteration (lite, local generator only, not in the API). The counted pilot-scale look is done and gate G8 passed (2026-12-23); the H1 result is labelled supported at pilot scale and is not a confirmed result (the compared systems did not receive the same task inputs; see the guide).
 
 The `sensor_anomaly_debug` profile serves its trained model; the other three profiles use rank fusion (RRF). Measured numbers are in [docs/benchmarks.md](docs/benchmarks.md).
 
@@ -117,6 +118,8 @@ The `sensor_anomaly_debug` profile serves its trained model; the other three pro
 
 - [DEVELOPMENT.md](DEVELOPMENT.md): the developer guide (setup, tests, architecture, workflow and documentation map).
 - [docs/phase6-scenarios.md](docs/phase6-scenarios.md): scenarios, use-case presets and variation search.
+- [docs/phase7-embodied-reasoning.md](docs/phase7-embodied-reasoning.md): embodied reasoning with Gemini Robotics ER 2 (in progress; no paid run yet).
+- [docs/phase8-code-as-search-policies.md](docs/phase8-code-as-search-policies.md): Code as Search Policies (Phase 8, first iteration): what it is, the safety model, how to run it and the pilot-scale results.
 - [docs/phase3-ltr.md](docs/phase3-ltr.md) and [docs/phase4-feedback.md](docs/phase4-feedback.md): ranking, the API and the web UI.
 - [blog/blog.en.md](blog/blog.en.md): a long article on the design, results and how the project was developed. A Japanese version is [blog/blog.ja.md](blog/blog.ja.md).
 

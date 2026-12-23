@@ -18,9 +18,19 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, runtime_checkable
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from robosearch.schemas.episode import FailureMode
+from robosearch.schemas.er import ERPlanExec, plan_exec_sha256
 from robosearch.sim.robot_descriptor import ObjectShape
 
 __all__ = [
@@ -79,6 +89,32 @@ class ControllerParams(BaseModel):
     ik_gain_per_sec: FiniteFloat = Field(default=6.0, ge=1.0, le=30.0)
     disturbance_time_frac: FiniteFloat = Field(default=0.5, ge=0.0, le=1.0)
     disturbance_duration_sec: FiniteFloat = Field(default=0.15, ge=0.01, le=1.0)
+    # ER-planned rollouts (ADR-0023 A-22): the executable projection of a plan (``ERPlanExec`` as a
+    # JSON object) and its sha256 (``plan_exec_sha256``). Both ``None`` for every scripted
+    # controller, and then absent from the dump (below), so legacy ``controller_params`` stay
+    # byte-identical.
+    er_plan: dict[str, JsonValue] | None = None
+    er_plan_sha256: str | None = None
+
+    @model_validator(mode="after")
+    def _check_er_plan(self) -> ControllerParams:
+        if (self.er_plan is None) != (self.er_plan_sha256 is None):
+            raise ValueError("er_plan and er_plan_sha256 come together")
+        if self.er_plan is None or self.er_plan_sha256 is None:
+            return self
+        plan = ERPlanExec.model_validate(self.er_plan)  # ValueError: not a valid er-plan-exec-v1
+        if plan_exec_sha256(plan) != self.er_plan_sha256:
+            raise ValueError("er_plan_sha256 does not equal plan_exec_sha256(er_plan)")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_er_plan(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        """Drop ``er_plan`` / ``er_plan_sha256`` while ``None`` (legacy dumps stay unchanged)."""
+        dumped: dict[str, object] = handler(self)
+        for key in ("er_plan", "er_plan_sha256"):
+            if dumped.get(key, ...) is None:
+                del dumped[key]
+        return dumped
 
     @classmethod
     def from_sampled(cls, sampled: Mapping[str, object]) -> ControllerParams:

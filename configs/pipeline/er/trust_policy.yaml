@@ -1,0 +1,64 @@
+# ER trust policy (ADR-0023 D-9, content: addendum A-50 to A-58 of P7-A9). STATUS: ACCEPTED 2026-12-21 (by the user).
+# The user accepted the P7-A9 addendum of ADR-0023 on 2026-12-21; this file's existence is
+# the only precondition the api-tier E2 plan stage checks (A-42).
+#
+# GENERATED, never hand-edited (A-6). Generator: a one-off script (not committed) that reads only n
+# and successes of each cell from the report below and derives every Wilson bound and every allowed
+# use with schemas/er.py (wilson_lower, trust_tier, default_trust_tier); TrustPolicy re-validates them.
+#   input report.json sha256 : b150bc299f6260849eb4cbd7309b532c7dd0dbd438480c0c68e135f008a4baf6
+#   command (repo root)      : uv run --no-sync python -I <scratch>/gen_trust_policy.py \
+#       data/reports/p7/er-bench/gemini-robotics-er-2-preview__erb-v1__acd6c44b/report.json <out.yaml>
+#
+# Identity pin (A-53): valid ONLY for partition gemini-robotics-er-2-preview__erb-v1__acd6c44b
+# (prompt version erb-v1, options sha256 acd6c44bbac80c3a407de8b130af0aabfc61962b6a2ec2d3a292a16490d17663,
+# thinking_level low, view third_person_cam, 320 x 240, labelled 2 fps keyframes). A change of model id,
+# prompt version, options or response schema is a new partition and needs a re-measurement (ER rule).
+#
+# What is NOT in this file means audit_only (A-52, A-54; the contract has no `none` tier):
+#   - capabilities without a row: boxes, count, contact, trajectory, outcome_binary, outcome_mode,
+#     completion, failure_time, progress, progress_within1, counterfactual, media_parse.* (D4 addendum);
+#   - strata of the dimensions material, controller_style, lighting_preset and outcome (rule R4);
+#   - point_all robot=ur5e_2f85 (rule R3, mechanical hard_filter withheld) and point_all shape=sphere
+#     (rule R6, a no-skill spray overlaps the cell); the contract derives a cell's tier from its counts
+#     and cannot cap it, so these two cells are omitted instead of listed.
+# Effective tiers over the 412 cells of the report: audit_only 400, soft_boost 9, pseudo_label 3, hard_filter 0.
+# Every grant is soft_boost or pseudo_label (Phase 8 only), and presupposes the conditions of A-55.
+version: 1
+model: gemini-robotics-er-2-preview
+partitions: [gemini-robotics-er-2-preview__erb-v1__acd6c44b]
+thresholds: {hard_filter: 0.95, pseudo_label: 0.85, soft_boost: 0.8, min_n: 20, confidence: 0.95}
+capabilities:
+  point_named:
+    metric: hit_rate
+    default: {n: 200, successes: 179, wilson_lower: 0.8448, allowed_uses: [audit_only]}
+    strata:
+      - {dimension: scenario, value: bin_place, n: 29, successes: 24, wilson_lower: 0.6545, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: cluttered_pick, n: 29, successes: 21, wilson_lower: 0.5428, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: lift_and_hold_with_disturbance, n: 29, successes: 28, wilson_lower: 0.8282, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: scenario, value: pick_and_place, n: 29, successes: 29, wilson_lower: 0.883, allowed_uses: [pseudo_label, soft_boost, audit_only]}
+      - {dimension: scenario, value: push_slide, n: 28, successes: 27, wilson_lower: 0.8229, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: scenario, value: shelf_place, n: 28, successes: 28, wilson_lower: 0.8794, allowed_uses: [pseudo_label, soft_boost, audit_only]}
+      - {dimension: scenario, value: stack, n: 28, successes: 22, wilson_lower: 0.6046, allowed_uses: [audit_only]}
+      - {dimension: shape, value: box, n: 49, successes: 36, wilson_lower: 0.5974, allowed_uses: [audit_only]}
+      - {dimension: shape, value: capsule, n: 35, successes: 34, wilson_lower: 0.8547, allowed_uses: [pseudo_label, soft_boost, audit_only]}
+      - {dimension: shape, value: cylinder, n: 48, successes: 45, wilson_lower: 0.8316, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: shape, value: ellipsoid, n: 33, successes: 32, wilson_lower: 0.8468, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: shape, value: sphere, n: 35, successes: 33, wilson_lower: 0.8139, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: robot, value: franka_panda, n: 100, successes: 88, wilson_lower: 0.8019, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: robot, value: ur5e_2f85, n: 100, successes: 91, wilson_lower: 0.8377, allowed_uses: [soft_boost, audit_only]}
+  point_all:
+    metric: precision
+    default: {n: 200, successes: 179, wilson_lower: 0.8448, allowed_uses: [audit_only]}
+    strata:
+      - {dimension: scenario, value: bin_place, n: 29, successes: 26, wilson_lower: 0.7361, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: cluttered_pick, n: 29, successes: 27, wilson_lower: 0.7804, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: lift_and_hold_with_disturbance, n: 29, successes: 23, wilson_lower: 0.6161, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: pick_and_place, n: 29, successes: 25, wilson_lower: 0.6944, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: push_slide, n: 28, successes: 27, wilson_lower: 0.8229, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: scenario, value: shelf_place, n: 28, successes: 24, wilson_lower: 0.6851, allowed_uses: [audit_only]}
+      - {dimension: scenario, value: stack, n: 28, successes: 25, wilson_lower: 0.728, allowed_uses: [audit_only]}
+      - {dimension: shape, value: box, n: 49, successes: 46, wilson_lower: 0.8348, allowed_uses: [soft_boost, audit_only]}
+      - {dimension: shape, value: capsule, n: 35, successes: 28, wilson_lower: 0.6411, allowed_uses: [audit_only]}
+      - {dimension: shape, value: cylinder, n: 48, successes: 42, wilson_lower: 0.753, allowed_uses: [audit_only]}
+      - {dimension: shape, value: ellipsoid, n: 33, successes: 30, wilson_lower: 0.7643, allowed_uses: [audit_only]}
+      - {dimension: robot, value: franka_panda, n: 100, successes: 82, wilson_lower: 0.7333, allowed_uses: [audit_only]}

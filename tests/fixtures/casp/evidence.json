@@ -1,0 +1,31 @@
+{
+  "evidence_id": "e34c0eff94119ef82b4a91b3bf25a5c9ff3abc7e199d9e24b53f28309bb00909",
+  "claim": "failed at lower friction than a successful twin",
+  "subject": {
+    "episode_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+    "segment_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0000",
+    "start_sec": 0.5,
+    "end_sec": 2.5
+  },
+  "facts": {
+    "surface_friction": 0.45,
+    "task_success": false,
+    "failure_mode": "slip"
+  },
+  "checks": [
+    {
+      "predicate": "outcome_is",
+      "subject_id": "01JDK3M9Q2R7T5V8X1ZB4C6D0A",
+      "args": {
+        "outcome": "failure"
+      },
+      "passed": true
+    }
+  ],
+  "pins": {
+    "index_manifest_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "catalog_run_id": "bench-tiny",
+    "corpus_fingerprint": "fp-bench-tiny-0001"
+  },
+  "trace_id": "casp-fixture/t001"
+}

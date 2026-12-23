@@ -1,0 +1,81 @@
+# Media query (src/robosearch/search/media_query.py; ADR-0023 D-11, task P7-D1).
+# Loaded and validated by robosearch.search.media_query.load_media_config. Nothing here changes the
+# index, the plan schema or any ranking profile; the endpoint is outside the section 1.3 SLAs.
+version: 1
+
+limits:                         # D-11: checked before anything is decoded, embedded or sent
+  max_image_bytes: 10485760     # 10 MiB (JPEG, PNG or WebP)
+  max_video_bytes: 20971520     # 20 MiB (MP4)
+  max_video_sec: 30.0
+  long_side_px: 640             # an image / frame is resized to this long side, never upscaled
+  video_frames: 6               # an MP4 is reduced to this many evenly spaced frames (first, last)
+  decode_timeout_sec: 60.0      # per ffmpeg call
+  # Declared pixel size, read from the header (PNG IHDR, JPEG SOF, WebP, MP4 moov) BEFORE any
+  # decode or ffmpeg spawn; above either limit the upload is refused with media_too_large (422).
+  # Both must admit long_side_px; the long side alone does not bound the pixel count.
+  max_side_px: 8192             # longest side in pixels
+  max_pixels: 40000000          # width * height (an RGB frame of this size is 120 MB)
+
+# Pooling of the visual query vector. MUST equal `video.pooling` of configs/pipeline/embedders.yaml
+# (a unit test pins it): centre = the middle frame, mean4 = the L2-renormalised mean of the frames.
+video_pooling: centre
+
+default_profile: scene_discovery   # the fallback plan and every plan without a preset or a router cue
+
+parse:                          # the ER leg (task media_query); the user's text is never sent
+  prompt_version: media-parse-v1
+  thinking_level: low
+  max_output_tokens: 2048       # includes thoughts (ADR-0023 D-1)
+  max_retries: 2
+  timeout_sec: 120.0
+  camera_label: upload
+  system_instruction: >-
+    You are a careful robotics annotator. Describe only what is visible in the labelled images.
+    Reply with ONLY the JSON object of the requested schema. Use null or "unknown" for anything
+    you cannot decide from the pixels.
+  prompt_image: >-
+    The image is one view of a robot manipulation scene (frame F00). Fill the schema: the robot
+    arm (franka_panda for a Franka Panda, ur5e_2f85 for a UR5e with a 2-finger gripper, other
+    otherwise, null if no robot is visible); the task_type among pick_and_place,
+    lift_and_hold_with_disturbance, cluttered_pick, bin_place, shelf_place, stack, push_slide
+    (null if unsure); up to 5 manipulated or notable objects with a shape among box, cylinder,
+    sphere, capsule, ellipsoid, other and, only if clear, a material among wood, plastic, metal,
+    rubber; environment_parts present among bin, shelf, obstacle, distractor, stack; the outcome
+    (success, failure or unknown) and failure_kind (slip, drop, collision, timeout, none or
+    unknown); visible_events in time order, only among CONTACT_START, GRASP_ACQUIRED, GRASP_LOSS,
+    OBJECT_DROP, COLLISION_UNEXPECTED, TANGENTIAL_SLIP. A single image has no time, so
+    failure_frame must be null. confidence is your overall confidence in 0..1.
+  prompt_video: >-
+    The labelled images F00, F01, ... are frames of one robot manipulation clip in time order
+    (each label is followed by its time in the clip). Fill the schema: the robot arm
+    (franka_panda for a Franka Panda, ur5e_2f85 for a UR5e with a 2-finger gripper, other
+    otherwise, null if no robot is visible); the task_type among pick_and_place,
+    lift_and_hold_with_disturbance, cluttered_pick, bin_place, shelf_place, stack, push_slide
+    (null if unsure); up to 5 manipulated or notable objects with a shape among box, cylinder,
+    sphere, capsule, ellipsoid, other and, only if clear, a material among wood, plastic, metal,
+    rubber; environment_parts present among bin, shelf, obstacle, distractor, stack; the outcome
+    (success, failure or unknown) and failure_kind (slip, drop, collision, timeout, none or
+    unknown); visible_events in time order, only among CONTACT_START, GRASP_ACQUIRED, GRASP_LOSS,
+    OBJECT_DROP, COLLISION_UNEXPECTED, TANGENTIAL_SLIP. failure_frame is the label (such as F03)
+    of the first frame in which the failure is visible, or null. confidence is your overall
+    confidence in 0..1.
+
+confidence:                     # D-11: a value's tier is capped when the parse is unsure
+  low_threshold: 0.5            # confidence strictly below this value ...
+  cap: soft_boost               # ... caps every value at this tier (hard_filter becomes soft_boost)
+
+mapping:                        # parse element -> plan element (D-11 table)
+  boost_weight: 1.0             # SoftBoost weight of a scalar field at tier soft_boost
+  event: {max_gap: 2, ordered: false}   # visible_events -> EventQuery at soft_boost or better
+  shape_entity_prefix: object_  # shape -> `object_<shape>` in mjcf_entities (ADR-0021 D-8)
+  environment_entities:         # environment part -> entity names (eq for one, in for several)
+    bin: [bin]
+    shelf: [shelf_board]
+    obstacle: [obstacle_1, obstacle_2]
+    distractor: [distractor_1, distractor_2, distractor_3, distractor_4, distractor_5]
+    stack: [stack_base_1]
+  words:                        # the lexical route (a soft boost on a list field is impossible)
+    shape: {box: box, cylinder: cylinder, sphere: sphere, capsule: capsule, ellipsoid: ellipsoid}
+    environment_part: {bin: bin, shelf: shelf, obstacle: obstacle, distractor: distractor, stack: stack}
+    material: {wood: wooden, plastic: plastic, metal: metal, rubber: rubber}
+  failure_modes: [slip, drop, collision, timeout]   # failure_kind values that map to params.failure_mode

@@ -1,0 +1,71 @@
+# Minimal Capability Registry fixture (ADR-0024 D-4): three of the 26 lite primitives.
+# The real file is configs/casp/sdk.yaml (P8-E1); this one only pins the contract shape.
+contract_version: casp-contract-v1
+registry_version: fixture-1
+entries:
+  - name: episodes
+    level: L2
+    signature:
+      - {name: task_type, value_type: str, required: false}
+      - {name: robot_model, value_type: str, required: false}
+      - {name: outcome, value_type: str, required: false, default: any, choices: [any, success, failure]}
+      - {name: rendered, value_type: bool, required: false}
+      - {name: in_family, value_type: bool, required: false}
+    returns: episode_set
+    read_only: true
+    deterministic: true
+    exhaustive: true
+    caps: {max_rows: 20000}
+    cost_class: cheap
+    needs: [catalog]
+    availability: {"*": available}
+    semantics: >-
+      Exhaustive episode filter over the run-scoped snapshot of the catalog (at most 20,000 rows).
+      The only path for exact counts and rates. in_family=true keeps the episodes that belong to a
+      variation family, in_family=false those that do not.
+    example: eps = ctx.episodes(robot_model="franka_panda", outcome="failure")
+
+  - name: twins
+    level: L2
+    signature:
+      - {name: episode, value_type: episode_set, required: true}
+      - {name: vary, value_type: str, required: true, choices: [robot_model, surface_friction, object_mass_kg, target_object, controller_style]}
+      - {name: outcome, value_type: str, required: false, default: any, choices: [same, opposite, any, success, failure]}
+    returns: table
+    read_only: true
+    deterministic: true
+    exhaustive: true
+    absent_returns_empty: true
+    caps: {max_rows: 20000}
+    cost_class: cheap
+    needs: [catalog]
+    availability: {"*": available}
+    semantics: >-
+      Family members of the given episodes that differ on one axis. An episode without a variation
+      family has no twins (an empty result, not an error). Axes exist only for some task types
+      (census of bench-diverse): surface_friction for pick_and_place and push_slide; object_mass_kg
+      for lift_and_hold_with_disturbance and shelf_place; controller_style for cluttered_pick and
+      stack; robot_model for cluttered_pick, pick_and_place, push_slide and stack; target_object
+      for bin_place and pick_and_place. An axis that is unavailable for the episode's task type
+      returns an empty result, not an error.
+    example: pairs = ctx.twins(fails, vary="surface_friction", outcome="success")
+
+  - name: search
+    level: L2
+    signature:
+      - {name: text, value_type: str, required: false}
+      - {name: top_k, value_type: int, required: false, default: 20, minimum: 1, maximum: 200}
+      - {name: max_per_episode, value_type: int, required: false, minimum: 1}
+    returns: segment_set
+    read_only: true
+    deterministic: false
+    exhaustive: false
+    caps: {max_top_k: 200}
+    cost_class: expensive
+    latency_hint_ms: 800.0
+    needs: [orchestrator, text_embedder]
+    availability: {"*": available, bench-tiny: available}
+    semantics: >-
+      Ranked segment search through the orchestrator (NMS inside). Non-exhaustive: at most 200
+      hits per leg and 300 fused, so recall is not guaranteed.
+    example: hits = ctx.search(text="slip then drop", top_k=100, max_per_episode=1)

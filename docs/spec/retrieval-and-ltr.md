@@ -4,7 +4,7 @@ Part of the RoboSearch specification: [CLAUDE.md](../../CLAUDE.md) is the entry 
 
 ### 4.5 Providers & index backends
 
-**Providers (`providers/`, L2).** Protocols: `TextEmbedder`, `ImageTextEmbedder`, `TSEmbedder`, `Captioner`, `StructuredLLM`, `Judge`. Implementations: `mock` (hash-seeded deterministic), `hf_local` (transformers / sentence-transformers on MPS/CPU), `mlx_local` (`mlx-lm`/`mlx-vlm`, darwin only), `ollama` (local HTTP; user runs `ollama serve`), `openai_api`, `gemini_api` (behind the API guard of §2.2). Selection is by task in `configs/providers.yaml`:
+**Providers (`providers/`, L2).** Protocols: `TextEmbedder`, `ImageTextEmbedder`, `TSEmbedder`, `Captioner`, `StructuredLLM`, `Judge`, and (Phase 7, §4.8.5) `EmbodiedReasoner` (`reason_json` over labelled keyframes or a clip, validated against a pydantic schema). Implementations: `mock` (hash-seeded deterministic; `mock_er` also accepts an injected ground-truth oracle and seeded noise), `hf_local` (transformers / sentence-transformers on MPS/CPU), `mlx_local` (`mlx-lm`/`mlx-vlm`, darwin only), `ollama` (local HTTP; user runs `ollama serve`), `openai_api`, `gemini_api` (behind the API guard of §2.2; Phase 7: `gemini_robotics.py` serves Gemini Robotics ER 2 through the Interactions API for `EmbodiedReasoner`, `Judge` and `Captioner`, and `gemini_batch.py` the Batch API). The Phase 7 tasks `er_bench`, `er_annotate`, `media_query` and `er_agent` are optional rows (tiers `mock` or `api`; `er_bench` also `local` on `mlx_local` for the baseline). Selection is by task in `configs/providers.yaml`:
 
 ```yaml
 text_embed:  {tier: local, provider: hf_local, model: <hf id>, revision: <sha>, dims: 1024}
@@ -50,6 +50,6 @@ Model ids/revisions are **config, not code**. Candidate families: 7B-class 4-bit
 
 **Labels (`labeler.py`)**
 1. **Tier 1 Silver (physics):** synthesized from ground truth — *query = an episode/segment or a mutated variant of it; relevant = same scenario family / near parameters / shared event sequence / matching failure mode*. Cold-start and fully local.
-2. **Tier 2 Silver+ (judge):** multimodal judge scores 0–4 on sampled strata (top, mid, hard negatives); cached by `(query_hash, segment_id)`; API-tier allowlisted (§2.2) with a budget, or a local large model.
+2. **Tier 2 Silver+ (judge):** multimodal judge scores 0–4 on sampled strata (top, mid, hard negatives); cached by `(query_hash, segment_id)`; API-tier allowlisted (§2.2) with a budget, or a local large model. Phase 7 (§4.8.9) adds ER judges in their own partitions: `er-v` sees only the query and labelled keyframes of a rendered candidate (information-independent of Tier 1 for visual relevance), `er-vf` adds the v2s factual rendering; unrendered candidates are not graded by them; closed gate sets are never rescored.
 3. **Tier 3 Gold (feedback):** `play_ge_2s=1, bookmark=2, export_to_dataset=4` joined to impressions, IPW `w_r = 1/P(examined|rank=r)` as `sample_weight`.
 - **Label-leakage guard:** Silver labels must not be derived from a signal that is also a model feature in a way that lets the ranker merely relearn the rule. Generate Tier 1 labels from scenario identity/ground-truth metadata (not from features such as DTW score), and **report NDCG/MRR on the Tier 2 (judge) held-out set separately** from Tier 1. A profile only "beats the RRF baseline" if it wins on the Tier 2 set too.

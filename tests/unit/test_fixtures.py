@@ -492,6 +492,28 @@ def test_check_logic_detects_tampering(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
+def test_hand_curated_er_directory_is_skipped_by_the_generator(tmp_path: Path) -> None:
+    """``tests/fixtures/er`` (ADR-0023 contract fixtures) is hand-curated like ``phase4``."""
+    assert set(gen.HAND_CURATED_DIRS) >= {"phase4", "vlm", "er"}
+    assert (FIXTURES / "er" / "README.md").is_file()
+    manifest = json.loads((FIXTURES / "MANIFEST.json").read_text(encoding="utf-8"))
+    assert not [f for f in manifest["files"] if f.split("/")[0] in gen.HAND_CURATED_DIRS]
+    tracked = {p.relative_to(FIXTURES).parts[0] for p in gen._tracked_files(FIXTURES)}
+    assert tracked.isdisjoint(gen.HAND_CURATED_DIRS)
+    # --check accepts a tree that carries the directory, and does not hash it
+    copy = tmp_path / "fx"
+    gen.generate(copy)
+    for src in sorted(p for p in (FIXTURES / "er").rglob("*") if p.is_file()):
+        target = copy / "er" / src.relative_to(FIXTURES / "er")  # includes er/gemini/** (P7-F1)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(src.read_bytes())
+    assert gen.check(copy) == []
+    assert gen.main(["--out", str(copy), "--check"]) == 0
+    (copy / "er" / "answers.json").write_text("{}", encoding="utf-8")  # edits there are not drift
+    assert gen.check(copy) == []
+
+
+@pytest.mark.unit
 def test_fixture_size_budget_and_readme() -> None:
     total = sum(p.stat().st_size for p in FIXTURES.rglob("*") if p.is_file())
     assert total < 2 * 1024 * 1024

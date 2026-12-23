@@ -1,0 +1,46 @@
+# Worked examples of the prompt casp-gen-v1 (ADR-0024 D-9, spec 4.9.9; task P8-E1).
+# One entry per task of data/reports/p8/tasks/casp-examples.jsonl: the question is the text_en of
+# that task (a test compares them when the data exists) and `file` is the PolicyPy program written
+# for it. The templates and parameters of these tasks are disjoint from casp-dev and casp-v1
+# (data/reports/p8/tasks/scripts/check_disjoint.py). Changing a question or a program changes
+# the prompt sha256 and is a new partition (ADR-0024 D-6).
+examples:
+- example_id: casp-ex-01
+  task_class: T2
+  question: Take the episodes in the `bin_place` scenario, with a material label, and group them by object
+    shape (`target_object`) and material (`material_class`). Considering only cells with at least 20 episodes,
+    which cell has the highest success rate? Give the cell, its success rate and its number of episodes.
+  file: casp-ex-01.policy
+- example_id: casp-ex-02
+  task_class: T3
+  question: 'For the episodes in the `bin_place` scenario, build one table with a row for each combination
+    of controller style (`controller_style`) and object shape (`target_object`) and these columns: number
+    of episodes `n`; success rate `success_rate`; mean duration in seconds `mean_duration_sec`; number
+    of episodes that failed by slip `count_slip`; number of episodes that failed by collision `count_collision`.'
+  file: casp-ex-02.policy
+- example_id: casp-ex-03
+  task_class: T4
+  question: Find the failed episodes in the `bin_place` scenario, with a `capsule` object, for which a
+    twin of the same variation family with a DIFFERENT object shape (family on the `target_object` axis)
+    succeeded. List every pair (failed episode, successful twin) as `<episode_id>><twin_id>`.
+  file: casp-ex-03.policy
+- example_id: casp-ex-04
+  task_class: T5
+  question: From the successful episodes on the `franka_panda` robot, with a material label, select exactly
+    100 distinct episodes so that each of the values `wood`, `plastic`, `metal`, `rubber` of material
+    (`material_class`) has at least 20 selected episodes and no variation family contributes more than
+    one episode. Return the selected episode ids.
+  file: casp-ex-04.policy
+- example_id: casp-ex-05
+  task_class: T6
+  question: Find the failed episodes in the `bin_place` scenario, whose event sequence contains `GRASP_ACQUIRED`,
+    then `GRASP_LOSS`, in this order (other events may occur in between), and for which a twin of the
+    same variation family with a DIFFERENT object shape (family on the `target_object` axis) succeeded.
+    Return the ids of the failed episodes.
+  file: casp-ex-05.policy
+- example_id: casp-ex-06
+  task_class: T7
+  question: Take all episodes with a material label, and group them by controller style (`controller_style`),
+    material (`material_class`) and robot (`robot_model`). List every cell that has fewer than 120 failures,
+    including cells with none at all. A cell exists if it contains at least one episode.
+  file: casp-ex-06.policy

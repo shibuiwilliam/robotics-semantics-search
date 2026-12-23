@@ -1,0 +1,7 @@
+def policy(ctx, objective):
+    failed = ctx.episodes(task_type="bin_place", outcome="failure")
+    pairs = ctx.twins(failed, vary="target_object", outcome="success")
+    anchors = ctx.where(failed, episode_id__in=[row.episode_id for row in pairs])
+    seen = ctx.check(anchors, "has_events", ["GRASP_ACQUIRED", "GRASP_LOSS"])
+    ids = [row.subject_id for row in ctx.where(seen, passed=True)]
+    return ctx.result(items=ids)

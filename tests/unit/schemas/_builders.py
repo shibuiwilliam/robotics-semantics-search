@@ -66,7 +66,40 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         DomainRandParams,
         EntryPoint,
         EpisodeRecord,
+        ERAgentAttemptRecord,
+        ERAgentFinal,
+        ERAgentReveal,
+        ERAgentToolCallRecord,
+        ERAgentTraceRecord,
+        ERAgentTurnRecord,
+        ERAttemptOutcome,
+        ERBox,
+        ERBoxList,
+        ERCaptionAnswer,
+        ERCount,
+        ERCounterfactualAnswer,
+        ERFrameRef,
+        ERJudgeAnswer,
+        ERMoment,
+        EROutcome,
+        ERPartition,
+        ERPlanCheck,
+        ERPlanDiagnostics,
+        ERPlanExec,
+        ERPlanRecord,
+        ERPlanWaypoint,
+        ERPoint,
+        ERPointList,
+        ERProgress,
+        ERProgressAnswer,
+        ERRecord,
+        ERRecordItem,
+        ERTemporalAnswer,
+        ERTrajectory,
+        ERTrajectoryStep,
+        ERUsage,
         EventQuery,
+        FailureMode,
         FeatureLog,
         FeedbackAction,
         FeedbackEvent,
@@ -74,12 +107,17 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         FeedbackStatus,
         FeedbackSubmission,
         FeedReport,
+        FinishArgs,
+        GetEpisodeFactsArgs,
         ImpressionItem,
         ImpressionRecord,
         IndexManifest,
         LogPosition,
         LTRFeatureVector,
+        MediaObject,
+        MediaQueryParse,
         OutcomeRelation,
+        OutcomeStatsArgs,
         ParsedSearchPlan,
         PhysicsBackend,
         PhysicsEventType,
@@ -91,18 +129,27 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         RecallChannel,
         RecallRequest,
         ResultShaping,
+        RunAttemptArgs,
         ScoredId,
         SearchHit,
+        SearchPastCasesArgs,
         SearchRequest,
         SearchResult,
         SegmentParams,
         SegmentVectors,
         SensorStats,
         SimConfig,
+        SimilarToCurrentArgs,
         SoftBoost,
         StorageURIs,
         TimedPhysicsEvent,
         TimeInterval,
+        TrustCapability,
+        TrustCell,
+        TrustPolicy,
+        TrustStratum,
+        TrustThresholds,
+        TrustUse,
         UseCaseExample,
         UseCasePreset,
         VariationAxis,
@@ -110,9 +157,13 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
         VectorFieldManifest,
         VectorQuery,
         assignment_bucket,
+        canonical_json_bytes,
+        er_options,
+        er_schemas_sha256,
         feature_names,
         feature_spec_hash,
         query_hash_of,
+        wilson_lower,
     )
     from robosearch.schemas.ltr import FEATURE_SPEC
 
@@ -161,7 +212,190 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
     shown = ImpressionItem(segment_id="seg-1", episode_id=EPISODE_ID, rank=1)
     bucket = assignment_bucket("0123456789ab", "q-1")
     example_query = UseCaseExample(en="UR5e stacking boxes", ja="UR5eで箱を積む")
+    er_point = ERPoint(y=512, x=340, label="red cube")
+    er_partition = ERPartition.build(
+        provider="gemini_api",
+        model="gemini-robotics-er-2-preview",
+        prompt_version="erb-v1",
+        options=er_options(
+            thinking_level="low",
+            caps={"erb-point-named-v1": 1024},
+            keyframe_rule="kf2fps-v1",
+            resolution=(320, 240),
+            views=("third_person_cam",),
+            schema_sha256=er_schemas_sha256([ERPointList]),
+        ),
+    )
+    er_point_list = ERPointList(items=(er_point,))
+    er_item = ERRecordItem.ok(
+        item_id="erb-point-named-v1/K1",
+        request_sha256="a" * 64,
+        response_text='[{"point": [512, 340], "label": "red cube"}]',
+        parsed=er_point_list,
+        frames=(ERFrameRef(label="F00", frame_index=0, t_sec=0.0),),
+        usage=ERUsage(input_tokens=312, output_tokens=41, thought_tokens=18),
+    )
+    agent_knobs = RunAttemptArgs(
+        grasp_strength=0.9, approach_speed_mps=0.25, lift_speed_mps=0.15, ik_gain_per_sec=8.0
+    )
+    agent_partition = ERPartition.build(
+        provider="gemini_api",
+        model="gemini-robotics-er-2-preview",
+        prompt_version="er-agent-v1",
+        options=er_options(
+            thinking_level="low",
+            caps={"er-agent": 2048},
+            keyframe_rule="er-attempt-4f-v1",
+            resolution=(320, 240),
+            views=("third_person_cam",),
+            tools=("finish", "run_attempt"),
+            schema_sha256="b" * 64,
+        ),
+    )
+    agent_call = ERAgentToolCallRecord(
+        name="run_attempt", arguments_json=canonical_json_bytes(agent_knobs.model_dump()).decode()
+    )
+    agent_turn = ERAgentTurnRecord(
+        index=0,
+        request_sha256="c" * 64,
+        thought_signature="c2ln",
+        tool_call=agent_call,
+        tool_result_text="Attempt 1 ran.",
+        status="ok",
+        usage=ERUsage(input_tokens=10, output_tokens=5),
+    )
+    agent_attempt = ERAgentAttemptRecord(
+        index=1,
+        args=agent_knobs,
+        attempt_key="d" * 64,
+        frame_times_sec=(0.0, 5.0),
+        frame_sha256s=("e" * 64, "f" * 64),
+    )
+    agent_reveal = ERAgentReveal(
+        attempt_index=1, task_success=True, failure_mode=FailureMode.none, duration_sec=10.0
+    )
+    plan_exec = ERPlanExec(pick_xy_m=(0.4, -0.1), place_xy_m=(0.3, 0.2), via_xy_m=((0.4, 0.0),))
+    plan_waypoints = (
+        ERPlanWaypoint(
+            index=0,
+            kind="pick",
+            source="point_named",
+            pixel=(171.0, 150.0),
+            depth_mm=612.0,
+            xyz_world_m=(0.4, -0.1, 0.02),
+        ),
+        ERPlanWaypoint(
+            index=1,
+            kind="place",
+            source="traj_step:2",
+            pixel=(150.0, 96.0),
+            depth_mm=587.0,
+            xyz_world_m=(0.3, 0.2, 0.02),
+        ),
+    )
+    plan_check = ERPlanCheck(name="depth_valid", passed=True, value=2.0)
+    plan_diagnostics = ERPlanDiagnostics(pick_on_target=True, pick_xy_error_m=0.01)
+    trust_n, trust_k = 28, 28
+    trust_cell = TrustCell(
+        n=trust_n,
+        successes=trust_k,
+        wilson_lower=round(wilson_lower(trust_k, trust_n), 4),
+        allowed_uses=TrustUse.pseudo_label.allowed_uses(),
+    )
+    trust_stratum = TrustStratum(dimension="scenario", value="stack", **trust_cell.model_dump())
     instances: list[BaseModel] = [
+        er_point,
+        ERBox(y=100, x=200, y2=300, x2=400, label="cube"),
+        ERTrajectoryStep(step=1, y=500, x=300, action="approach"),
+        er_point_list,
+        ERBoxList(items=(ERBox(y=1, x=2, y2=3, x2=4, label="cube"),)),
+        ERTrajectory(steps=(ERTrajectoryStep(step=1, y=5, x=6, action="grasp"),)),
+        ERCount(count=3, labels=("box", "sphere")),
+        ERMoment(completion_time_seconds=None),
+        ERTemporalAnswer(completion_frame="F07", failure_frame=None, outcome=EROutcome.success),
+        ERProgressAnswer(progress=ERProgress.b40_60),
+        ERCounterfactualAnswer(choice="A"),
+        ERJudgeAnswer(grade=3, rationale="wrist view matches the grasp"),
+        MediaObject(shape="cylinder", material="metal"),
+        MediaQueryParse(
+            robot_model="franka_panda",
+            task_type="bin_place",
+            objects=(MediaObject(shape="box"),),
+            environment_parts=("bin",),
+            outcome="failure",
+            failure_kind="drop",
+            visible_events=("CONTACT_START", "OBJECT_DROP"),
+            failure_frame="F03",
+            confidence=0.8,
+        ),
+        er_partition,
+        ERFrameRef(label="F01", frame_index=15, t_sec=0.5),
+        ERUsage(input_tokens=1, output_tokens=2),
+        er_item,
+        ERRecord(episode_id=EPISODE_ID, partition=er_partition, items=(er_item,)),
+        ERCaptionAnswer(caption="The arm lifts the box."),
+        plan_exec,
+        plan_waypoints[0],
+        plan_check,
+        plan_diagnostics,
+        ERPlanRecord(
+            episode_id=EPISODE_ID,
+            slot_key_sha256="1" * 64,
+            mjcf_sha256="2" * 64,
+            robot_model="franka_panda",
+            task_type="pick_and_place",
+            target_shape="cylinder",
+            camera="third_person_cam",
+            image_size=(320, 240),
+            status="accepted",
+            waypoints=plan_waypoints,
+            checks=(plan_check,),
+            diagnostics=plan_diagnostics,
+            exec=plan_exec,
+            er_partition_id=er_partition.partition_id,
+            er_item_ids=("er-plan-point/K0",),
+            er_request_sha256s=("a" * 64,),
+        ),
+        SearchPastCasesArgs(text="slip on a cylinder", outcome="slip"),
+        SimilarToCurrentArgs(
+            reference="seg-1",
+            keep=(VariationAxis.robot_model,),
+            outcome=OutcomeRelation.opposite,
+        ),
+        OutcomeStatsArgs(material_class="metal"),
+        GetEpisodeFactsArgs(episode_id=EPISODE_ID),
+        agent_knobs,
+        FinishArgs(attempt_index=1),
+        agent_call,
+        agent_turn,
+        agent_attempt,
+        ERAgentFinal(finish_attempt_index=1, ended_by="step_cap"),
+        ERAttemptOutcome(task_success=False, failure_mode=FailureMode.slip, duration_sec=4.0),
+        agent_reveal,
+        ERAgentTraceRecord(
+            task_id="e1-001",
+            arm="n",
+            partition=agent_partition,
+            turns=(agent_turn,),
+            attempts=(agent_attempt,),
+            final=ERAgentFinal(finish_attempt_index=1, ended_by="step_cap"),
+            reveal=(agent_reveal,),
+        ),
+        TrustThresholds(),
+        trust_cell,
+        trust_stratum,
+        TrustCapability(metric="hit_rate", default=trust_cell, strata=(trust_stratum,)),
+        TrustPolicy(
+            version=1,
+            model="gemini-robotics-er-2-preview",
+            partitions=(er_partition.partition_id,),
+            thresholds=TrustThresholds(),
+            capabilities={
+                "point_named": TrustCapability(
+                    metric="hit_rate", default=trust_cell, strata=(trust_stratum,)
+                )
+            },
+        ),
         FeedbackSubmission(
             event_id=event_id,
             query_id="q-1",
@@ -318,4 +552,154 @@ def all_model_instances() -> dict[type[BaseModel], BaseModel]:
             ),
         ),
     ]
-    return {type(m): m for m in instances}
+    return {type(m): m for m in [*instances, *casp_instances()]}
+
+
+def casp_instances() -> list[BaseModel]:
+    """One valid instance of every CaSP model (ADR-0024, ``schemas/casp.py``)."""
+    from robosearch.schemas import (
+        AbandonedCall,
+        Budget,
+        CallLimits,
+        CapabilityEntry,
+        CapabilityRegistry,
+        Caveat,
+        Check,
+        DataBlock,
+        Evidence,
+        EvidencePins,
+        EvidenceSubject,
+        HandleSummary,
+        ManifestPins,
+        Observation,
+        ObservationError,
+        ParamSpec,
+        PolicyCell,
+        PolicyResult,
+        PrimitiveCallData,
+        PrimitiveCaps,
+        ResultItem,
+        ResultTable,
+        SearchObjective,
+        TaskRecord,
+        TraceEvent,
+        ValidationErrorInfo,
+    )
+
+    sha_a, sha_b = "a" * 64, "b" * 64
+    ep, seg = "01JDK3M9Q2R7T5V8X1ZB4C6D0A", "01JDK3M9Q2R7T5V8X1ZB4C6D0A:sliding_2s:0000"
+    budget = Budget(
+        wall_sec=120.0,
+        steps=200_000,
+        calls=CallLimits(free=500, cheap=200, moderate=40, expensive=8),
+        rows=20_000,
+        output_rows=500,
+        output_bytes=200_000,
+        generation_attempts=3,
+        generated_tokens=4096,
+    )
+    pins = EvidencePins(
+        index_manifest_hash=sha_a, catalog_run_id="bench-tiny", corpus_fingerprint="fp-1"
+    )
+    check = Check(predicate="outcome_is", subject_id=ep, args={"outcome": "failure"}, passed=True)
+    evidence = Evidence.build(
+        claim="failed at lower friction",
+        subject=EvidenceSubject(episode_id=ep, segment_id=seg, start_sec=0.5, end_sec=2.5),
+        facts={"surface_friction": 0.45},
+        checks=(check,),
+        pins=pins,
+        trace_id="casp-test/t1",
+    )
+    cap_text = "search is capped at 200 hits per leg and 300 fused"
+    error = ValidationErrorInfo(code="UnknownPrimitive", line=3, message="m", hint="h")
+    entry = CapabilityEntry(
+        name="search",
+        signature=(ParamSpec(name="top_k", value_type="int", required=False, default=20),),
+        returns="segment_set",
+        read_only=True,
+        deterministic=False,
+        exhaustive=False,
+        caps=PrimitiveCaps(max_top_k=200),
+        cost_class="expensive",
+        needs=("orchestrator",),
+        semantics="Ranked search; non-exhaustive.",
+        example="ctx.search(text='slip')",
+    )
+    return [
+        AbandonedCall(primitive="search", args_sha256=sha_a, elapsed_ms=12.0),
+        budget,
+        budget.calls,
+        entry,
+        CapabilityRegistry(registry_version="1", entries=(entry,)),
+        Caveat(code="non_exhaustive_search", text=cap_text, primitives=("search",)),
+        check,
+        DataBlock(handle="eps1", columns=("episode_id", "caption"), rows=((ep, "slip then drop"),)),
+        evidence,
+        pins,
+        evidence.subject,
+        HandleSummary(handle="seg1", kind="segment_set", count=3, exhaustive=False, nms_clean=True),
+        ManifestPins(
+            index_manifest_hash=sha_a,
+            catalog_run_id="bench-tiny",
+            corpus_fingerprint="fp-1",
+            episode_snapshot_count=20,
+            episode_snapshot_sha256=sha_b,
+            registry_sha256=sha_a,
+            interpreter_version="policypy-1",
+            prompt_version="casp-gen-v1",
+            model_id="mock-casp",
+            options_sha256=sha_b,
+            embedder_device="cpu",
+            seed=7,
+            partition_id="mock-casp__casp-gen-v1__0123abcd__89abcdef",
+        ),
+        Observation(
+            trace_id="casp-test/t1",
+            cell=0,
+            remaining=budget,
+            errors=(ObservationError(error_class="ValidationError", error=error),),
+        ),
+        ObservationError(error_class="RuntimeError", error=error),
+        entry.signature[0],
+        PolicyCell(cell=0, policy_id=sha_a, origin="generated", source_bytes=42),
+        PolicyResult(
+            items=(
+                ResultItem(
+                    kind="segment",
+                    episode_id=ep,
+                    segment_id=seg,
+                    start_sec=0.5,
+                    end_sec=2.5,
+                    rank=1,
+                    evidence=evidence,
+                ),
+            ),
+            table=ResultTable(columns=("n",), rows=((3,),)),
+            satisfied=True,
+            unresolved=(cap_text,),
+            termination_reason="objective_satisfied",
+            policy_id=sha_b,
+            trace_id="casp-test/t1",
+            caveats=(Caveat(code="non_exhaustive_search", text=cap_text, primitives=("search",)),),
+        ),
+        PrimitiveCallData(
+            name="search", args_sha256=sha_a, rows_in=0, rows_out=5, ms=3.5, cost_class="expensive"
+        ),
+        entry.caps,
+        ResultItem(kind="episode", episode_id=ep),
+        ResultTable(columns=("a", "b"), rows=((1, "x"), (None, False))),
+        SearchObjective(question="worst cell?", intent="aggregate", params={"min_runs": 20}),
+        TaskRecord(
+            task_id="dev-001",
+            template_id="agg-lowest-rate-cell",
+            task_class="T2",
+            text_en="Which shape fails most?",
+            text_ja="最も失敗する形状はどれですか。",
+            params={"min_runs": 20},
+            gold_ref=sha_b,
+            scorer="exact_identity",
+            budget=budget,
+        ),
+        TraceEvent(seq=0, event="objective", trace_id="casp-test/t1", t_sec=0.0),
+        error,
+    ]

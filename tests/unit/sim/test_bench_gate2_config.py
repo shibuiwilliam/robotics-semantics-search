@@ -65,6 +65,10 @@ def test_name_seed_and_sizes() -> None:
 def test_run_seed_differs_from_every_other_corpus() -> None:
     seeds: dict[str, int] = {}
     for path in sorted(CONFIG_DIR.glob("bench-*.yaml")):
+        if path.stem.startswith("bench-erplan"):
+            # the Phase 7 E2 corpora (seed 7101; the reference run shares it by design: the same
+            # slots); pinned by tests/unit/sim/test_er_planned_config.py
+            continue
         seeds[path.stem] = load_corpus_config(path).pass1.run_seed
     assert "bench-gate2" in seeds and "bench-gate" in seeds
     others = {name: seed for name, seed in seeds.items() if name != "bench-gate2"}

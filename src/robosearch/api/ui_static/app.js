@@ -55,6 +55,10 @@
   const SEEK_LAG_SEC = 0.5; // playback that may pass before the end of a seek is reported
   const DETAIL_CONCURRENCY = 6;
   const MAX_UI_TOP_K = 50;
+  // The upload limits of configs/search/media_query.yaml, only to refuse an oversize file before it
+  // is sent; the server's answer (422 media_too_large and the other media_* codes) decides.
+  const MAX_MEDIA_IMAGE_BYTES = 10 * 1024 * 1024;
+  const MAX_MEDIA_VIDEO_BYTES = 20 * 1024 * 1024;
   const RETRY_DELAYS_MS = Object.freeze([500, 1500]);
   const FEEDBACK_TIMEOUT_MS = 15000;
   const EXPORT_TIMEOUT_MS = 600000; // the server builds the archive before it answers
@@ -363,6 +367,89 @@
     return { body };
   }
 
+  // A video by its type, or by its extension when the browser reports an empty or generic type
+  // (a valid MP4 is often reported as "" or "application/octet-stream"); the server sniffs the
+  // bytes and has the last word. An image type is never overridden by the name.
+  function isVideoFile(file) {
+    if (file.type === "video/mp4") {
+      return true;
+    }
+    return !file.type.startsWith("image/") && /\.(mp4|m4v|mov)$/i.test(file.name);
+  }
+
+  // A media search (POST /v1/search/media): the file, the optional query text as `text`, the use
+  // case, the ranking profile (the same select as the text search: a chosen profile is forced,
+  // precedence profile > use case > router), Results and the camera. The server reads the image or
+  // clip itself; parameter filters do not apply.
+  function readMediaSearch(file) {
+    const isVideo = isVideoFile(file);
+    const limit = isVideo ? MAX_MEDIA_VIDEO_BYTES : MAX_MEDIA_IMAGE_BYTES;
+    if (file.size > limit) {
+      return { error: `The ${isVideo ? "video" : "image"} is larger than ${limit / 1048576} MiB.` };
+    }
+    const topK = Number(byId("top-k").value);
+    if (!Number.isInteger(topK) || topK < 1 || topK > MAX_UI_TOP_K) {
+      return { error: `Results must be a whole number from 1 to ${MAX_UI_TOP_K}.` };
+    }
+    const read = readFilters();
+    if (read.error) {
+      return { error: read.error };
+    }
+    if (read.filters.length > 0) {
+      return { error: "Parameter filters do not apply to a media search." };
+    }
+    const form = new FormData();
+    form.append(isVideo ? "video" : "image", file);
+    const query = byId("query").value.trim();
+    if (query) {
+      form.append("text", query);
+    }
+    const usecase = byId("usecase").value;
+    if (usecase) {
+      form.append("usecase", usecase);
+    }
+    const profile = byId("profile").value;
+    if (profile) {
+      form.append("profile", profile);
+    }
+    form.append("top_k", String(topK));
+    form.append("camera", byId("media-camera").value);
+    return { form };
+  }
+
+  function summarizeMedia(media) {
+    const info = media.media || {};
+    const parse = media.parse || {};
+    const parts = [`media: ${info.kind} (${info.n_frames} frame${info.n_frames === 1 ? "" : "s"})`];
+    if (parse.status === "ok") {
+      const seen = parse.parse || {};
+      const found = [seen.robot_model, seen.task_type, seen.outcome === "unknown" ? null : seen.outcome]
+        .filter((value) => value)
+        .join(", ");
+      parts.push(found ? `parsed: ${found}` : "parsed");
+    } else {
+      parts.push(`parse unavailable (${parse.fallback_reason}): safe plan`);
+    }
+    const mapped = (parse.decisions || []).filter(
+      (item) => item.route === "hard_filter" || item.route === "soft_boost",
+    );
+    if (mapped.length > 0) {
+      parts.push(`applied: ${mapped.map((item) => `${item.element}=${item.value} (${item.route})`).join(", ")}`);
+    }
+    parts.push("not recorded for feedback");
+    return parts.join(" | ");
+  }
+
+  function onMediaChange() {
+    const chosen = byId("media-file").files.length > 0;
+    byId("media-clear").hidden = !chosen;
+  }
+
+  function clearMedia() {
+    byId("media-file").value = "";
+    onMediaChange();
+  }
+
   function describeFilter(filter) {
     const parts = [];
     if (filter.gte !== null && filter.gte !== undefined) {
@@ -410,7 +497,8 @@
   async function runSearch(event) {
     event.preventDefault();
     const status = byId("status");
-    const request = readSearch();
+    const file = byId("media-file").files[0] || null;
+    const request = file ? readMediaSearch(file) : readSearch();
     if (request.error) {
       setStatus(status, request.error, true);
       return;
@@ -423,11 +511,14 @@
     byId("summary").textContent = "";
     setStatus(status, "Searching...", false);
     refreshHealth();
-    const result = await requestJson(apiUrl("search"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request.body),
-    });
+    // the browser sets the multipart Content-Type (with its boundary) for a FormData body
+    const result = file
+      ? await requestJson(apiUrl("search/media"), { method: "POST", body: request.form })
+      : await requestJson(apiUrl("search"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(request.body),
+        });
     if (seq !== state.searchSeq) {
       return; // a newer search replaced this one
     }
@@ -437,7 +528,9 @@
     }
     const body = result.body;
     const hits = body.hits || [];
-    byId("summary").textContent = summarize(body);
+    byId("summary").textContent = body.media
+      ? `${summarize(body)} | ${summarizeMedia(body.media)}`
+      : summarize(body);
     setStatus(status, hits.length === 0 ? "No results." : `${hits.length} results.`, false);
     state.entries = hits.map((hit) => createEntry(body.query_id, hit));
     byId("results").replaceChildren(...state.entries.map((entry) => entry.nodes.root));
@@ -1076,6 +1169,8 @@
   // ------------------------------------------------------------------------------- start
   byId("search-form").addEventListener("submit", runSearch);
   byId("usecase").addEventListener("change", onUseCaseChange);
+  byId("media-file").addEventListener("change", onMediaChange);
+  byId("media-clear").addEventListener("click", clearMedia);
   bindVideo();
   setInterval(tick, TICK_MS);
   renderFeedbackBanner();

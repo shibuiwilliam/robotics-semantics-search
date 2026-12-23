@@ -8,6 +8,7 @@ pids to ``<pids-file>`` and blocks inside ``run_shards`` until killed or signall
 from __future__ import annotations
 
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -15,7 +16,22 @@ from robosearch.sim._pass2.shards import ShardJob, run_shards
 from tests.unit.sim import _fake_shard_workers as fw
 
 
+def _reset_inherited_signal_state() -> None:
+    """Start from the dispositions of a normally launched interpreter.
+
+    ``SIG_IGN`` and the signal mask survive ``exec``: a launcher (the pytest process, after a
+    test that left SIGTERM ignored, a CI runner or a background job that ignores SIGINT / SIGHUP)
+    would otherwise make this process deaf, and ``run_shards`` deliberately keeps an ignored
+    signal ignored (``nohup`` semantics). The test needs a real, signalable parent.
+    """
+    signal.pthread_sigmask(signal.SIG_SETMASK, [])
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
 def main() -> int:
+    _reset_inherited_signal_state()
     pids_file = Path(sys.argv[1])
     watch = float(sys.argv[2]) if len(sys.argv) > 2 else 0.2
 

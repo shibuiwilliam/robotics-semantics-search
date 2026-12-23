@@ -123,6 +123,32 @@ def test_parent_signal_kills_and_joins_workers_and_exits_non_zero(
     assert survivors == [], f"workers outlived the parent's {sig.name}: {survivors}"
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_ignored_signals_of_the_launcher_do_not_make_the_helper_parent_deaf(
+    tmp_path: Path, sig: signal.Signals
+) -> None:
+    """B-90: ``SIG_IGN`` survives ``exec``. Another test (Dagster maps SIGTERM to SIGINT's
+    handler) or a launcher (background job, ``nohup``) can leave these signals ignored in the
+    pytest process; the helper parent must not inherit that."""
+    watched = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    saved = {s: signal.getsignal(s) for s in watched}
+    for s in watched:
+        signal.signal(s, signal.SIG_IGN)
+    try:
+        box = _Launched(tmp_path)
+    finally:
+        for s, handler in saved.items():
+            signal.signal(s, handler)
+    try:
+        os.kill(box.proc.pid, sig)
+        code = box.proc.wait(timeout=30)
+        assert code != 0
+        survivors = _wait_gone([box.worker, box.grandchild], timeout=5.0)
+        assert survivors == [], f"workers outlived the parent's {sig.name}: {survivors}"
+    finally:
+        box.cleanup()
+
+
 def test_signal_handlers_are_restored_after_run_shards() -> None:
     from robosearch.sim._pass2.shards import ShardJob, run_shards
     from tests.unit.sim import _fake_shard_workers as fw

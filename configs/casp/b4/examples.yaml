@@ -1,0 +1,97 @@
+# Worked tool-call examples of the B4 prompt casp-b4-v1 (ADR-0024 D-9 fairness rule 2: the same
+# six tasks as configs/casp/examples/index.yaml, in tool-call form). One entry per task of
+# data/reports/p8/tasks/casp-examples.jsonl; the question is the text of that task. Handle h<n>
+# is the value of call n. Changing a question or a call changes the prompt sha256 and is a new
+# partition of system B4 (the CaSP rule).
+examples:
+- example_id: casp-ex-01
+  question: >-
+    Take the episodes in the `bin_place` scenario, with a material label, and group them by object
+    shape (`target_object`) and material (`material_class`). Considering only cells with at least 20
+    episodes, which cell has the highest success rate? Give the cell, its success rate and its number
+    of episodes.
+  calls:
+  - {tool: episodes, kwargs: {task_type: bin_place}}
+  - {tool: where, args: ["$h1"], kwargs: {material_class__ne: null}}
+  - {tool: group_by, args: ["$h2"], kwargs: {keys: [target_object, material_class]}}
+  - tool: table
+    args: ["$h3"]
+    kwargs:
+      n: {call: count}
+      success_rate: {call: rate, args: [task_success]}
+  - {tool: where, args: ["$h4"], kwargs: {n__gte: 20}}
+  - {tool: sort, args: ["$h5", success_rate], kwargs: {descending: true}}
+  - {tool: take, args: ["$h6", 1]}
+  - {tool: result, kwargs: {table: "$h7"}}
+- example_id: casp-ex-02
+  question: >-
+    For the episodes in the `bin_place` scenario, build one table with a row for each combination of
+    controller style (`controller_style`) and object shape (`target_object`) and these columns: number
+    of episodes `n`; success rate `success_rate`; mean duration in seconds `mean_duration_sec`; number
+    of episodes that failed by slip `count_slip`; number of episodes that failed by collision
+    `count_collision`.
+  calls:
+  - {tool: episodes, kwargs: {task_type: bin_place}}
+  - {tool: group_by, args: ["$h1"], kwargs: {keys: [controller_style, target_object]}}
+  - tool: table
+    args: ["$h2"]
+    kwargs:
+      n: {call: count}
+      success_rate: {call: rate, args: [task_success]}
+      mean_duration_sec: {call: mean, args: [duration_sec]}
+      count_slip: {call: count_where, args: [failure_mode, slip]}
+      count_collision: {call: count_where, args: [failure_mode, collision]}
+  - {tool: result, kwargs: {table: "$h3"}}
+- example_id: casp-ex-03
+  question: >-
+    Find the failed episodes in the `bin_place` scenario, with a `capsule` object, for which a twin of
+    the same variation family with a DIFFERENT object shape (family on the `target_object` axis)
+    succeeded. List every pair (failed episode, successful twin) as `<episode_id>><twin_id>`.
+  calls:
+  - {tool: episodes, kwargs: {task_type: bin_place, shape: capsule, outcome: failure}}
+  - {tool: twins, args: ["$h1"], kwargs: {vary: target_object, outcome: success}}
+  - {tool: result, kwargs: {table: "$h2"}}
+- example_id: casp-ex-04
+  question: >-
+    From the successful episodes on the `franka_panda` robot, with a material label, select exactly 100
+    distinct episodes so that each of the values `wood`, `plastic`, `metal`, `rubber` of material
+    (`material_class`) has at least 20 selected episodes and no variation family contributes more than
+    one episode. Return the selected episode ids.
+  calls:
+  - {tool: episodes, kwargs: {robot_model: franka_panda, outcome: success}}
+  - {tool: where, args: ["$h1"], kwargs: {material_class__ne: null}}
+  - tool: quota_select
+    args: ["$h2"]
+    kwargs: {by: [material_class], per_group: 20, total: 100, max_per_family: 1}
+  - tool: coverage
+    args: ["$h3"]
+    kwargs: {by: [material_class], targets: {wood: 20, plastic: 20, metal: 20, rubber: 20, "*": 0}}
+  - {tool: result, kwargs: {items: "$h3", unresolved: "$h4.missing"}}
+- example_id: casp-ex-05
+  question: >-
+    Find the failed episodes in the `bin_place` scenario, whose event sequence contains
+    `GRASP_ACQUIRED`, then `GRASP_LOSS`, in this order (other events may occur in between), and for
+    which a twin of the same variation family with a DIFFERENT object shape (family on the
+    `target_object` axis) succeeded. Return the ids of the failed episodes.
+  calls:
+  - {tool: episodes, kwargs: {task_type: bin_place, outcome: failure}}
+  - {tool: twins, args: ["$h1"], kwargs: {vary: target_object, outcome: success}}
+  - {tool: where, args: ["$h1"], kwargs: {episode_id__in: "$h2[episode_id]"}}
+  - {tool: check, args: ["$h3", has_events, [GRASP_ACQUIRED, GRASP_LOSS]]}
+  - {tool: where, args: ["$h4"], kwargs: {passed: true}}
+  - {tool: result, kwargs: {items: "$h5[subject_id]"}}
+- example_id: casp-ex-06
+  question: >-
+    Take all episodes with a material label, and group them by controller style (`controller_style`),
+    material (`material_class`) and robot (`robot_model`). List every cell that has fewer than 120
+    failures, including cells with none at all. A cell exists if it contains at least one episode.
+  calls:
+  - {tool: episodes}
+  - {tool: where, args: ["$h1"], kwargs: {material_class__ne: null}}
+  - {tool: group_by, args: ["$h2"], kwargs: {keys: [controller_style, material_class, robot_model]}}
+  - tool: table
+    args: ["$h3"]
+    kwargs:
+      failures: {call: count_where, args: [task_success, false]}
+  - {tool: where, args: ["$h4"], kwargs: {failures__lt: 120}}
+  - {tool: result, kwargs: {table: "$h5"}}

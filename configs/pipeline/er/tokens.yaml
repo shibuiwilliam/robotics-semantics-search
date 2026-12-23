@@ -1,0 +1,73 @@
+# Token estimator coefficients of the ER provider (ADR-0023 D-6, F14), read by
+# robosearch.providers.gemini_robotics.load_token_config.
+#
+# MEASURED 2026-12-20 (P7-A5, first paid pilot, 95 requests with 320 x 240 frames); source:
+# data/reports/p7/pilot/numbers.json. Measured values are marked "MEASURED" below; the rest stay
+# ESTIMATES (the er_agent section and the unmeasured image rule above 384 px). Where a value could
+# not be measured it errs high, so that reservations and dry runs reserve too much, never too little.
+#
+# The estimate is used for RESERVATIONS and DRY RUNS only. The ledger charge stays
+# max(reported usage cost, tokens x price) (api_guard.py), so a wrong coefficient can make a
+# reservation too large or too small, but never makes a charge smaller than the reported usage.
+#
+# Rule (an estimate):
+#   image, both sides <= small_max_side_px:  small_tokens
+#   image, larger:  crop  = clamp(floor(min(W, H) / crop_divisor), crop_min_px, crop_max_px)
+#                   tiles = ceil(W / crop) * ceil(H / crop)
+#                   tokens = tile_tokens * tiles        (320 x 240 -> 1,075 MEASURED; above 384 px NOT measured, errs high)
+#   video: tokens_per_sec * seconds (an upper bound: static frames are cheaper)
+#   text (system instruction, prompt, frame labels, JSON schema): chars / chars_per_token
+#   input total = (media + text) * input_safety_factor
+# The output estimate of a reservation is the request's max_output_tokens (not set here).
+
+image:
+  small_max_side_px: 384   # estimate
+  small_tokens: 1075       # MEASURED 2026-12-20: 1075.0 per 320 x 240 frame (16 within-episode differences); was 258
+  crop_divisor: 1.5        # estimate
+  crop_min_px: 256         # estimate
+  crop_max_px: 768         # estimate
+  tile_tokens: 1075        # NOT measured above 384 px (set equal to small_tokens, errs high); was 258
+
+video:
+  tokens_per_sec: 65       # MEASURED 2026-12-20: slope 60.7/s + 110.6 fixed, mean 70.5/s incl. text, 9.8-13.2 s clips; was 258
+
+text:
+  chars_per_token: 4.0     # estimate (unchanged by the pilot)
+
+input_safety_factor: 1.10  # estimate (unchanged by the pilot)
+
+# ---------------------------------------------------------------------------------------------
+# Per-prompt usage measured in the pilot (documentation only, not read by the loader; YAML
+# comments on purpose). MEASURED 2026-12-20, source data/reports/p7/pilot/numbers.json.
+#   prompt        input mean | answer | thought | billed-out mean | billed-out max | cap
+#   boxes            1152 |  122.1 | 230.9 | 353.0 |  594 | 2048
+#   contact          1137 |   42.6 | 285.7 | 328.3 | 1009 | 1024  (1 of 8 hit the cap)
+#   count            1137 |   43.0 | 151.5 | 194.5 |  258 | 2048  (n = 2)
+#   mp4               802 |   15.0 | 241.2 | 256.2 |  439 | 1024
+#   point-all        1156 |   85.1 | 151.5 | 236.6 |  321 | 2048
+#   point-named    1135.3 |   39.7 | 109.9 | 149.6 |  385 | 1024
+#   progress      17072.8 |   13.3 | 378.2 | 391.5 |  730 | 1024  (about 140 + 1075 x frames)
+#   temporal      25306.9 |   32.4 | 259.9 | 292.2 |  728 | 2048  (about 178 + 1075 x frames)
+#   traj           1174.8 |  161.0 | 296.2 | 457.2 |  675 | 3072
+#   cf            no data
+
+# ---------------------------------------------------------------------------------------------
+# `er_agent` section (ADR-0023 A-21 to A-23). ESTIMATES: replaced by the usage the service reports
+# at the pilot P7-E5a (agent turns) and K2a (captions). Read by TokenConfig; used only for
+# reservations and dry runs, never for a charge.
+#
+# agent turn input = (frames of the whole resent history + chars_per_token text of system,
+#   messages, calls and results + tool_declaration_tokens x declared functions
+#   + history_growth_tokens_per_turn x earlier model turns) x input_safety_factor
+# The caption and plan numbers are the nominal per-request sizes behind the A-22 / A-23 budgets
+# (caption about $0.0078, trajectory about $0.0064, point about $0.0044 at $2 / $10 per Mtok); the
+# reservation of a real request still uses its own estimate and max_output_tokens.
+er_agent:
+  tool_declaration_tokens: 200            # estimate, per declared function (name, text, schema)
+  history_growth_tokens_per_turn: 400     # estimate, per earlier model turn (signature, call framing)
+  caption_input_tokens: 2400              # estimate, er-cap-v1: six 320 x 240 frames + prompt
+  caption_output_tokens: 300              # estimate
+  plan_trajectory_input_tokens: 700       # estimate, er-plan-v1 trajectory request
+  plan_trajectory_output_tokens: 500      # estimate
+  plan_point_input_tokens: 700            # estimate, er-plan-v1 point request
+  plan_point_output_tokens: 300           # estimate

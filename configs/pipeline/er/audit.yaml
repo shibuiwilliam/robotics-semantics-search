@@ -1,0 +1,118 @@
+# Annotation audit of the physics labels by ER (ADR-0023 D-10, workstream C1, task er_annotate);
+# loaded by robosearch.pipeline.er_audit.load_audit_config (validated pydantic loader, unknown keys
+# rejected). The ground-truth thresholds (max_time_gap_sec = 1.5 s, the ER outcome <-> failure mode
+# map, the detector event tokens of a failure time) are NOT repeated here: they live in gt.yaml and
+# the audit reads them from there. Everything below is a value the audit adds.
+#
+# !!! SHARED PARTITION (ADR-0023 D-10 "same prompt set and options as the bench") !!!
+# The audit sends the bench request `erb-temporal-v1` so that it shares the bench partition and a
+# repeated episode costs nothing. `configs/pipeline/er/prompts.yaml` and `bench.yaml` do not exist
+# yet (P7-A2). Until they do, the `request` and `partition` blocks below are the single source of
+# the audit's values, taken from the ADR (D-1 caps table, kf2fps-v1, K1 rule A-1). When P7-A2 lands,
+# the values of `request.prompt_template`, `request.system_instruction`, `request.item_id`,
+# `partition.keyframe_rule`, `partition.caps` and `partition.schema_models` MUST be made equal to the
+# bench's (a different value is a different partition: nothing breaks, but nothing is shared either).
+version: 1
+description: "ER annotation audit: suspect strata, the combined temporal request, the audit partition"
+
+# ------------------------------------------------------------------------------------ selection
+# Rendered episodes of one corpus in the suspect strata, at most `max_episodes` (ADR D-10). Strata
+# are assigned in the order below, each episode once (the first stratum whose predicate holds).
+# An empty predicate field does not constrain; every given field must hold.
+# Seeds (D-4): np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(tag,))), tag 5 = audit.
+selection:
+  seed: 7001
+  tag: 5
+  max_episodes: 300
+  # "Consistent event token" of a failure mode in the ANNOTATION (stratum S5 and nothing else). This
+  # is the ADR D-10 list; it differs on purpose from gt.yaml `failure_time.detector_events`, which
+  # lists the tokens the failure TIME is read from.
+  consistent_tokens:
+    drop: [OBJECT_DROP]
+    collision: [COLLISION_UNEXPECTED]
+    slip: [GRASP_LOSS, TANGENTIAL_SLIP]
+  strata:
+    - {id: S1, name: stack_or_shelf_drop, cap: 60, task_types: [stack, shelf_place], failure_modes: [drop]}
+    - {id: S5, name: failure_without_consistent_event, cap: 80, failure_modes: [drop, collision, slip], lacks_consistent_token: true}
+    - {id: S2, name: success_with_slip, cap: 60, task_success: true, requires_tokens: [TANGENTIAL_SLIP]}
+    - {id: S3, name: ur5e_capsule, cap: 60, robot_models: [ur5e_2f85], target_shapes: [capsule]}
+    - {id: S4, name: collision_near_environment_parts, cap: 80, failure_modes: [collision], task_types: [cluttered_pick, bin_place, shelf_place, stack]}
+  # Random episodes in none of the strata. Trimmed first when the total exceeds max_episodes, but
+  # never below min_size; then the largest stratum loses episodes by seeded draws.
+  control: {id: control, name: control, size: 60, min_size: 40}
+
+# --------------------------------------------------------------------------------------- request
+# The combined temporal request of D-1 (#6): every kf2fps-v1 frame of the third-person camera plus
+# the task sentence; answer = ERTemporalAnswer (frame labels, never seconds: principle P5).
+request:
+  prompt_id: erb-temporal-v1
+  item_id: erb-temporal-v1/all        # <prompt id>/<frame tag>; the tag "all" = every kf2fps frame
+  camera: third_person_cam
+  # tau_j = start + j / rate_hz, nearest stored frame, ties lowest; the "+k1=..." suffix is the bench's
+  # K1 rule id (ADR-0023 A-1): it enters the options hash, so the audit and the bench share ONE partition
+  keyframe_rule: kf2fps-v1+k1=first_at_or_after_contact_start
+  rate_hz: 2.0
+  max_frames: 100                     # labels are F00 .. F99
+  thinking_level: low
+  max_output_tokens: 2048             # ADR D-1 caps table, erb-temporal-v1 at `low`
+  system_instruction: "Be precise. Reply with ONLY the JSON."
+  # `{task_sentence}` is replaced verbatim. The frames travel as labelled images (`F00 t=0.000s`
+  # precedes each image); the answer refers to frames only by label.
+  prompt_template: |
+    The labelled images are frames of one robot episode in time order. Each label (F00, F01, ...)
+    is given immediately before its image.
+    Task: {task_sentence}
+    Answer with JSON containing completion_frame, failure_frame and outcome.
+    completion_frame: the label of the first frame that shows the task completed, or null if the task is never completed.
+    failure_frame: the label of the first frame that shows the failure (the object dropped or toppled, or the robot collided), or null if there is no failure.
+    outcome: one of success, object_dropped, object_toppled, collision, not_completed, unclear.
+    Use only the labels shown and never answer with seconds.
+  # `{shape}` = the target's shape word. A task type without a sentence takes `default_sentence`.
+  task_sentences:
+    pick_and_place: "The robot arm picks up the {shape} and places it at the target location on the table."
+    cluttered_pick: "The robot arm picks up the {shape} from among other objects without disturbing them and lifts it."
+    lift_and_hold_with_disturbance: "The robot arm lifts the {shape} and holds it steadily while it is disturbed."
+    bin_place: "The robot arm picks up the {shape} and places it into the bin."
+    shelf_place: "The robot arm picks up the {shape} and places it onto the shelf."
+    stack: "The robot arm picks up the {shape} and places it on top of the stack."
+    push_slide: "The robot arm pushes the {shape} along the table to the target position."
+  default_sentence: "The robot arm manipulates the {shape} to complete the task."
+
+# ------------------------------------------------------------------------------------- partition
+# Identity of the lake records (D-5): `<model-slug>__<prompt_version>__<options_hash8>`. The options
+# are the bench options so that the audit shares the bench partition.
+partition:
+  prompt_version: erb-v1
+  thinking_level: low
+  keyframe_rule: kf2fps-v1+k1=first_at_or_after_contact_start   # equal to request.keyframe_rule and to the bench's
+  resolution: [320, 240]              # (width, height); a stored frame of another size is refused
+  views: [third_person_cam]
+  tools: []
+  caps:                               # ADR D-1 caps table at `low`, every erb-* prompt id
+    erb-point-named-v1: 1024
+    erb-contact-v1: 1024
+    erb-progress-v1: 1024
+    erb-mp4-v1: 1024
+    erb-cf-v1: 1024
+    erb-point-all-v1: 2048
+    erb-boxes-v1: 2048
+    erb-count-v1: 2048
+    erb-temporal-v1: 2048
+    erb-traj-v1: 3072
+  schema_models:                      # answer models of the bench, keys of schemas.er.ER_ANSWER_MODELS
+    - ERPointList
+    - ERBoxList
+    - ERTrajectory
+    - ERCount
+    - ERMoment
+    - ERTemporalAnswer
+    - ERProgressAnswer
+    - ERCounterfactualAnswer
+
+# ------------------------------------------------------------------------------------ disagreement
+disagreement:
+  # A detector-gap candidate (the monitor has a failure onset, the detector has no consistent
+  # event) whose ER answer names a failure frame is listed even when ER agrees with the monitor:
+  # ER corroborating a missed event is the detector-gap finding (D-10, both times are listed).
+  list_gap_candidates: true
+  time_decimals: 6                    # rounding of the times written to disagreements.jsonl

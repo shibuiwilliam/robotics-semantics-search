@@ -21,6 +21,7 @@ __all__ = [
     "ExportServingConfig",
     "FeedbackServingConfig",
     "LtrServingConfig",
+    "MediaSearchApiConfig",
     "ShipLike",
 ]
 
@@ -157,6 +158,33 @@ class ExampleApiConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MediaSearchApiConfig:
+    """``POST /v1/search/media``: the upload route of the media query (ADR-0023 D-11, P7-D2).
+
+    ``max_body_bytes`` is the request-body limit of THIS path only (the other routes keep
+    ``ApiConfig.max_body_bytes``); ``None`` derives it from the media limits of
+    ``configs/search/media_query.yaml`` (twice the larger of the two file limits plus 1 MiB of
+    multipart overhead), so an over-limit file is answered with the typed 422 ``media_too_large``
+    and only a request far beyond it with the generic 413. ``trust_policy_path`` overrides
+    ``configs/pipeline/er/trust_policy.yaml`` and ``media_config_path`` the media-query
+    configuration (both exist for tests); a missing or invalid trust policy is the fail-closed
+    policy (every parse value is echoed only). Like feedback and export, the route is off for
+    connections accepted on a non-loopback address unless ``allow_non_loopback`` is true: a request
+    may cause a paid ER call and sends the media to Google.
+    """
+
+    enabled: bool = True
+    allow_non_loopback: bool = False
+    max_body_bytes: int | None = None
+    trust_policy_path: Path | None = None
+    media_config_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_body_bytes is not None and self.max_body_bytes < 1:
+            raise ValueError(f"max_body_bytes must be >= 1, got {self.max_body_bytes}")
+
+
+@dataclass(frozen=True, slots=True)
 class ApiConfig:
     """Limits of one API instance.
 
@@ -193,6 +221,7 @@ class ApiConfig:
     feedback: FeedbackServingConfig = field(default_factory=FeedbackServingConfig)
     example: ExampleApiConfig = field(default_factory=ExampleApiConfig)
     export: ExportServingConfig = field(default_factory=ExportServingConfig)
+    media: MediaSearchApiConfig = field(default_factory=MediaSearchApiConfig)
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_top_k <= MAX_TOP_K:

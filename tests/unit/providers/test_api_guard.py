@@ -699,9 +699,11 @@ def test_estimate_cost_arithmetic(tmp_path: Path) -> None:
         guard.estimate_cost(PROVIDER, MODEL, -1, 0)
 
 
-def test_shipped_price_table_is_empty_and_valid() -> None:
+def test_shipped_price_table_is_valid_and_user_filled() -> None:
+    # The user fills the table (2026-12-20); the repository never invents a price. Only the
+    # Gemini Robotics ER model may be priced here, and every entry must pass the loader's checks.
     table = load_price_table(REPO_ROOT / "configs" / "api_prices.yaml")
-    assert table.models == {}  # prices are never invented in the repository
+    assert set(table.models) <= {"gemini_api/gemini-robotics-er-2-preview"}
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,97 @@
+# ER-Sim-Bench ground-truth definitions (ADR-0023 D-3, spec 4.8.7); loaded by
+# robosearch.pipeline._er.config.load_gt_config (validated pydantic loader, unknown keys rejected).
+# Every threshold of the ground truth lives here; the physics thresholds (goal predicates) are NOT
+# duplicated: they are read from the same YAML files the simulator used
+# (configs/sim/controllers/<robot>.yaml `outcome`, configs/sim/library/tasks.yaml).
+# Units SI (_m, _sec, _deg) and pixels (_px) at the reference size below.
+version: 1
+description: "ER-Sim-Bench ground truth: geometry, temporal, progress, outcome and failure time"
+
+geometry:
+  # Pixel thresholds are stated at this size and scaled for another one (D-3):
+  #   min_visible_px     scaled by AREA   : ceil(30 * W * H / (320 * 240))   (120 at 640 x 480)
+  #   hit_dilation_px    scaled by WIDTH  : 2 * W / 320                        (4 at 640)
+  reference_width_px: 320
+  reference_height_px: 240
+  min_visible_px: 30          # 0.04 % of the frame; below it segmentation edge noise dominates
+  hit_dilation_px: 2.0        # absorbs anti-aliased geom-id boundaries (0..1000 grid: 0.32 px/unit)
+  box_iou_threshold: 0.5      # a matched pair counts iff IoU >= this
+  trajectory_sample_px: 1.0   # polyline sampling step of the 2D trajectory check
+  # Label families (ADR-0004 R8 extended by the Phase 6 shapes and parts). The FIRST family with a
+  # word equal to a lower-case word token of the label wins (a trailing plural s/es is stripped).
+  label_families:
+    - {family: box, words: [box, cube, block, crate, cuboid]}
+    - {family: cylinder, words: [cylinder, tube, can]}
+    - {family: sphere, words: [sphere, ball]}
+    - {family: capsule, words: [capsule, pill]}
+    - {family: ellipsoid, words: [ellipsoid, egg, oval]}
+    - {family: bin, words: [bin, tote, container, tray]}
+    - {family: shelf, words: [shelf, board, rack, plank]}
+    - {family: obstacle, words: [obstacle, pillar, post]}
+    - {family: table, words: [table]}
+    - {family: robot, words: [robot, arm, gripper, hand]}
+  # Entity kinds (geometry.entity_kind): the entity of a geom is named object_<shape> (the target),
+  # distractor_<n>, obstacle_<n>, stack_base_<n>, bin, shelf_board, table_top, robot, floor.
+  count_kinds: [object, distractor, obstacle, stack_base]       # visible scene objects (count item)
+  box_truth_kinds: [object, distractor, obstacle, stack_base, bin, shelf_board, robot, table_top]
+  trajectory_blocker_kinds: [obstacle, distractor]              # no pixel of these on the polyline
+
+temporal:
+  camera: third_person_cam
+  hold_sec: 0.5               # one labelled-frame interval; > contact_loss_sec and grasp_confirm_sec
+  max_time_gap_sec: 1.5       # audit: |ER failure frame - detector event| above this disagrees
+  time_atol_sec: 1.0e-9       # tolerance of time comparisons (the time axis is float64)
+  window_atol_sec: 1.0e-6     # tolerance of phase-window membership (annotation grid)
+  max_unavailable_share: 0.05 # more gt_unavailable successes of a task flag its temporal items
+  verify_config_hashes: true  # controller_configs_sha256 / scenario_config_sha256 must match
+  failure_time_snap: true     # snap a monitor onset to the nearest stored time (half a step at most)
+
+# Task type -> goal predicate kind (G) and progress rule.
+#   goal:     place (pick_and_place, cluttered_pick) | hold | bin | shelf | stack | push
+#   progress: phase (stored event_phase windows) | push (pushed-distance fraction)
+tasks:
+  pick_and_place: {goal: place, progress: phase}
+  cluttered_pick: {goal: place, progress: phase}
+  lift_and_hold_with_disturbance: {goal: hold, progress: phase}
+  bin_place: {goal: bin, progress: phase}
+  shelf_place: {goal: shelf, progress: phase}
+  stack: {goal: stack, progress: phase}
+  push_slide: {goal: push, progress: push}
+
+# Progress buckets (ADR-0023 D-3): the five buckets of ERProgress for the last frame of a cut.
+progress:
+  completed_bucket: "80-100"          # Rule 1: cut time >= completion time
+  phase_buckets:
+    APPROACH: "0-20"
+    CONTACT: "20-40"
+    GRASP_LIFT: "40-60"
+    MANIPULATE: "60-80"
+  release_kept_bucket: "60-80"        # RELEASE, nothing lost: deliberate release with the goal unmet
+  release_lost_bucket: "20-40"        # RELEASE after GRASP_LOSS / OBJECT_DROP: the object is lost
+  ambiguous_phases: [RECOVERY]        # excluded from the score and counted
+  loss_events: [GRASP_LOSS, OBJECT_DROP]
+  push_buckets: 5                     # floor(5 p), p = 1 in the last bucket
+
+# ER outcome <-> FailureMode (ADR-0021 mapping, ADR-0023 D-3). `unclear` is no answer.
+outcome:
+  er_to_failure_modes:
+    success: [none]
+    object_dropped: [drop]
+    object_toppled: [drop]
+    collision: [collision]
+    not_completed: [timeout, slip]
+    unclear: []
+
+# Failure time of a failed episode.
+failure_time:
+  # Simulator MONITOR onsets (ground_truth.json outcome.metrics), earliest of the listed keys.
+  monitor_onsets:
+    drop: [drop_onset_sec, collapse_onset_sec, topple_onset_sec]
+    collision: [collision_onset_sec]
+    slip: [slip_onset_sec]
+  # DETECTOR events (annotation tokens) the audit compares ER with (ADR-0023 D-10), earliest of
+  # the listed tokens consistent with the failure mode.
+  detector_events:
+    drop: [OBJECT_DROP, GRASP_LOSS]
+    collision: [COLLISION_UNEXPECTED]
+    slip: [GRASP_LOSS]

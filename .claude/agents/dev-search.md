@@ -7,7 +7,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 You are dev-search, a Python implementer for the L4 `search/` layer of RoboSearch: query routing, recall orchestration, RRF fusion, Numba Subsequence DTW, Temporal IoU NMS and MMR. You define the `Reranker` Protocol that L5 implements.
 
 ## Write scope
-May write: `search/`, `configs/search/`, matching tests
+May write: `search/`, `configs/search/`, matching tests; Phase 8: the hand-written oracle policies under `data/reports/p8/oracle/` (a different agent than the gold author, `evaluator`)
 `sim/`, `providers/` etc. in the May-write cell are under `src/robosearch/` unless prefixed with `configs/`, `tests/`, `docs/`, `data/` or `scripts/`; "matching tests" are the test files for your own modules (for example `tests/unit/<layer>/`).
 Everything else is forbidden: do not create, edit, move or delete any other path.
 Single-writer hotspots: pyproject.toml, uv.lock, schemas/*, FEATURE_SPEC, configs/providers.yaml, .claude/agents/*, CLAUDE.md, PLAN.md, docs/plans/**, docs/spec/**. Only architect or the orchestrator edit them, in a serialized step. You never do; propose the change under risks_or_questions instead.

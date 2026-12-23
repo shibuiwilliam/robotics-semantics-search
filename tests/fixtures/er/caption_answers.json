@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "expect": "ok",
+      "expected": {
+        "caption": "The Franka arm grasps a steel cylinder and lifts it 0.2 m. The object slips at 3.4 s."
+      },
+      "id": "caption_valid",
+      "note": "plain JSON object",
+      "raw_text": "{\"caption\": \"The Franka arm grasps a steel cylinder and lifts it 0.2 m. The object slips at 3.4 s.\"}",
+      "schema": "ERCaptionAnswer"
+    },
+    {
+      "expect": "ok",
+      "expected": {
+        "caption": "The arm places the box into the bin."
+      },
+      "id": "caption_fenced",
+      "note": "one fenced block is formatting",
+      "raw_text": "```json\n{\"caption\": \"The arm places the box into the bin.\"}\n```",
+      "schema": "ERCaptionAnswer"
+    },
+    {
+      "expect": "invalid",
+      "id": "caption_blank",
+      "note": "blank caption",
+      "raw_text": "{\"caption\": \"   \"}",
+      "schema": "ERCaptionAnswer"
+    },
+    {
+      "expect": "invalid",
+      "id": "caption_too_long",
+      "note": "401 characters, the limit is 400",
+      "raw_text": "{\"caption\": \"The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripper closes on the cylinder and lifts it. The gripp\"}",
+      "schema": "ERCaptionAnswer"
+    },
+    {
+      "expect": "invalid",
+      "id": "caption_extra_key",
+      "note": "extra key",
+      "raw_text": "{\"caption\": \"ok\", \"confidence\": 0.9}",
+      "schema": "ERCaptionAnswer"
+    },
+    {
+      "expect": "invalid",
+      "id": "caption_missing_key",
+      "note": "required field missing",
+      "raw_text": "{}",
+      "schema": "ERCaptionAnswer"
+    }
+  ]
+}

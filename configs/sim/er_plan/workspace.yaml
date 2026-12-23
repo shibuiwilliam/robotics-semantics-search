@@ -1,0 +1,20 @@
+# Plan-stage workspace boxes and tolerances of the ER-planned corpus (ADR-0023 A-22, checks c, d, e).
+# Read by robosearch.sim.controllers.workspace (the er_planned controller validates its plan against
+# the box before the first step; the plan stage uses the same numbers). The box is CONSERVATIVE: a
+# coarse filter on the xy of every plan point in the world frame, inside the table
+# (configs/sim/library/environment.yaml table_xy_bounds_m) and well inside the arm's reach;
+# whether a point is really reachable is the job of the IK check (sim.reach.check_reachability).
+# It lives here, not in configs/sim/controllers/*.yaml, because every controller YAML is hashed into
+# `controller_configs_sha256` (run identity and every episode's controller_params): editing one
+# would change the identity of every existing corpus.
+version: 1
+surface_band_m: 0.05      # a lifted z must lie within this of the expected surface (check c)
+path_margin_m: 0.02       # obstacle / distractor boxes are expanded by this for the path check (e)
+ik_tolerance_m: 0.01      # a hover pose counts as reached within this tool-site error (check d)
+robots:
+  franka_panda:
+    x_m: [0.20, 0.75]
+    y_m: [-0.45, 0.45]
+  ur5e_2f85:
+    x_m: [0.20, 0.75]
+    y_m: [-0.45, 0.45]

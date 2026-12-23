@@ -83,6 +83,8 @@ import typer.exceptions
 from pydantic import ValidationError
 
 from robosearch import __version__
+from robosearch.cli_casp import casp_app
+from robosearch.cli_er import er_app
 from robosearch.schemas.ltr import RankingProfile
 from robosearch.schemas.physics import PhysicsBackend
 from robosearch.schemas.usecase import OutcomeRelation
@@ -159,6 +161,8 @@ logs_app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(logs_app, name="logs")
+app.add_typer(er_app, name="er")  # Phase 7 ER-Sim-Bench commands (cli_er.py, ADR-0023)
+app.add_typer(casp_app, name="casp")  # Phase 8 Code as Search Policies (cli_casp.py, ADR-0024)
 
 
 class EvalSplit(StrEnum):
@@ -769,21 +773,80 @@ def corpus_build(
     name_or_path: Annotated[
         str, typer.Argument(help="Corpus name (bench-tiny, ...) or path to a corpus YAML.")
     ],
+    stage: Annotated[
+        str | None,
+        typer.Option(
+            "--stage",
+            help=(
+                "Run one stage: pass1, pass2 (on the episodes that exist) or all. Needed for an "
+                "ER-planned corpus (pass1.er_plan, e.g. bench-erplan): run Pass 0 and `er plan "
+                "run` first. Absent: build end to end (refused for an ER-planned corpus)."
+            ),
+        ),
+    ] = None,
+    target_accepted: Annotated[
+        int,
+        typer.Option(
+            "--target-accepted",
+            min=1,
+            help=(
+                "ER-planned corpus, Pass 1: accepted plans at which `er plan run` stopped "
+                "(its --target-accepted); slots after that point may have no plan record."
+            ),
+        ),
+    ] = 300,
 ) -> None:
-    """Build (or resume) a benchmark corpus end to end and print its report."""
-    from robosearch.sim.corpus import build_corpus, load_corpus_config
+    """Build (or resume) a benchmark corpus end to end (or one --stage) and print its report."""
+    from robosearch.sim.corpus import (
+        CorpusStage,
+        build_corpus,
+        build_corpus_stage,
+        load_corpus_config,
+    )
 
     settings = get_settings()
-    size = load_corpus_config(name_or_path).pass1.n_episodes
-    _heavy_job_notice("corpus build", size, settings)
-    report = build_corpus(
-        name_or_path, settings=settings, progress=lambda message: typer.echo(message, err=True)
+    chosen: CorpusStage | None = None
+    if stage is not None:
+        try:
+            chosen = CorpusStage(stage)
+        except ValueError:
+            raise _usage_exit(
+                f"invalid --stage {stage!r}: expected one of "
+                f"{', '.join(s.value for s in CorpusStage)}"
+            ) from None
+    cfg = load_corpus_config(name_or_path)
+    size = cfg.pass1.n_episodes
+    if chosen is None or (chosen is CorpusStage.all and cfg.pass1.er_plan is None):
+        # today's behaviour, byte for byte (a staged build of a plain corpus is the same build)
+        if cfg.pass1.er_plan is None:  # an ER-planned corpus is refused below, nothing heavy runs
+            _heavy_job_notice(
+                "corpus build" if chosen is None else "corpus build --stage all", size, settings
+            )
+        report = build_corpus(
+            name_or_path, settings=settings, progress=lambda message: typer.echo(message, err=True)
+        )
+        data: dict[str, object] = report.model_dump(mode="json")
+        width = max((len(k) for k in data), default=0)
+        for key, value in data.items():
+            typer.echo(f"{key:<{width}}  {_format_report_value(key, value)}")
+        if not report.balance_ok:
+            typer.echo("warning: corpus is not balanced (balance_ok=False)", err=True)
+        return
+    _heavy_job_notice(f"corpus build --stage {chosen.value}", size, settings)
+    staged = build_corpus_stage(
+        name_or_path,
+        stage=chosen,
+        settings=settings,
+        progress=lambda message: typer.echo(message, err=True),
+        target_accepted=target_accepted,
     )
-    data: dict[str, object] = report.model_dump(mode="json")
-    width = max((len(k) for k in data), default=0)
-    for key, value in data.items():
-        typer.echo(f"{key:<{width}}  {_format_report_value(key, value)}")
-    if not report.balance_ok:
+    flat: dict[str, object] = staged.model_dump(mode="json", exclude={"report"})
+    if staged.report is not None:
+        flat.update({f"report.{k}": v for k, v in staged.report.model_dump(mode="json").items()})
+    width = max((len(k) for k in flat), default=0)
+    for key, value in flat.items():
+        typer.echo(f"{key:<{width}}  {_format_report_value(key.split('.')[-1], value)}")
+    if staged.report is not None and not staged.report.balance_ok and not staged.er_planned:
         typer.echo("warning: corpus is not balanced (balance_ok=False)", err=True)
 
 
@@ -1073,6 +1136,49 @@ def _vespa_unavailable_message(exc: BaseException) -> str:
     return f"{_clip(_scrub(text), _CAUSE_CHARS)}; {_DEPLOY_HINT}"
 
 
+def _parse_caption_overlay(spec: str | None) -> str | None:
+    """The partition id of ``--caption-overlay er:<partition_id>`` (``None``: the option is absent).
+
+    Usage error (exit 2) for another prefix, an empty or a malformed id, before anything is read.
+    """
+    if spec is None:
+        return None
+    kind, _, partition_id = spec.partition(":")
+    if kind != "er" or not partition_id:
+        raise _usage_exit("--caption-overlay must look like er:<partition_id>")
+    from robosearch.schemas.er import parse_partition_id
+
+    try:
+        parse_partition_id(partition_id)
+    except ValueError as exc:
+        raise _usage_exit(_scrub(str(exc))) from exc
+    return partition_id
+
+
+def _overlay_payload(report: Any) -> dict[str, Any]:
+    """``--json`` of an overlay build: the index report, the apply counts and the identity."""
+    import dataclasses
+
+    return {
+        "index": report.index.to_dict(),
+        "apply": dataclasses.asdict(report.apply),
+        "identity": dict(report.identity),
+        "resumed": report.resumed,
+    }
+
+
+def _print_overlay(report: Any) -> None:
+    applied = report.apply
+    typer.echo(
+        f"caption overlay: {applied.overlaid} of {applied.requested} accepted caption(s) applied "
+        f"(already applied {applied.already_applied}, not in the index {applied.not_in_index}, "
+        f"foreign VLM base {applied.base_already_vlm}, text re-embedded {applied.reembedded}, "
+        f"degenerate {applied.degenerate_text})" + (" (resumed)" if report.resumed else "")
+    )
+    typer.echo("overlay identity:")
+    _echo_json(dict(report.identity))
+
+
 @app.command()
 @_guarded
 def index(
@@ -1099,6 +1205,32 @@ def index(
             "revision or an embedding option).",
         ),
     ] = False,
+    caption_overlay: Annotated[
+        str | None,
+        typer.Option(
+            "--caption-overlay",
+            help="er:<partition_id>: build a NEW index (local backend) whose captions append the "
+            "accepted ER captions of that partition (ADR-0023 A-23); never calls the API and "
+            "writes no annotation file. It loads the local text embedder: run it under "
+            "scripts/heavy_lock.py. The default --index-name becomes <run id>-er.",
+        ),
+    ] = None,
+    resume_overlay: Annotated[
+        bool,
+        typer.Option(
+            "--resume-overlay",
+            help="With --caption-overlay: wipe and rebuild an overlay index left by a hard kill "
+            "(only if it carries this build's start marker).",
+        ),
+    ] = False,
+    adopt_unmarked: Annotated[
+        bool,
+        typer.Option(
+            "--adopt-unmarked",
+            help="With --caption-overlay: continue an existing index without an overlay identity "
+            "in place, without any check (only when it is known to be this build's).",
+        ),
+    ] = False,
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the stage report as JSON on stdout.")
     ] = False,
@@ -1108,6 +1240,11 @@ def index(
     `--backend vespa` needs the vespa extra, a running server and an explicitly deployed layout
     (scripts/vespa_deploy.py); use a different --index-name per backend. `search` and `serve` read
     local indexes only.
+
+    `--caption-overlay er:<partition_id>` builds a separate local index (never the base index, never
+    the API, no key) from the stored ER caption records: each caption is checked in code against the
+    physics facts and appended to the template caption only if it passes. Exit 2 for a refused
+    overlay (malformed partition, base index name, foreign prompt version or index).
     """
     from robosearch.pipeline._stage import resolve_source_run
     from robosearch.pipeline.indexer import (
@@ -1123,9 +1260,39 @@ def index(
             "--export-vespa is not implemented; use --backend vespa to feed a Vespa index"
         )
     _check_explicit_run_id(run_id)
+    partition_id = _parse_caption_overlay(caption_overlay)
+    if partition_id is None and (resume_overlay or adopt_unmarked):
+        raise _usage_exit("--resume-overlay and --adopt-unmarked need --caption-overlay")
+    if partition_id is not None and (
+        backend is not Backend.LOCAL or (resume_overlay and adopt_unmarked)
+    ):
+        raise _usage_exit(
+            "--caption-overlay builds a local index (use --backend local) and takes at most one "
+            "of --resume-overlay and --adopt-unmarked"
+        )
     settings = get_settings()
     resolved = resolve_source_run(settings.runs_dir, run_id)
-    name = _checked_name(index_name, "index name") if index_name is not None else resolved
+    overlay_errors: tuple[type[Exception], ...] = ()
+    overlay_report: Any = None
+    if partition_id is not None:
+        from robosearch.pipeline.er_caption import (
+            CaptionOverlayError,
+            CaptionSchemaError,
+            default_overlay_index_name,
+        )
+
+        overlay_errors = (CaptionOverlayError, CaptionSchemaError)
+        name = (
+            _checked_name(index_name, "index name")
+            if index_name is not None
+            else default_overlay_index_name(resolved)
+        )
+        if name == resolved:
+            raise _usage_exit(
+                f"the overlay index must have a new name, not the base index {resolved!r}"
+            )
+    else:
+        name = _checked_name(index_name, "index name") if index_name is not None else resolved
     _heavy_job_notice("index", None, settings)
     try:
         factory = None
@@ -1133,14 +1300,32 @@ def index(
             from robosearch.index.vespa_backend import VespaIndexBackendFactory
 
             factory = VespaIndexBackendFactory()
-        report = index_run(
-            resolved,
-            index_name=name,
-            settings=settings,
-            rebuild=rebuild,
-            backend_factory=factory,
-            progress=_episode_progress("index"),
-        )
+        if partition_id is not None:
+            from robosearch.pipeline.er_caption import run_caption_overlay
+
+            overlay_report = run_caption_overlay(
+                resolved,
+                index_name=name,
+                partition_id=partition_id,
+                settings=settings,
+                base_index_name=resolved,
+                rebuild=rebuild,
+                resume=resume_overlay,
+                adopt_unmarked=adopt_unmarked,
+                progress=_episode_progress("index"),
+            )
+            report = overlay_report.index
+        else:
+            report = index_run(
+                resolved,
+                index_name=name,
+                settings=settings,
+                rebuild=rebuild,
+                backend_factory=factory,
+                progress=_episode_progress("index"),
+            )
+    except overlay_errors as exc:
+        raise _usage_exit(_scrub(f"{type(exc).__name__}: {exc}")) from exc
     except IndexUnavailableError as exc:
         raise _fail(_vespa_unavailable_message(exc)) from exc
     except (ManifestMismatchError, IndexBuildMismatchError, IndexLedgerError) as exc:
@@ -1148,7 +1333,10 @@ def index(
     except IndexBuildError as exc:
         raise _fail(f"{exc}; run `robosearch annotate --run-id {resolved}` first") from exc
     if as_json:
-        _echo_json(report.to_dict())
+        if overlay_report is None:
+            _echo_json(report.to_dict())
+        else:
+            _echo_json(_overlay_payload(overlay_report))
     else:
         chosen = "" if backend is Backend.LOCAL else f" backend={backend.value}"
         typer.echo(f"index name={report.index_name} run_id={report.run_id}{chosen}")
@@ -1168,6 +1356,8 @@ def index(
                 f"({report.vectors_by_field.get(vector_field, 0)} fed now)"
             )
         typer.echo(f"index size: {_human_bytes(report.index_bytes)}; wall {report.wall_sec:.1f} s")
+        if overlay_report is not None:
+            _print_overlay(overlay_report)
     if not report.ok:
         extra = "; ".join(_scrub(e) for e in report.errors[:3])
         raise _fail(
@@ -1347,10 +1537,103 @@ def _request_error(exc: Exception) -> str:
     return f"{code}: {exc}" if isinstance(code, str) else str(exc)
 
 
+_MEDIA_HELP: Final[str] = (
+    "Search by an image (JPEG, PNG, WebP) or an MP4 clip instead of text; QUERY is then optional "
+    "text. The media is parsed by ER only with the API tier allowed (--allow-api), otherwise the "
+    "safe plan (visual legs plus text) runs. People in the media need notice and consent under "
+    "the Gemini API terms; with the API tier the frames are sent to Google. Nothing is stored."
+)
+_MEDIA_CAMERAS: Final[tuple[str, ...]] = ("third", "wrist", "both")
+
+
+def _search_media(
+    path: Path,
+    *,
+    text: str | None,
+    index_name: str,
+    top_k: int | None,
+    usecase: str | None,
+    profile: str | None,
+    camera: str,
+    as_json: bool,
+) -> None:
+    """``search --media PATH``: the media-query service of ``api/media_search.py`` with the same
+    limits as ``POST /v1/search/media``; prints the table and the parsed-plan summary (``--json``:
+    the search payload plus a ``media`` block). Input errors exit 1 with one ``error: <code>: ...``
+    line BEFORE the index is opened (an unknown ``profile`` is refused by the service before any
+    decode, embedding or ER call: ``error: unknown_profile: ...``, exit 1)."""
+    from robosearch.api.media_search import (
+        MediaSearch,
+        describe_media_search,
+        format_media_summary,
+        read_media_file,
+    )
+    from robosearch.api.state import build_default_services
+    from robosearch.schemas import ManifestMismatchError
+    from robosearch.search.media_query import MediaQueryError
+
+    if camera not in _MEDIA_CAMERAS:
+        raise _usage_exit(f"invalid value for --camera: {camera!r} (third, wrist or both)")
+    settings = get_settings()
+    name = _checked_name(index_name, "index name")
+    runtime = MediaSearch(settings)
+    try:
+        upload = read_media_file(path, runtime.media_config())
+    except MediaQueryError as exc:
+        raise _fail(f"{exc.code}: {exc}") from exc
+    except OSError as exc:
+        raise _fail(f"cannot read the media file: {type(exc).__name__}") from exc
+    try:
+        services = build_default_services(settings, index_name=name)
+    except FileNotFoundError as exc:
+        raise _fail(_missing_index_message(settings, name)) from exc
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    _heavy_job_notice("search", None, settings)  # the embedder loads its model on first use
+    try:
+        result = runtime.search(
+            upload,
+            orchestrator=services.orchestrator,
+            backend=services.backend,
+            image_embedder=services.image_embedder,
+            text=text,
+            usecase=usecase,
+            top_k=top_k,
+            camera=cast("Any", camera),
+            profile=profile,
+        )
+    except MediaQueryError as exc:
+        raise _fail(f"{exc.code}: {exc}") from exc
+    except ManifestMismatchError as exc:
+        raise _fail(_rebuild_hint(exc)) from exc
+    except _usecase_errors() as exc:
+        raise _fail(_request_error(exc)) from exc
+    except ValueError as exc:
+        raise _fail(str(exc)) from exc
+    finally:
+        runtime.close()
+        services.close()
+    info = describe_media_search(result)
+    if as_json:
+        payload = _search_payload(result.response, name)
+        payload["media"] = info.model_dump(mode="json")
+        _echo_json(payload)
+        return
+    _print_search_table(result.response)
+    for line in format_media_summary(info):
+        typer.echo(line)
+    _print_notes(result.response)
+
+
 @app.command()
 @_guarded
 def search(
-    query: Annotated[str, typer.Argument(help="Natural-language query (English or Japanese).")],
+    query: Annotated[
+        str | None,
+        typer.Argument(
+            help="Natural-language query (English or Japanese); optional text with --media."
+        ),
+    ] = None,
     index_name: Annotated[
         str, typer.Option("--index-name", help="Index directory name under data/index/.")
     ] = _DEFAULT_INDEX_NAME,
@@ -1363,12 +1646,14 @@ def search(
             help=f"Results to show (default: the preset's top_k, else {_SEARCH_TOP_K}).",
         ),
     ] = None,
-    profile: Annotated[
-        RankingProfile | None,
+    profile_name: Annotated[
+        str | None,
         typer.Option(
             "--profile",
-            help="Ranking profile (default: the preset's, else the router's).",
-            case_sensitive=False,
+            help="Ranking profile, one of "
+            + ", ".join(p.value for p in RankingProfile)
+            + " (default: the preset's, else the router's). With --media it "
+            "forces the profile of the media plan (forced profile > preset > router > default).",
         ),
     ] = None,
     usecase: Annotated[str | None, typer.Option("--usecase", help=_USECASE_HELP)] = None,
@@ -1383,16 +1668,56 @@ def search(
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the full search result as JSON on stdout.")
     ] = False,
+    media: Annotated[
+        Path | None,
+        typer.Option(
+            "--media",
+            help=_MEDIA_HELP,
+            dir_okay=False,
+        ),
+    ] = None,
+    camera: Annotated[
+        str, typer.Option("--camera", help="With --media: the camera legs, third, wrist or both.")
+    ] = "third",
 ) -> None:
     """Search an index: routes the query, recalls, fuses and prints the ranked segments.
 
     Without --usecase, --max-per-episode and --exclude-same-episode the query runs exactly as
     before; with any of them it runs as an API ``SearchRequest`` (ADR-0021 D-9 precedence:
-    option > preset > default).
+    option > preset > default). With --media the query is an image or an MP4 clip (the media
+    query of ADR-0023 D-11, the same service and limits as ``POST /v1/search/media``).
     """
     from robosearch.api.state import build_default_services
     from robosearch.schemas import ManifestMismatchError
 
+    profile: RankingProfile | None = None
+    if profile_name is not None and media is None:  # --media: the service validates the name
+        try:
+            profile = RankingProfile(profile_name.strip().lower())
+        except ValueError:
+            valid = ", ".join(p.value for p in RankingProfile)
+            raise _usage_exit(
+                f"invalid value for --profile: {profile_name!r} (choose from {valid})"
+            ) from None
+    if media is not None:
+        if max_per_episode is not None or exclude_same_episode is not None:
+            raise _usage_exit(
+                "--media cannot be combined with --max-per-episode or --exclude-same-episode; "
+                "use --usecase"
+            )
+        _search_media(
+            media,
+            text=query,
+            index_name=index_name,
+            top_k=top_k,
+            usecase=usecase,
+            profile=None if profile_name is None else profile_name.strip().lower(),
+            camera=camera,
+            as_json=as_json,
+        )
+        return
+    if query is None:
+        raise _usage_exit("Missing argument 'QUERY' (give a query text, or --media PATH).")
     settings = get_settings()
     name = _checked_name(index_name, "index name")
     try:

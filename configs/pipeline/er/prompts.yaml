@@ -1,0 +1,143 @@
+# ER-Sim-Bench prompt set `erb-v1` (ADR-0023 D-1, D-5); loaded by
+# robosearch.pipeline._er.requests.load_prompt_set (validated pydantic loader, unknown keys rejected).
+#
+# VERSIONING RULE (ER rule, CLAUDE.md 9.2): the text of any prompt, the system instruction, an
+# output cap or an answer model of this file is part of the measured behaviour. A change of any of
+# them is a NEW prompt version (`erb-v2`, ...) and therefore a new partition; never edit a prompt
+# of a version that has produced paid records. `prompt_version` below is the partition's
+# `prompt_version` (ADR D-5).
+#
+# !!! SHARED PARTITION WITH THE AUDIT (ADR-0023 D-10) !!!
+# The annotation audit (configs/pipeline/er/audit.yaml) sends the bench request
+# `erb-temporal-v1/all` and shares this partition only when the following are EQUAL there and here:
+# the prompt template (`prompts.erb-temporal-v1.template`), the system instruction, the task
+# sentences, the item id (`erb-temporal-v1/all`), the output caps, the thinking level, the frame
+# rule rate, resolution, views and tools. tests/unit/pipeline/test_er_requests.py compares them
+# (`test_audit_and_bench_share_the_temporal_request`); one value differing makes a different
+# partition (nothing breaks, nothing is shared, a repeated episode is paid twice).
+# The `keyframe_rule` of the partition is `<keyframes.rule>+k1=<keyframes.k1_rule>` of bench.yaml
+# (ADR addendum A-1): audit.yaml must carry the same string.
+#
+# Placeholders are replaced verbatim with str.replace (the JSON braces in the templates are text):
+#   {shape}          the target's shape word (box, cylinder, sphere, capsule, ellipsoid)
+#   {task_sentence}  the sentence of `task_sentences` for the episode's task type
+#   {goal}           the `trajectory_goals` entry of the task type
+#   {a_text} {b_text}  the two axis values of a counterfactual pair
+# Caps are max_output_tokens INCLUDING thoughts (ADR D-1 table): `cap_low` at thinking `low`,
+# `cap_high` in the ablation partitions with thinking `high` (and the code-execution ablation).
+version: 1
+prompt_version: erb-v1
+description: "ER-Sim-Bench prompt set erb-v1: ten prompt ids, documented prompts where they exist"
+
+system_instruction: "Be precise. Reply with ONLY the JSON."
+
+# Frame labels of the spatial items (one image each, ADR D-1 requests 1 to 5, 11 to 13).
+spatial_labels: [K0, K1, K2]
+
+# --- the combined temporal request (identical to audit.yaml `request`) -------------------------
+task_sentences:
+  pick_and_place: "The robot arm picks up the {shape} and places it at the target location on the table."
+  cluttered_pick: "The robot arm picks up the {shape} from among other objects without disturbing them and lifts it."
+  lift_and_hold_with_disturbance: "The robot arm lifts the {shape} and holds it steadily while it is disturbed."
+  bin_place: "The robot arm picks up the {shape} and places it into the bin."
+  shelf_place: "The robot arm picks up the {shape} and places it onto the shelf."
+  stack: "The robot arm picks up the {shape} and places it on top of the stack."
+  push_slide: "The robot arm pushes the {shape} along the table to the target position."
+default_sentence: "The robot arm manipulates the {shape} to complete the task."
+
+# ADR D-1 request 11: the trajectory item exists for these task types only (end target in the
+# sentence; cluttered_pick has no end target).
+trajectory_goals:
+  bin_place: "place it into the bin"
+  shelf_place: "place it onto the shelf"
+  stack: "place it on top of the stack"
+  cluttered_pick: "lift it without touching the other objects"
+
+# Two-view ablation (wrist plus third person): appended to the temporal / progress prompt.
+two_view_note: |
+  Every time step has two images: the label ending in T is the third-person camera and the label
+  ending in W is the wrist camera. Answer with the label of the time step without the letter, for
+  example F07.
+
+# Counterfactual axis values as shown to the model (ADR D-1 `erb-cf-v1`).
+axis_phrases:
+  surface_friction: "surface friction {value}"
+  object_mass_kg: "object mass {value} kg"
+  target_object: "target object {value}"
+  controller_style: "controller style {value}"
+
+prompts:
+  erb-point-named-v1:
+    answer_model: ERPointList
+    cap_low: 1024
+    cap_high: 8192
+    template: |
+      Point to the {shape}. The answer should follow the json format: [{"point": [y, x], "label": <label>}, ...]. The points are in [y, x] format normalized to 0-1000.
+  erb-point-all-v1:
+    answer_model: ERPointList
+    cap_low: 2048
+    cap_high: 8192
+    template: |
+      Point to no more than 10 items in the image. The label returned should be an identifying name for the object detected. The answer should follow the json format: [{"point": [y, x], "label": <label>}, ...]. The points are in [y, x] format normalized to 0-1000.
+  erb-boxes-v1:
+    answer_model: ERBoxList
+    cap_low: 2048
+    cap_high: 8192
+    template: |
+      Detect all objects in this image and return bounding boxes. Return at most 20 boxes. The answer should follow the json format: [{"box_2d": [ymin, xmin, ymax, xmax], "label": <label>}, ...]. The coordinates are normalized to 0-1000.
+  erb-count-v1:
+    answer_model: ERCount
+    cap_low: 2048
+    cap_high: 8192
+    template: |
+      Identify and count all objects on the table in this image. Do not count the robot, the table, the bin or the shelf. The answer should follow the json format: {"count": <integer>, "labels": [<name of each counted object>]}.
+  erb-contact-v1:
+    answer_model: ERPointList
+    cap_low: 1024
+    cap_high: 8192
+    template: |
+      Point to where the gripper touches the object. The answer should follow the json format: [{"point": [y, x], "label": <label>}]. The points are in [y, x] format normalized to 0-1000.
+  erb-traj-v1:
+    answer_model: ERTrajectory
+    cap_low: 3072
+    cap_high: 8192
+    template: |
+      Generate a 2D trajectory in the image for the robotic arm to pick up the {shape} and {goal}. Use at most 20 waypoints. The answer should follow the json format: [{"step": <waypoint number>, "point": [y, x], "action": <short action name>}, ...]. The points are in [y, x] format normalized to 0-1000.
+  erb-temporal-v1:
+    answer_model: ERTemporalAnswer
+    cap_low: 2048
+    cap_high: 8192
+    tag: all
+    template: |
+      The labelled images are frames of one robot episode in time order. Each label (F00, F01, ...)
+      is given immediately before its image.
+      Task: {task_sentence}
+      Answer with JSON containing completion_frame, failure_frame and outcome.
+      completion_frame: the label of the first frame that shows the task completed, or null if the task is never completed.
+      failure_frame: the label of the first frame that shows the failure (the object dropped or toppled, or the robot collided), or null if there is no failure.
+      outcome: one of success, object_dropped, object_toppled, collision, not_completed, unclear.
+      Use only the labels shown and never answer with seconds.
+  erb-progress-v1:
+    answer_model: ERProgressAnswer
+    cap_low: 1024
+    cap_high: 8192
+    template: |
+      The labelled images are frames of one robot episode in time order, from the start up to the last frame shown. Each label (F00, F01, ...) is given immediately before its image.
+      Task: {task_sentence}
+      How far has the task progressed at the LAST frame shown? Answer with JSON {"progress": <bucket>} where bucket is one of "0-20", "20-40", "40-60", "60-80", "80-100" (percent of the task completed).
+  erb-mp4-v1:
+    answer_model: ERMoment
+    cap_low: 1024
+    cap_high: 8192
+    tag: all
+    template: |
+      This video shows one robot episode. Task: {task_sentence}
+      At what time, in seconds from the start of the video, is the task completed? Answer with JSON {"completion_time_seconds": <number>}, or {"completion_time_seconds": null} if the task is never completed.
+  erb-cf-v1:
+    answer_model: ERCounterfactualAnswer
+    cap_low: 1024
+    cap_high: 8192
+    template: |
+      The labelled images A and B show the first frame of two attempts of the same robot task. The attempts differ only in one setting. A: {a_text}. B: {b_text}.
+      Task: {task_sentence}
+      Which of the two attempts fails? Answer with JSON {"choice": "A"} or {"choice": "B"}.

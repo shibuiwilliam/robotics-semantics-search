@@ -1,0 +1,134 @@
+# ER-Sim-Bench run configuration (ADR-0023 D-1, D-4, D-5 and Addendum 2026-12-19 A-1); loaded by
+# robosearch.pipeline.er_bench.load_bench_config (validated pydantic loader, unknown keys
+# rejected). The prompts live in prompts.yaml, the ground-truth definitions in gt.yaml, the scoring
+# in scoring.yaml; nothing numeric is repeated across them except where a test compares the two
+# (see the SHARED PARTITION note in prompts.yaml and the guard test of tests/unit/pipeline/
+# test_er_requests.py). A change of any value that enters the partition options (thinking level,
+# caps, keyframe rule, resolution, views, tools) is a new partition (D-5); a change of the sample,
+# the seeds or the quotas is a different benchmark and needs an ADR addendum (ER rule).
+version: 1
+description: "ER-Sim-Bench: 200 of the 600 rendered bench-diverse episodes, ten plus three requests each"
+
+corpus:
+  run_id: bench-diverse
+  rendered_only: true
+
+# ------------------------------------------------------------------------------------- sample
+# D-4: 200 episodes; quota per scenario 29 for the first (total mod n_scenarios) scenarios in name
+# order and 28 for the rest (4 x 29 + 3 x 28 = 200); within a scenario a greedy rare-value-first
+# rule: repeatedly take the candidate maximising sum over dimensions of 1 / (1 + n[dim = value]),
+# n counted over the episodes of THIS scenario picked so far; ties by a seeded draw. The pick order
+# is the scenario's rank order (the pilot uses its first picks). `outcome` is `success` or the
+# failure mode. `distractor_buckets` are inclusive ranges of n_distractors named by their label.
+sample:
+  size: 200
+  seed: 7001
+  tag: 1                                   # D-4 seed tags: 1 sample
+  dimensions: [shape, material, controller_style, robot, lighting_preset, distractor_bucket, outcome]
+  # The strata of the report that only the catalog knows (the scorer derives scenario, shape, robot
+  # and outcome from the ground truth itself, scoring.yaml strata.dimensions).
+  report_dimensions: [material, controller_style, lighting_preset]
+  distractor_buckets:
+    - {label: "0", low: 0, high: 0}
+    - {label: "2-3", low: 2, high: 3}
+    - {label: "4-5", low: 4, high: 5}
+  # catalog values that mean "no value" for a dimension; `none` is a value (D-4)
+  missing_value: none
+
+# D-4: pilot = 8 episodes, round robin over the scenarios in name order taking each scenario's
+# first-ranked episode (scenario 1 again, its second-ranked episode, for the eighth).
+pilot:
+  size: 8
+
+# D-4 seed tags used by this module (the others belong to the judge, the audit and the report).
+seeds:
+  base: 7001
+  ablation_permutation: 2                  # one seeded permutation of the sample; subset(n) = first n
+  counterfactual: 3                        # pair choice and A/B position
+
+# ----------------------------------------------------------------------------------- keyframes
+# kf2fps-v1 (D-1): tau_j = start + j / rate_hz, nearest STORED frame, ties to the lowest index.
+# K0 / K1 / K2 (A-1): K1 is the first stored frame at or after the earliest CONTACT_START.
+# `k1_rule` enters the partition's `keyframe_rule`: "<rule>+k1=<k1_rule>".
+keyframes:
+  camera: third_person_cam
+  wrist_camera: wrist_cam
+  rule: kf2fps-v1
+  rate_hz: 2.0
+  max_frames: 100                          # labels are F00 .. F99
+  k1_rule: first_at_or_after_contact_start
+  progress_cuts: 3                         # cut c has ceil(c * J / 3) frames (the cut frame is the last)
+
+# ------------------------------------------------------------------------------------ partition
+# The base partition (D-5). Everything here enters the options hash.
+partition:
+  thinking_level: low
+  resolution: [320, 240]                   # (width, height); a stored frame of another size is refused
+  views: [third_person_cam]
+  tools: []
+  cap_set: low                             # prompts.yaml cap_low for every prompt id
+
+# ----------------------------------------------------------------------------- counterfactuals
+# D-1 `erb-cf-v1`: one pair per family of the four sweep axes whose members differ in outcome; the
+# two members with different outcome and the widest member gap (ties: lowest index); at most
+# max_pairs_per_axis per axis (seeded draw); twins (robot_model axis) are excluded. `prior` is the
+# monotone prior used for context only (D-4): the member that the prior says fails.
+counterfactual:
+  axes: [surface_friction, object_mass_kg, target_object, controller_style]
+  max_pairs_per_axis: 20
+  prior:
+    surface_friction: lower_value_fails
+    object_mass_kg: higher_value_fails
+
+# ------------------------------------------------------------------------------------ ablations
+# D-1 ablation table. Each ablation is its own partition (D-5) except `repeatability`, which adds
+# `#r<k>` items (the cache key carries `repeat`) to the base partition. `subset`: the first n
+# episodes of the seeded permutation (nested). `items`: item ids `<prompt id>/<tag>` to send (an
+# eligibility rule of D-1 still applies to the conditional ones). `overrides` replace the base
+# partition values. `local_baseline` is not a partition override: the same request list is run by an
+# `er_baseline` reasoner (a different provider and model identity), every request except erb-mp4-v1.
+ablations:
+  repeatability:
+    subset: 25
+    items: [erb-temporal-v1/all, erb-point-all-v1/K1]
+    repeats: [2, 3]
+    overrides: {}
+  thinking_high:
+    subset: 50
+    items: [erb-point-all-v1/K1, erb-boxes-v1/K1, erb-temporal-v1/all, erb-progress-v1/c3, erb-count-v1/K0]
+    overrides: {thinking_level: high, cap_set: high}
+  resolution_640:
+    subset: 50
+    items: [erb-point-named-v1/K1, erb-point-all-v1/K1, erb-boxes-v1/K1]
+    overrides: {resolution: [640, 480]}
+  code_execution:
+    subset_rule: fewest_visible_px_at_k1    # the n episodes of the sample with the smallest K1 target
+    subset: 30
+    min_visible_px_floor: true              # only targets with at least min_visible_px pixels
+    items: [erb-point-named-v1/K1]
+    overrides: {tools: [code_execution], cap_set: high}
+  two_view:
+    subset: 50
+    items: [erb-temporal-v1/all]
+    overrides: {views: [third_person_cam, wrist_cam]}
+  local_baseline:
+    subset: 200
+    exclude_prompts: [erb-mp4-v1]
+    overrides: {}
+
+# ------------------------------------------------------------------------------------- run
+run:
+  timeout_sec: 120.0                       # per attempt (D-1)
+  max_retries: 2                           # schema retries per request, each attempt paid (D-6)
+
+# Dry run: the OUTPUT estimate per request. D-1 assumed 300 to 800 tokens including thoughts at
+# `low` (ENHANCEMENT.md appendix A) and took the middle, 550. P7-A5 replaces it with the measured
+# usage: the 2026-12-20 pilot billed a mean of 295.5 output tokens per call including thought
+# tokens (data/reports/p7/pilot/numbers.json), so the estimate is 300. The cap (cap_low) is the
+# ceiling that a reservation uses; both numbers are printed.
+dry_run:
+  expected_output_tokens: 300
+
+# Batch (D-6): requests per submit call are planned by gemini_batch (chunking is its business).
+batch:
+  enabled: true

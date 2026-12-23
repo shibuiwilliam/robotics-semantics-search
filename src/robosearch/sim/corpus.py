@@ -27,11 +27,28 @@ resumed part).
 ``corpus_fingerprint`` is the identity of what a build produced: a sha256 over the catalog rows
 of the run (sorted by ``episode_id``, every lake URI rewritten to a lake-relative path, backlog
 B-12: the raw ``file://`` URIs embed the data-dir location) and over the sha256 of every file of
-every episode, in sorted relative-path order. The same recipe rebuilt into a fresh data dir on
+every episode, in sorted relative-path order. The two top-level entries of an episode directory
+named in ``DERIVED_EPISODE_DIRS`` (``er``, ``er_frames``: Phase 7 embodied-reasoning records and
+keyframe sets, ADR-0023 D-5) are derived data rebuildable from the lake and are neither hashed nor
+counted, so writing them never changes the fingerprint of a legacy corpus (a same-named entry
+deeper in the tree still counts). The same recipe rebuilt into a fresh data dir on
 the same platform yields the same fingerprint. Fingerprinting and byte accounting read the lake
 through the local filesystem, so building, fingerprinting and reporting a corpus need a
 ``file://`` lake (the default, or ``ROBOSEARCH_LAKE_URI``): a remote lake is refused before
 anything is read or written (ADR-0015), never replaced by the local one.
+
+Staged builds (``build_corpus_stage``; ``robosearch corpus build --stage pass1|pass2|all``). A
+corpus whose ``pass1`` section has ``er_plan`` (ER-planned rollouts, ADR-0023 A-22) is not built by
+``build_corpus``: a slot only becomes an episode when the plan stage wrote an accepted plan record
+for it, so Pass 1 produces fewer episodes than slots and the plain build would call that
+incomplete. ``build_corpus`` refuses such a corpus and points at the stages. Pass 0 and the plan
+stage (``er plan run``, paid) come first; ``stage="pass1"`` then scans the plan records of every
+slot (accepted / rejected / missing), refuses an incomplete plan stage or an accepted slot without
+a fresh Pass 0 frame, runs Pass 1 (slots without an accepted plan produce no episode) and checks
+that exactly the accepted slots became episodes; ``stage="pass2"`` renders the episodes that exist
+(the render budget of a fraction selection is taken on them, as Pass 2 itself does); ``"all"`` is
+both. Identity, ``config_sha256`` and run ids come from the corpus file exactly as for every
+other corpus, and a finished staged build writes the same ``corpora/<name>.json`` manifest.
 """
 
 from __future__ import annotations
@@ -43,6 +60,8 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
@@ -50,12 +69,24 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from robosearch.schemas.episode import EpisodeRecord, FailureMode, Sha256Hex
+from robosearch.schemas.er import ERPlanRecord
 from robosearch.schemas.uri import is_local, local_path_from_uri, uri_from_local_path
 from robosearch.settings import Settings, get_settings
-from robosearch.sim.pass1_physics import Pass1Config, Pass1Progress, Pass1Summary, run_pass1
+from robosearch.sim._pass0.facts import slot_key_sha256
+from robosearch.sim._pass1.er_plan import ambiguous_partitions, resolve_job_plan
+from robosearch.sim.pass0 import pass0_done
+from robosearch.sim.pass1_physics import (
+    EpisodeJob,
+    Pass1Config,
+    Pass1Progress,
+    Pass1Summary,
+    episode_jobs,
+    run_pass1,
+)
 from robosearch.sim.pass2_render import Pass2Config, Pass2Summary, run_pass2
 from robosearch.sim.robot_descriptor import repo_root
 from robosearch.storage.catalog import Catalog
+from robosearch.storage.er_store import list_er_plan_partitions, read_er_plan_record
 from robosearch.storage.lake_paths import LakePaths
 from robosearch.storage.uri import write_bytes
 
@@ -63,11 +94,16 @@ __all__ = [
     "BALANCE_MIN_MODE_FRACTION",
     "BALANCE_SUCCESS_RANGE",
     "CORPUS_CONFIG_DIR",
+    "DEFAULT_ER_PLAN_TARGET_ACCEPTED",
+    "DERIVED_EPISODE_DIRS",
     "CorpusConfig",
     "CorpusError",
     "CorpusMismatchError",
     "CorpusReport",
+    "CorpusStage",
+    "CorpusStageReport",
     "build_corpus",
+    "build_corpus_stage",
     "check_balance",
     "corpus_fingerprint",
     "corpus_manifest_path",
@@ -88,6 +124,14 @@ _NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _RESERVED_NAMES: Final[frozenset[str]] = frozenset({"latest"})  # alias of the run manifest
 _TEMP_FILE: Final[re.Pattern[str]] = re.compile(r"^\.[0-9a-f]{8}\.tmp$")  # storage.uri atomic temp
 _IGNORED_FILES: Final[frozenset[str]] = frozenset({".DS_Store"})
+DERIVED_EPISODE_DIRS: Final[frozenset[str]] = frozenset({"er", "er_frames"})
+"""Top-level entries of an episode directory that are derived Phase 7 data (ER records and keyframe
+sets): excluded from the corpus fingerprint and from the byte accounting, at the top level only."""
+DEFAULT_ER_PLAN_TARGET_ACCEPTED: Final[int] = 300
+"""Accepted plans at which the plan stage stops (ADR-0023 A-22, ``plan.yaml``
+``selection.target_accepted``): the slots after the last visited one then legitimately have no plan
+record. A staged Pass 1 accepts such a missing tail only when at least this many plans are
+accepted (pass ``target_accepted`` when ``er plan run --target-accepted`` was overridden)."""
 _FINGERPRINT_VERSION: Final[str] = "robosearch-corpus-fingerprint-v1"
 _HASH_CHUNK: Final[int] = 1 << 20
 _MAX_HASH_THREADS: Final[int] = 8
@@ -130,14 +174,17 @@ class CorpusConfig(BaseModel):
     def _valid_name(cls, value: str) -> str:
         return _check_name(value)
 
-    def render_budget(self) -> int:
+    def render_budget(self, n_episodes: int | None = None) -> int:
         """Nominal number of rendered episodes: ``render_count`` or ``floor(fraction * n + 0.5)``
-        (the Pass 2 selection rule, before it clamps to the non-divergent episodes)."""
+        (the Pass 2 selection rule, before it clamps to the non-divergent episodes). ``n`` is
+        ``pass1.n_episodes`` unless the episodes that exist are fewer (ER-planned corpora, where
+        only the slots with an accepted plan became episodes)."""
         sel = self.pass2.selection
         if sel.render_count is not None:
             return sel.render_count
         assert sel.render_fraction is not None  # validated: exactly one of the two is set
-        return math.floor(sel.render_fraction * self.pass1.n_episodes + 0.5)
+        n = self.pass1.n_episodes if n_episodes is None else n_episodes
+        return math.floor(sel.render_fraction * n + 0.5)
 
     def identity(self) -> dict[str, JsonValue]:
         """What the corpus *is* (not how fast it is built): hashed into ``config_sha256``.
@@ -290,21 +337,33 @@ def _write_manifest(path: Path, config_sha256: str, report: CorpusReport) -> Non
 
 
 # ----------------------------------------------------------------------- lake file walking
-def _episode_files(episode_dir: Path) -> list[Path]:
-    """Every regular file below ``episode_dir`` (sorted by relative path), temp entries excluded.
+def _walk_files(root_dir: Path, skip_top: frozenset[str]) -> list[Path]:
+    """Every regular file below ``root_dir`` sorted by relative path, temp entries excluded.
 
     Leftover ``.<8 hex>.tmp`` files **and directories** of killed workers are skipped (a temp
-    directory is not descended into), so a resumed build fingerprints like a clean one.
+    directory is not descended into), so a resumed build fingerprints like a clean one. Entries of
+    ``root_dir`` itself named in ``skip_top`` are skipped (not at deeper levels).
     """
     files: list[Path] = []
-    for root, dirs, names in os.walk(episode_dir):
-        dirs[:] = sorted(d for d in dirs if not _TEMP_FILE.fullmatch(d))
+    for root, dirs, names in os.walk(root_dir):
+        at_top = Path(root) == root_dir
+        dirs[:] = sorted(
+            d for d in dirs if not _TEMP_FILE.fullmatch(d) and not (at_top and d in skip_top)
+        )
         for name in names:
             if _TEMP_FILE.fullmatch(name) or name in _IGNORED_FILES:
                 continue
+            if at_top and name in skip_top:
+                continue
             files.append(Path(root) / name)
-    files.sort(key=lambda p: p.relative_to(episode_dir).as_posix())
+    files.sort(key=lambda p: p.relative_to(root_dir).as_posix())
     return files
+
+
+def _episode_files(episode_dir: Path) -> list[Path]:
+    """Every fingerprinted file of an episode: the whole tree minus temp entries and the top-level
+    ``DERIVED_EPISODE_DIRS``."""
+    return _walk_files(episode_dir, DERIVED_EPISODE_DIRS)
 
 
 def _file_sha256(path: Path) -> str:
@@ -383,7 +442,7 @@ def corpus_fingerprint(name: str, settings: Settings | None = None) -> str:
 def _tree_bytes(path: Path) -> int:
     if path.is_file():
         return path.stat().st_size
-    return sum(f.stat().st_size for f in _episode_files(path))
+    return sum(f.stat().st_size for f in _walk_files(path, frozenset()))
 
 
 def _episode_bytes(paths: LakePaths, episode_id: str) -> dict[str, int]:
@@ -392,7 +451,11 @@ def _episode_bytes(paths: LakePaths, episode_id: str) -> dict[str, int]:
     if not base.is_dir():
         raise CorpusError(f"episode files missing in the lake: {episode_id}")
     for entry in sorted(base.iterdir()):
-        if _TEMP_FILE.fullmatch(entry.name) or entry.name in _IGNORED_FILES:
+        if (
+            _TEMP_FILE.fullmatch(entry.name)
+            or entry.name in _IGNORED_FILES
+            or entry.name in DERIVED_EPISODE_DIRS
+        ):
             continue
         nbytes = _tree_bytes(entry)
         sizes["total"] += nbytes
@@ -464,21 +527,25 @@ def _stored_report_still_holds(cfg: CorpusConfig, settings: Settings, report: Co
     )
 
 
-def _check_pass1(cfg: CorpusConfig, summary: Pass1Summary) -> None:
+def _check_pass1(cfg: CorpusConfig, summary: Pass1Summary, expected: int | None = None) -> None:
+    """``expected`` episodes (default ``pass1.n_episodes``): fewer for an ER-planned corpus."""
+    want = cfg.pass1.n_episodes if expected is None else expected
     problems: list[str] = []
     if summary.failed_shards:
         problems.append(f"failed shards {summary.failed_shards}")
     if summary.skipped_shards:
         problems.append(f"shards claimed by another process {summary.skipped_shards}")
-    if summary.episodes_done != cfg.pass1.n_episodes:
-        problems.append(f"{summary.episodes_done}/{cfg.pass1.n_episodes} episodes done")
+    if summary.episodes_done != want:
+        problems.append(f"{summary.episodes_done}/{want} episodes done")
     if problems:
         raise CorpusError(
             f"Pass 1 of corpus {cfg.name!r} is incomplete ({'; '.join(problems)}); re-run to resume"
         )
 
 
-def _check_pass2(cfg: CorpusConfig, summary: Pass2Summary, settings: Settings) -> None:
+def _check_pass2(
+    cfg: CorpusConfig, summary: Pass2Summary, settings: Settings, budget: int | None = None
+) -> None:
     problems: list[str] = []
     if summary.failed:
         problems.append(f"{len(summary.failed)} episodes failed to render")
@@ -489,7 +556,7 @@ def _check_pass2(cfg: CorpusConfig, summary: Pass2Summary, settings: Settings) -
     catalog = Catalog(LakePaths.from_settings(settings))
     records = catalog.query_episodes(run_id=cfg.name)
     eligible = sum(1 for r in records if r.failure_mode is not FailureMode.divergence)
-    expected = min(cfg.render_budget(), eligible)
+    expected = min(cfg.render_budget() if budget is None else budget, eligible)
     got = catalog.count_episodes(run_id=cfg.name, rendered=True)
     if got != expected:
         problems.append(f"{got} episodes rendered, expected {expected}")
@@ -520,6 +587,13 @@ def build_corpus(
     cfg = load_corpus_config(name_or_path)
     cfg_settings = get_settings() if settings is None else settings
     _require_local_lake(cfg_settings)
+    if cfg.pass1.er_plan is not None:
+        raise CorpusError(
+            f"corpus {cfg.name!r} is ER-planned (pass1.er_plan): it is built in stages, not end "
+            "to end. Run Pass 0 and the plan stage first (robosearch er plan run), then "
+            f"`robosearch corpus build {cfg.name} --stage pass1`, `--stage pass2` (or `--stage "
+            "all` for both)"
+        )
     say: Callable[[str], None] = progress if progress is not None else (lambda _message: None)
     config_sha = cfg.config_sha256()
     manifest_path = corpus_manifest_path(cfg.name, cfg_settings)
@@ -559,3 +633,358 @@ def build_corpus(
     _write_manifest(manifest_path, config_sha, report)
     say(f"{cfg.name}: fingerprint {report.fingerprint[:16]}")
     return report
+
+
+# ------------------------------------------------------------------------------ staged build
+class CorpusStage(StrEnum):
+    """What ``build_corpus_stage`` runs: Pass 1, Pass 2 (on the episodes that exist) or both."""
+
+    pass1 = "pass1"
+    pass2 = "pass2"
+    all = "all"
+
+
+class CorpusStageReport(BaseModel):
+    """Outcome of a staged build (frozen; printed by ``robosearch corpus build --stage``).
+
+    ``n_candidate_slots`` is ``pass1.n_episodes``; ``n_planned`` the slots with an accepted plan
+    (every slot of a corpus without ``er_plan``); ``n_rejected`` the slots whose plan record is a
+    rejection and ``n_unvisited`` the slots after the last planned one (the plan stage stopped at
+    its target); ``n_no_plan = n_rejected + n_unvisited`` the slots that produce no episode;
+    ``n_executed`` the episodes in the catalog for this run; ``planned_by_scenario`` the accepted
+    plans per scenario (``task_type``; empty for a corpus without ``er_plan``). ``report`` (the
+    corpus report with the fingerprint) is set once Pass 2 finished. Wall times are those of this
+    call.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    stage: CorpusStage
+    config_sha256: Sha256Hex
+    er_planned: bool
+    n_candidate_slots: int = Field(ge=0)
+    n_planned: int = Field(ge=0)
+    n_rejected: int = Field(ge=0)
+    n_unvisited: int = Field(ge=0)
+    n_executed: int = Field(ge=0)
+    n_no_plan: int = Field(ge=0)
+    rejected_by_reason: dict[str, int]
+    planned_by_scenario: dict[str, int]
+    n_rendered: int | None = Field(default=None, ge=0)
+    pass1_wall_sec: float = Field(ge=0.0, allow_inf_nan=False)
+    pass2_wall_sec: float = Field(ge=0.0, allow_inf_nan=False)
+    report: CorpusReport | None = None
+
+
+@dataclass(frozen=True)
+class _PlanScan:
+    """Classification of every slot of an ER-planned corpus by its plan record.
+
+    ``orders`` are the visiting orders the plan stage may have used (ADR-0023 P7-RV3a A-30: the
+    scenario round robin, or plain slot order): slots are positions in ``jobs``.
+    """
+
+    jobs: tuple[EpisodeJob, ...]
+    accepted: tuple[int, ...]
+    rejected: tuple[int, ...]
+    missing: tuple[int, ...]  # no plan record in the lake
+    rejected_by_reason: dict[str, int]
+    orders: tuple[tuple[int, ...], ...]
+
+    @property
+    def gaps(self) -> tuple[int, ...]:
+        """Missing slots that precede a recorded one in the visiting order: slots the plan stage
+        skipped (no Pass 0 frame, a failed run). The order with the fewest gaps is used, so the
+        stage may have followed any of ``orders``; empty when the stage stopped cleanly."""
+        recorded = {*self.accepted, *self.rejected}
+        best: tuple[int, ...] | None = None
+        for order in self.orders:
+            last = max((pos for pos, slot in enumerate(order) if slot in recorded), default=-1)
+            found = tuple(slot for slot in order[: last + 1] if slot not in recorded)
+            if best is None or len(found) < len(best):
+                best = found
+        return tuple(sorted(best or ()))
+
+    @property
+    def n_unvisited(self) -> int:
+        """Missing slots after the last recorded one: the plan stage stopped before them."""
+        return len(self.missing) - len(self.gaps)
+
+    def accepted_by_scenario(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for pos in self.accepted:
+            task = str(self.jobs[pos].params["task_type"])
+            counts[task] = counts.get(task, 0) + 1
+        return dict(sorted(counts.items()))
+
+
+def _visit_orders(cfg: CorpusConfig, n_slots: int) -> tuple[tuple[int, ...], ...]:
+    """The scenario round robin (slot ``i`` of every ``scenario_mix`` block in turn: ``0, 100,
+    200, 300, 1, 101, ...`` for four blocks of 100) and plain slot order."""
+    sizes = [m.n_episodes for m in cfg.pass1.scenario_mix or ()]
+    if n_slots > sum(sizes):
+        sizes.append(n_slots - sum(sizes))  # family members, if any, follow the blocks
+    starts = [sum(sizes[:i]) for i in range(len(sizes))]
+    round_robin = tuple(
+        start + r
+        for r in range(max(sizes, default=0))
+        for start, size in zip(starts, sizes, strict=True)
+        if r < size
+    )
+    return (round_robin, tuple(range(n_slots)))
+
+
+def _slot_plan_record(cfg: CorpusConfig, paths: LakePaths, job: EpisodeJob) -> ERPlanRecord | None:
+    """The plan record of ``job`` (the partition of ``er_plan`` or the only one), else ``None``."""
+    source = cfg.pass1.er_plan
+    assert source is not None
+    partition = source.partition_id
+    if partition is None:
+        found = list_er_plan_partitions(paths, job.episode_id)
+        if not found:
+            return None
+        if len(found) > 1:
+            raise ambiguous_partitions(found)
+        partition = found[0]
+    return read_er_plan_record(paths, job.episode_id, partition)
+
+
+def _scan_plans(cfg: CorpusConfig, paths: LakePaths) -> _PlanScan:
+    """Read every slot's plan record: accepted, rejected (with its reason) or missing."""
+    jobs = tuple(episode_jobs(cfg.pass1))
+    accepted: list[int] = []
+    rejected: list[int] = []
+    missing: list[int] = []
+    reasons: dict[str, int] = {}
+    for pos, job in enumerate(jobs):
+        record = _slot_plan_record(cfg, paths, job)
+        if record is None:
+            missing.append(pos)
+        elif record.status == "accepted":
+            accepted.append(pos)
+        else:
+            rejected.append(pos)
+            reason = "unknown" if record.reject_reason is None else str(record.reject_reason.value)
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return _PlanScan(
+        jobs=jobs,
+        accepted=tuple(accepted),
+        rejected=tuple(rejected),
+        missing=tuple(missing),
+        rejected_by_reason=dict(sorted(reasons.items())),
+        orders=_visit_orders(cfg, len(jobs)),
+    )
+
+
+def _slots_text(positions: tuple[int, ...], limit: int = 8) -> str:
+    shown = ", ".join(str(i) for i in positions[:limit])
+    return f"[{shown}{', ...' if len(positions) > limit else ''}]"
+
+
+def _require_ready_for_pass1(
+    cfg: CorpusConfig, paths: LakePaths, scan: _PlanScan, target_accepted: int
+) -> None:
+    """Refuse a Pass 1 whose inputs are not all there (before any worker starts).
+
+    The plan stage visits the slots in its visiting order (scenario round robin by default) and
+    stops at ``target_accepted`` accepted plans, so the slots it never reached may lack a record
+    once that many are accepted (or when nothing is missing); a slot with no plan record BEFORE
+    the last recorded one in that order was skipped (no Pass 0 frame, a failed run) and an
+    incomplete tail below the target means the stage was interrupted: both refuse, since a shard
+    is marked done even for slots without a plan and a plan that arrives later would never run.
+    Then every accepted plan is verified (digest and slot binding, by ``resolve_job_plan``, as
+    Pass 1 does) and must have a fresh Pass 0 frame.
+    """
+    n_acc, n_rej, n_missing = len(scan.accepted), len(scan.rejected), len(scan.missing)
+    counts = (
+        f"{n_acc} accepted, {n_rej} rejected, {n_missing} without a plan record "
+        f"of {len(scan.jobs)} slots"
+    )
+    how = (
+        "run Pass 0 and the plan stage first (robosearch er plan run, resumable) and "
+        "re-run `--stage pass1` (a plan that arrives after Pass 1 never runs: shards are done)"
+    )
+    if scan.gaps:
+        raise CorpusError(
+            f"the plan stage of corpus {cfg.name!r} is incomplete ({counts}): slots "
+            f"{_slots_text(scan.gaps)} have neither a plan record nor a recorded rejection; {how}"
+        )
+    if scan.missing and n_acc < target_accepted:
+        raise CorpusError(
+            f"the plan stage of corpus {cfg.name!r} is incomplete ({counts}): it stops at "
+            f"{target_accepted} accepted plans or when every slot is visited; {how}"
+        )
+    identity = cfg.pass1.identity()
+    stale: list[int] = []
+    for pos in scan.accepted:
+        job = scan.jobs[pos]
+        resolve_job_plan(job, cfg.pass1, paths)  # recomputes the digest, refuses a mismatch
+        key = slot_key_sha256(
+            config_identity=dict[str, Any](identity),
+            episode_id=job.episode_id,
+            seed=job.seed,
+            params=dict(job.params),
+        )
+        if not pass0_done(paths, job, slot_key=key):
+            stale.append(pos)
+    if stale:
+        raise CorpusError(
+            f"{len(stale)} accepted slot(s) of corpus {cfg.name!r} have no fresh Pass 0 frame "
+            f"(slots {_slots_text(tuple(stale))}); re-run Pass 0 (robosearch er plan run)"
+        )
+
+
+def _staged_report_still_holds(
+    cfg: CorpusConfig, settings: Settings, report: CorpusReport, expected: int
+) -> bool:
+    catalog = Catalog(LakePaths.from_settings(settings))
+    return (
+        report.n_episodes == expected
+        and catalog.count_episodes(run_id=cfg.name) == expected
+        and catalog.count_episodes(run_id=cfg.name, rendered=True) == report.n_rendered
+    )
+
+
+def build_corpus_stage(
+    name_or_path: str | Path,
+    *,
+    stage: CorpusStage | str,
+    settings: Settings | None = None,
+    progress: Callable[[str], None] | None = None,
+    target_accepted: int | None = None,
+) -> CorpusStageReport:
+    """Run one stage of a corpus build: Pass 1, Pass 2 or both (see the module docs).
+
+    For a corpus with ``pass1.er_plan`` Pass 1 needs the plan stage first: every slot the stage
+    visited (scenario round robin or slot order) must have a plan record (accepted or a recorded
+    rejection), the stage stops at ``target_accepted`` accepted plans (default
+    :data:`DEFAULT_ER_PLAN_TARGET_ACCEPTED`) and may leave later slots unvisited, and every
+    accepted slot needs a fresh Pass 0 frame, else :class:`CorpusError` before anything runs. Slots
+    without an accepted plan produce no episode (reported as ``n_no_plan``); Pass 1 must produce
+    exactly the accepted slots. Pass 2 needs those episodes in the catalog and renders them with
+    the corpus's ``pass2`` section. For any other corpus the stages are the two halves of
+    :func:`build_corpus` (Pass 1 must produce every slot). Both Pass stages resume per shard / per
+    episode, so a resumed call repeats no finished work; a finished ``pass2`` / ``all`` writes the
+    ``corpora/<name>.json`` manifest and a repeated call returns the stored report. Callers need a
+    ``__main__`` guard and hold the heavy lock.
+
+    Raises:
+        CorpusMismatchError: the manifest belongs to another configuration of the same name.
+        CorpusError: the plan stage is incomplete, Pass 1 produced something else than the
+            accepted slots, Pass 2 has no complete Pass 1 behind it, a stage did not finish, or
+            the lake is remote.
+        ValueError: ``target_accepted`` below 1.
+    """
+    which = CorpusStage(stage)
+    target = DEFAULT_ER_PLAN_TARGET_ACCEPTED if target_accepted is None else target_accepted
+    if target < 1:
+        raise ValueError("target_accepted must be >= 1")
+    cfg = load_corpus_config(name_or_path)
+    cfg_settings = get_settings() if settings is None else settings
+    _require_local_lake(cfg_settings)
+    say: Callable[[str], None] = progress if progress is not None else (lambda _message: None)
+    config_sha = cfg.config_sha256()
+    manifest_path = corpus_manifest_path(cfg.name, cfg_settings)
+    stored = _read_manifest(manifest_path)
+    if stored is not None and stored[0] != config_sha:
+        raise CorpusMismatchError(
+            f"corpus {cfg.name!r} was built from a different configuration "
+            f"({stored[0][:12]} != {config_sha[:12]}); use another data dir or name"
+        )
+    paths = LakePaths.from_settings(cfg_settings)
+    catalog = Catalog(paths)
+    n_slots = cfg.pass1.n_episodes
+    er_planned = cfg.pass1.er_plan is not None
+    scan = _scan_plans(cfg, paths) if er_planned else None
+    n_planned = n_slots if scan is None else len(scan.accepted)
+    n_rejected = 0 if scan is None else len(scan.rejected)
+    n_unvisited = 0 if scan is None else scan.n_unvisited
+    reasons = {} if scan is None else dict(scan.rejected_by_reason)
+    by_scenario = {} if scan is None else scan.accepted_by_scenario()
+    if scan is not None:
+        say(
+            f"{cfg.name}: {n_slots} candidate slots, {n_planned} planned, {n_rejected} rejected, "
+            f"{len(scan.missing)} without a plan record"
+        )
+
+    def stage_report(
+        *,
+        executed: int,
+        wall1: float = 0.0,
+        wall2: float = 0.0,
+        rendered: int | None = None,
+        report: CorpusReport | None = None,
+    ) -> CorpusStageReport:
+        return CorpusStageReport(
+            name=cfg.name,
+            stage=which,
+            config_sha256=config_sha,
+            er_planned=er_planned,
+            n_candidate_slots=n_slots,
+            n_planned=n_planned,
+            n_rejected=n_rejected,
+            n_unvisited=n_unvisited,
+            n_executed=executed,
+            n_no_plan=n_slots - n_planned,
+            rejected_by_reason=reasons,
+            planned_by_scenario=by_scenario,
+            n_rendered=rendered,
+            pass1_wall_sec=wall1,
+            pass2_wall_sec=wall2,
+            report=report,
+        )
+
+    if which is not CorpusStage.pass1 and stored is not None:
+        if _staged_report_still_holds(cfg, cfg_settings, stored[1], n_planned):
+            say(f"{cfg.name}: already built, nothing to do")
+            return stage_report(
+                executed=stored[1].n_episodes, rendered=stored[1].n_rendered, report=stored[1]
+            )
+        say(f"{cfg.name}: manifest does not match the catalog, resuming")
+
+    wall1 = 0.0
+    if which is not CorpusStage.pass2:
+        if scan is not None:
+            _require_ready_for_pass1(cfg, paths, scan, target)
+
+        def on_pass1(p: Pass1Progress) -> None:
+            say(f"pass1 {cfg.name}: {p.episodes_done} episodes received ({p.shards_done} shards)")
+
+        say(f"pass1 {cfg.name}: {n_planned} of {n_slots} slots, seed {cfg.pass1.run_seed}")
+        summary1 = run_pass1(cfg.pass1, run_id=cfg.name, settings=cfg_settings, progress=on_pass1)
+        try:
+            _check_pass1(cfg, summary1, expected=n_planned)
+        except CorpusError as exc:
+            if er_planned and not (summary1.failed_shards or summary1.skipped_shards):
+                raise CorpusError(
+                    f"{exc}; if plan records were added or removed after Pass 1 ran, its shards "
+                    "stay done: use a new data dir or corpus name"
+                ) from None
+            raise
+        wall1 = summary1.wall_sec
+        say(f"pass1 {cfg.name}: done in {wall1:.1f} s")
+        if which is CorpusStage.pass1:
+            return stage_report(executed=catalog.count_episodes(run_id=cfg.name), wall1=wall1)
+
+    n_executed = catalog.count_episodes(run_id=cfg.name)
+    if n_executed != n_planned:
+        raise CorpusError(
+            f"Pass 1 of corpus {cfg.name!r} is incomplete ({n_executed} episodes in the catalog, "
+            f"{n_planned} expected); run `--stage pass1` first"
+        )
+    budget = cfg.render_budget(n_executed)
+    say(f"pass2 {cfg.name}: rendering {budget} episodes")
+    summary2 = run_pass2(cfg.pass2, run_id=cfg.name, settings=cfg_settings)
+    _check_pass2(cfg, summary2, cfg_settings, budget=budget)
+    say(f"pass2 {cfg.name}: done in {summary2.wall_sec:.1f} s")
+    report = _make_report(cfg, cfg_settings, pass1_wall_sec=wall1, pass2_wall_sec=summary2.wall_sec)
+    _write_manifest(manifest_path, config_sha, report)
+    say(f"{cfg.name}: fingerprint {report.fingerprint[:16]}")
+    return stage_report(
+        executed=n_executed,
+        wall1=wall1,
+        wall2=summary2.wall_sec,
+        rendered=report.n_rendered,
+        report=report,
+    )

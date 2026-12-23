@@ -49,7 +49,23 @@ from robosearch.providers.base import (
     StructuredResult,
     TSEmbedderSpec,
 )
-from robosearch.settings import ProvidersConfig, ProviderTaskConfig, Tier
+from robosearch.providers.mock_er import (
+    ERMockOracle,
+    MockEmbodiedReasoner,
+    MockERAgent,
+    MockERCaptioner,
+    MockERJudge,
+    NoiseSpec,
+    provider_error_class_extra,
+)
+from robosearch.providers.mock_policy import build_mock_policy_generator
+from robosearch.settings import (
+    ER_API_TASKS,
+    ER_LOCAL_TASKS,
+    ProvidersConfig,
+    ProviderTaskConfig,
+    Tier,
+)
 
 __all__ = [
     "MockCaptioner",
@@ -513,16 +529,71 @@ def _extra_int(extra: Mapping[str, object], key: str, default: int) -> int:
     return int(value)
 
 
-def build_mock_provider(task: str, cfg: ProviderTaskConfig) -> Provider:
+_ER_MOCK_TASKS: Final = frozenset((*ER_API_TASKS, *ER_LOCAL_TASKS))
+
+
+def _build_er_mock(
+    task: str, cfg: ProviderTaskConfig, oracle: ERMockOracle | None
+) -> MockEmbodiedReasoner:
+    """The ER mock of ``task``: ``er_judge`` is also a :class:`Judge`, ``er_annotate`` also a
+    :class:`Captioner`, ``er_agent`` also an :class:`ERAgentReasoner` (:class:`MockERAgent`;
+    extra keys ``max_attempts``, ``search_calls``, ``strict_signatures``, ``invalid_call_every``,
+    ``provider_error_every``, ``provider_error_class`` as in the factory); every one is an
+    :class:`EmbodiedReasoner`.
+
+    Optional ``extra`` keys: ``seed`` (int >= 0) and ``noise`` (a mapping of :class:`NoiseSpec`
+    fields). The ``oracle`` can only be injected in code (L3 or a test passes it in).
+    """
+    seed = _extra_int(cfg.extra, "seed", 0)
+    raw_noise = cfg.extra.get("noise")
+    if raw_noise is not None and not isinstance(raw_noise, Mapping):
+        raise ValueError(f"extra.noise must be a mapping of NoiseSpec fields, got {raw_noise!r}")
+    noise = None if raw_noise is None else NoiseSpec.model_validate(raw_noise)
+    if task == "er_judge":
+        return MockERJudge(oracle, noise=noise, seed=seed, task=task)
+    if task == "er_annotate":
+        return MockERCaptioner(oracle, noise=noise, seed=seed, task=task)
+    if task == "er_agent":  # also an ERAgentReasoner (agent_turn); same options as the factory
+        extra = cfg.extra
+        strict = extra.get("strict_signatures", False)
+        if not isinstance(strict, bool):
+            raise ValueError(f"extra.strict_signatures must be a bool, got {strict!r}")
+        return MockERAgent(
+            oracle,
+            noise=noise,
+            seed=seed,
+            task=task,
+            max_attempts=_extra_int(extra, "max_attempts", 2),
+            search_calls=_extra_int(extra, "search_calls", 2),
+            strict_signatures=strict,
+            invalid_call_every=_extra_int(extra, "invalid_call_every", 0),
+            provider_error_every=_extra_int(extra, "provider_error_every", 0),
+            provider_error_class=provider_error_class_extra(extra),
+        )
+    return MockEmbodiedReasoner(oracle, noise=noise, seed=seed, task=task)
+
+
+def build_mock_provider(
+    task: str, cfg: ProviderTaskConfig, *, oracle: ERMockOracle | None = None
+) -> Provider:
     """Build the mock provider for ``task`` from its config row (``cfg.tier`` must be ``mock``).
 
     The embedders need ``cfg.dims``. ``ts_embed`` also honours optional ``extra`` keys
-    ``window_len``, ``sample_rate_hz`` and ``channels`` (defaults 100, 50.0, 16).
+    ``window_len``, ``sample_rate_hz`` and ``channels`` (defaults 100, 50.0, 16). The six ER tasks
+    (``er_bench``, ``er_judge``, ``er_annotate``, ``media_query``, ``er_agent``, ``er_baseline``)
+    build the ER mock of ``providers/mock_er.py`` (extra keys ``seed`` and ``noise``); ``oracle``
+    (ground-truth answers injected by L3 or a test) is accepted for those tasks only. ``casp_gen``
+    builds the scripted ``MockPolicyGenerator`` (``providers/mock_policy.py``; extra keys ``mode``,
+    ``scripts``, ``default``).
     """
     if cfg.tier is not Tier.MOCK:
         raise ValueError(
             f"build_mock_provider requires tier 'mock', got {cfg.tier.value!r} for task {task!r}"
         )
+    if oracle is not None and task not in _ER_MOCK_TASKS:
+        raise ValueError(f"an oracle can only be injected into an ER task, not {task!r}")
+    if task in _ER_MOCK_TASKS:
+        return _build_er_mock(task, cfg, oracle)
     if task in ("text_embed", "video_embed", "ts_embed"):
         if cfg.dims is None:
             raise ValueError(f"{task}: the mock embedder requires dims")
@@ -543,6 +614,8 @@ def build_mock_provider(task: str, cfg: ProviderTaskConfig) -> Provider:
         return MockStructuredLLM(task=task)
     if task == "judge":
         return MockJudge(task=task)
+    if task == "casp_gen":
+        return build_mock_policy_generator(cfg, task=task)
     raise ValueError(f"unknown provider task {task!r}")
 
 

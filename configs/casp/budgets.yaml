@@ -1,0 +1,40 @@
+# CaSP budget profile (ADR-0024 D-5, task P8-E1). Validated as schemas.casp.Budget by
+# casp/registry.py (load_budgets); unknown keys are load errors.
+# The immutable Budget of a run is the default merged with at most the keys of a class override;
+# an override may only TIGHTEN the default (Budget.within). Changing any number here is a new
+# partition (ADR-0024 D-6).
+profile_version: casp-budgets-lite-1
+default:
+  wall_sec: 60                # one meter covers a whole task, repair rounds included
+  steps: 2000000              # equals lang.RunLimits.max_steps
+  calls:                      # primitive calls per cost class
+    free: 2000
+    cheap: 400
+    moderate: 1000              # one per episode whose event structure is read
+    expensive: 25
+  rows: 20000                 # rows materialised in total over the run (cumulative, not per set)
+  output_rows: 2000
+  output_bytes: 2000000
+  generation_attempts: 3      # 1 first attempt + 2 repair rounds (generator.yaml repair_rounds)
+  generated_tokens: 3072      # 3 attempts x max_new_tokens 1,024 (generator.yaml)
+
+# Per-class overrides T1..T8, derived from the task budgets of data/reports/p8/tasks
+# (exec_wall_sec, primitive_calls = P, a set-level call counts once; identical for all systems):
+#   wall_sec  = min(default, exec_wall_sec): the requests of 180 to 420 s exceed the default, so
+#               every class keeps the default 60 s (an override can only tighten).
+#   calls     = free: min(default, 4 x P) (row-level free calls such as one evidence per pair are
+#               cheap; a total of P is enforced by the harness against BudgetMeter.primitive_calls);
+#               cheap and expensive: min(default, P);
+#               moderate: every episode whose event structure is read (check with has_events,
+#               facts with events, segments_of) is ONE moderate call, so it is not bounded by P:
+#               T1 and T6 (event tasks) keep the default, the other classes read no structure
+#               and are tightened to 100.
+classes:
+  T1: {wall_sec: 60, calls: {free: 240, cheap: 60, moderate: 1000, expensive: 25}}    # P 60
+  T2: {wall_sec: 60, calls: {free: 120, cheap: 30, moderate: 100, expensive: 25}}     # P 30
+  T3: {wall_sec: 60, calls: {free: 160, cheap: 40, moderate: 100, expensive: 25}}     # P 40
+  T4: {wall_sec: 60, calls: {free: 320, cheap: 80, moderate: 100, expensive: 25}}     # P 80
+  T5: {wall_sec: 60, calls: {free: 240, cheap: 60, moderate: 100, expensive: 25}}     # P 60
+  T6: {wall_sec: 60, calls: {free: 600, cheap: 150, moderate: 1000, expensive: 25}}   # P 150
+  T7: {wall_sec: 60, calls: {free: 200, cheap: 50, moderate: 100, expensive: 25}}     # P 50
+  T8: {wall_sec: 60, calls: {free: 160, cheap: 40, moderate: 100, expensive: 25}}     # P 40

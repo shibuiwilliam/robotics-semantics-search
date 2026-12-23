@@ -75,6 +75,46 @@ Ledger format (``Settings.api_ledger_path``, JSON Lines, appended under ``<ledge
 Rows without ``type`` (written by the first version) count as ``usage``. The parsed ledger is
 kept as a running total keyed by (inode, size, offset), so a ``check`` reads only the bytes
 appended since the previous one.
+
+Batch reservations (ADR-0023 D-6, additive)
+-------------------------------------------
+A Batch API job lives 24 to 48 h and its submitting process exits after the submit, so the 15 min
+TTL and the owner-pid rule cannot protect it. A BATCH reservation (``acquire_batch_reservation``)
+is therefore different in four ways: its TTL is 72 h (``DEFAULT_BATCH_RESERVATION_TTL_SEC``: 48 h
+until ``EXPIRED`` plus 24 h to import); it counts whether or not its owner pid is alive; it is
+refused unless the allow flag is set and the task is a configured api task, with the same
+global-and-task budget test as any reservation, applied to the estimate ``sum(request
+estimate) x batch_factor``; and at most ONE batch reservation per task may be open (also when its
+72 h have run out unsettled: that case must be resolved with the user first).
+
+New rows (every key below is OPTIONAL for old rows; old rows parse unchanged)::
+
+    {"type":"reserve", ..., "kind":"batch", "created":<unix ts>}      # batch reservation
+    {"type":"bind","rid","job"[,"keys_sha256"]}                       # job id (+ keys digest)
+    {"type":"usage", ..., "batch":true, "job", "key"}                 # one answered request
+
+Lifecycle: ``acquire_batch_reservation`` -> (the caller creates the job) -> ``bind_batch`` ->
+polling -> ``charge_batch_usage`` (one usage row per answered request key, BEFORE the caller
+writes the response cache) -> ``settle_batch`` (a ``settle`` row). A job that ends ``FAILED``,
+``CANCELLED`` or ``EXPIRED`` imports whatever it returned and then settles (releases). A
+reservation bound to a job is settled only once the job was read as terminal
+(``job_terminal=True``) or explicitly forced (``force=True``): a running job is billable.
+The optional ``keys_sha256`` of the bind row is the digest of the request keys the job holds; a
+resume with another key set is refused before anything is downloaded. The import
+is IDEMPOTENT: a usage row with the same ``(job, key)`` is never written twice, so re-running it
+after a crash is safe. A batch usage row is charged ``max(reported, tokens x price x
+batch_factor)`` (the larger of the provider-reported and the estimated cost, rail 2; the factor,
+an optional field of ``configs/api_prices.yaml``, default 1.0, scales the token price only)
+and stays fail-closed. A batch reservation still unsettled after 72 h stops counting (its row
+has expired) but is REPORTED as ``reservation_expired_unsettled`` by ``list_batch_reservations``
+/ ``expired_unsettled_batches``; it is never freed silently earlier and a late
+``charge_batch_usage`` still records the real cost.
+
+Compatibility: a usage row of the batch path keeps every legacy key, so a reader that sums
+``cost_usd`` of ``usage`` rows and ignores unknown keys gets the same total. The only new ROW
+TYPE is ``bind``; the previous version of this reader treats an unknown type as corruption and
+stops all spending (fail closed, never a wrong total). This reader still rejects every other
+unknown type, an unknown ``kind`` and malformed new keys.
 """
 
 from __future__ import annotations
@@ -89,7 +129,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -110,8 +150,15 @@ from robosearch.schemas.errors import (
 from robosearch.settings import ProvidersConfig, Settings, Tier
 
 __all__ = [
+    "BATCH_KIND",
+    "DEFAULT_BATCH_RESERVATION_TTL_SEC",
+    "RESERVATION_EXPIRED_UNSETTLED",
     "ApiGuard",
     "ApiPricesError",
+    "BatchChargeResult",
+    "BatchReservationError",
+    "BatchReservationInfo",
+    "BatchUsageEntry",
     "CacheKeyParts",
     "DryRunEstimate",
     "DryRunReport",
@@ -125,6 +172,7 @@ __all__ = [
     "ResponseCache",
     "default_prices_path",
     "load_price_table",
+    "load_price_table_with_digest",
     "make_cache_key",
 ]
 
@@ -141,12 +189,21 @@ CONFIRM_CALLS: Final[int] = 1000
 
 DEFAULT_MIN_RESERVE_USD: Final[float] = 0.01
 DEFAULT_RESERVATION_TTL_SEC: Final[float] = 900.0
+DEFAULT_BATCH_RESERVATION_TTL_SEC: Final[float] = 72 * 3600.0
+"""ADR-0023 D-6: 48 h until a job is ``EXPIRED`` plus 24 h to import its results."""
+
+BATCH_KIND: Final[str] = "batch"
+RESERVATION_EXPIRED_UNSETTLED: Final[str] = "reservation_expired_unsettled"
 
 _KEY_LEN: Final[int] = 64
 
 
 class LedgerCorruptError(ProviderError):
     """The ledger holds a row that cannot be trusted; all spending stops (fail closed)."""
+
+
+class BatchReservationError(ProviderError):
+    """A batch reservation rule was violated (one per task, not held, not bound, dry run, ...)."""
 
 
 class PaidCallError(ProviderError):
@@ -163,11 +220,13 @@ class PaidCallError(ProviderError):
         self.usage: Usage = usage
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return (_rebuild_paid_call_error, (self.message, self.usage))
+        # Keep the concrete subclass (e.g. a provider's "incomplete" error) and any extra
+        # attributes: the state dict is restored after the rebuild.
+        return (_rebuild_paid_call_error, (type(self), self.message, self.usage), self.__dict__)
 
 
-def _rebuild_paid_call_error(message: str, usage: Usage) -> PaidCallError:
-    return PaidCallError(message, usage=usage)
+def _rebuild_paid_call_error(cls: type[PaidCallError], message: str, usage: Usage) -> PaidCallError:
+    return cls(message, usage=usage)
 
 
 # ----------------------------------------------------------------------------- price table
@@ -182,6 +241,9 @@ class ModelPrice(BaseModel):
 
     input_usd_per_mtok: FiniteFloat = Field(ge=0.0, strict=True)
     output_usd_per_mtok: FiniteFloat = Field(ge=0.0, strict=True)
+    batch_factor: FiniteFloat = Field(default=1.0, gt=0.0, le=1.0, strict=True)
+    """Multiplier of the standard price for Batch API usage (0 < factor <= 1; the user sets 0.5
+    for a documented 50 % discount). Without it a batch is charged at the standard price."""
 
 
 class PriceTable(BaseModel):
@@ -209,10 +271,23 @@ def default_prices_path() -> Path:
 
 def load_price_table(path: Path) -> PriceTable:
     """Parse and validate a price file; raise :class:`ApiPricesError` on any problem."""
+    return load_price_table_with_digest(path)[0]
+
+
+def load_price_table_with_digest(path: Path) -> tuple[PriceTable, str]:
+    """``(table, first 8 hex of the sha256 of the file bytes)`` from ONE read of ``path``.
+
+    The digest printed by a dry run is therefore always the digest of the table that priced it.
+    """
     try:
-        text = path.read_text(encoding="utf-8")
+        data = path.read_bytes()
     except OSError as exc:
         raise ApiPricesError(f"cannot read price table {path}: {exc}") from exc
+    digest8 = hashlib.sha256(data).hexdigest()[:8]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApiPricesError(f"{path} is not valid UTF-8: {exc}") from exc
     try:
         raw: object = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -220,7 +295,7 @@ def load_price_table(path: Path) -> PriceTable:
     if not isinstance(raw, dict):
         raise ApiPricesError(f"{path}: top level must be a mapping with a 'models' key")
     try:
-        return PriceTable.model_validate(raw)
+        return PriceTable.model_validate(raw), digest8
     except ValidationError as exc:
         details = "; ".join(
             f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
@@ -405,6 +480,10 @@ class _Held:
     host: str
     est_usd: float
     expires: float
+    kind: str = "interactive"
+    job: str | None = None
+    created: float | None = None
+    keys_sha256: str | None = None
 
 
 @dataclass(slots=True)
@@ -417,6 +496,8 @@ class _LedgerState:
     spent_all: _Sum = field(default_factory=_Sum)
     spent_task: dict[str, _Sum] = field(default_factory=dict[str, _Sum])
     held: dict[str, _Held] = field(default_factory=dict[str, _Held])
+    batch_charged: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
+    """``(job, key)`` of every batch usage row: the idempotency memory of the import."""
 
     def task_spent(self, task: str) -> float:
         total = self.spent_task.get(task)
@@ -449,8 +530,11 @@ def _apply_row(state: _LedgerState, raw: object, where: str) -> None:
             )
         if not isinstance(task, str):
             raise LedgerCorruptError(f"{where}: usage row has no task")
+        batch_key = _batch_usage_key(row, where)
         state.spent_all.add(cost)
         state.spent_task.setdefault(task, _Sum()).add(cost)
+        if batch_key is not None:
+            state.batch_charged.add(batch_key)
     elif kind == "reserve":
         rid, host, pid = row.get("rid"), row.get("host"), row.get("pid")
         est, expires = _finite_nonneg(row.get("est_usd")), row.get("expires")
@@ -465,9 +549,35 @@ def _apply_row(state: _LedgerState, raw: object, where: str) -> None:
             or not math.isfinite(float(cast("float", expires)))
         ):
             raise LedgerCorruptError(f"{where}: malformed reserve row")
+        held_kind, job, created = _reserve_extras(row, where)
         state.held[rid] = _Held(
-            rid, task, int(cast("int", pid)), host, est, float(cast("float", expires))
+            rid,
+            task,
+            int(cast("int", pid)),
+            host,
+            est,
+            float(cast("float", expires)),
+            kind=held_kind,
+            job=job,
+            created=created,
         )
+    elif kind == "bind":
+        rid, job = row.get("rid"), row.get("job")
+        if not isinstance(rid, str) or not rid or not isinstance(job, str) or not job:
+            raise LedgerCorruptError(f"{where}: malformed bind row")
+        digest = row.get("keys_sha256")
+        if digest is not None and (not isinstance(digest, str) or not digest):
+            raise LedgerCorruptError(f"{where}: malformed bind row (keys_sha256)")
+        held = state.held.get(rid)
+        if held is None:
+            return  # a reservation that was settled (or never seen): nothing to bind
+        if held.kind != BATCH_KIND:
+            raise LedgerCorruptError(f"{where}: bind row for a non-batch reservation")
+        if held.job is not None and held.job != job:
+            raise LedgerCorruptError(f"{where}: reservation {rid} is bound to two different jobs")
+        held.job = job
+        if isinstance(digest, str) and held.keys_sha256 is None:
+            held.keys_sha256 = digest
     elif kind == "settle":
         rid = row.get("rid")
         if not isinstance(rid, str) or not rid:
@@ -475,6 +585,34 @@ def _apply_row(state: _LedgerState, raw: object, where: str) -> None:
         state.held.pop(rid, None)
     else:
         raise LedgerCorruptError(f"{where}: unknown row type {kind!r}")
+
+
+def _batch_usage_key(row: Mapping[str, Any], where: str) -> tuple[str, str] | None:
+    """``(job, key)`` of a batch usage row, ``None`` for any other usage row (legacy rows too)."""
+    flag = row.get("batch")
+    if flag is None or flag is False:
+        return None
+    if flag is not True:
+        raise LedgerCorruptError(f"{where}: usage row has a non-boolean 'batch'")
+    job, key = row.get("job"), row.get("key")
+    if not isinstance(job, str) or not job or not isinstance(key, str) or not key:
+        raise LedgerCorruptError(f"{where}: batch usage row needs a job and a key")
+    return (job, key)
+
+
+def _reserve_extras(row: Mapping[str, Any], where: str) -> tuple[str, str | None, float | None]:
+    """The optional ``kind`` / ``job`` / ``created`` keys of a reserve row."""
+    raw_kind = row.get("kind")
+    if raw_kind is not None and raw_kind != BATCH_KIND:
+        raise LedgerCorruptError(f"{where}: unknown reservation kind {raw_kind!r}")
+    kind = BATCH_KIND if raw_kind == BATCH_KIND else "interactive"
+    job = row.get("job")
+    if job is not None and (kind != BATCH_KIND or not isinstance(job, str) or not job):
+        raise LedgerCorruptError(f"{where}: malformed 'job' on a reserve row")
+    created = row.get("created")
+    if created is not None and (not _is_number(created) or not math.isfinite(float(created))):
+        raise LedgerCorruptError(f"{where}: malformed 'created' on a reserve row")
+    return kind, job, None if created is None else float(created)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -493,12 +631,87 @@ def _pid_alive(pid: int) -> bool:
 
 @dataclass(slots=True)
 class Reservation:
-    """Token for one reservation (see the module docstring); pass it to ``record``/``release``."""
+    """Token for one reservation (see the module docstring); pass it to ``record``/``release``.
+
+    ``kind`` is ``"interactive"`` or ``"batch"`` (``job`` is the bound batch job id, if any).
+    """
 
     rid: str
     task: str
     estimated_usd: float
     settled: bool = False
+    kind: str = "interactive"
+    job: str | None = None
+    keys_sha256: str | None = None
+    """Digest of the request keys of the bound job (set by ``bind_batch``), if it was given."""
+
+
+@dataclass(frozen=True, slots=True)
+class BatchUsageEntry:
+    """Usage of ONE answered batch request (``key`` is its response-cache key)."""
+
+    key: str
+    input_tokens: int
+    output_tokens: int
+    reported_cost_usd: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.key, str) or not self.key:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("a batch usage entry needs a non-empty key")
+        for count in (self.input_tokens, self.output_tokens):
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise ValueError("batch usage tokens must be integers >= 0")
+        if _finite_nonneg(self.reported_cost_usd) is None:
+            raise ValueError("reported_cost_usd must be a finite number >= 0")
+
+
+@dataclass(frozen=True, slots=True)
+class BatchChargeResult:
+    """What :meth:`ApiGuard.charge_batch_usage` wrote: ``charged`` keys got a usage row now,
+    ``skipped`` keys already had one (idempotent re-run). ``over_budget`` is the cap error the
+    write caused, RETURNED (not raised) so that the caller can still cache the paid answers and
+    settle before raising it."""
+
+    charged: tuple[str, ...]
+    skipped: tuple[str, ...]
+    charged_usd: float
+    over_budget: BudgetExceededError | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchReservationInfo:
+    """One unsettled batch reservation, for ``er batch status`` (``job`` None = not bound yet)."""
+
+    rid: str
+    task: str
+    job: str | None
+    est_usd: float
+    created: float | None
+    expires: float
+    state: str  # "active" or "expired_unsettled"
+
+    @property
+    def expired_unsettled(self) -> bool:
+        return self.state == "expired_unsettled"
+
+    @property
+    def flag(self) -> str | None:
+        """``reservation_expired_unsettled`` once 72 h passed without a settle, else ``None``."""
+        return RESERVATION_EXPIRED_UNSETTLED if self.expired_unsettled else None
+
+
+def _split_uncharged(
+    state: _LedgerState, job: str, entries: Sequence[BatchUsageEntry]
+) -> tuple[list[BatchUsageEntry], list[str]]:
+    """``(entries without a usage row for (job, key), keys that already have one)``."""
+    new: list[BatchUsageEntry] = []
+    skipped: list[str] = []
+    for item in entries:
+        if (job, item.key) in state.batch_charged:
+            skipped.append(item.key)
+        else:
+            new.append(item)
+    return new, skipped
 
 
 def _last_newline_end(handle: Any, end: int) -> int:
@@ -562,18 +775,29 @@ class ApiGuard:
         dry_run: bool = False,
         min_reserve_usd: float = DEFAULT_MIN_RESERVE_USD,
         reservation_ttl_sec: float = DEFAULT_RESERVATION_TTL_SEC,
+        batch_reservation_ttl_sec: float | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         if not math.isfinite(min_reserve_usd) or min_reserve_usd < 0:
             raise ValueError("min_reserve_usd must be a finite number >= 0")
         if not math.isfinite(reservation_ttl_sec) or reservation_ttl_sec <= 0:
             raise ValueError("reservation_ttl_sec must be a finite number > 0")
+        batch_ttl = (
+            DEFAULT_BATCH_RESERVATION_TTL_SEC
+            if batch_reservation_ttl_sec is None
+            else batch_reservation_ttl_sec
+        )
+        if not math.isfinite(batch_ttl) or batch_ttl <= 0:
+            raise ValueError("batch_reservation_ttl_sec must be a finite number > 0")
         self._settings = settings
         self._providers = providers if providers is not None else settings.load_providers()
         self._prices_path = prices_path if prices_path is not None else default_prices_path()
-        self._prices: PriceTable | None = None
+        self._prices: tuple[PriceTable, str] | None = None  # (table, sha256[:8]) of ONE read
         self._dry_run = dry_run
         self._min_reserve = min_reserve_usd
         self._ttl = reservation_ttl_sec
+        self._batch_ttl = batch_ttl
+        self._clock = clock
         self._host = socket.gethostname()
         self._cache = ResponseCache(settings.api_cache_dir)
         self._lock = threading.Lock()  # guards _state / _by_key / _dry_entries
@@ -682,10 +906,12 @@ class ApiGuard:
     def _is_live(self, held: _Held, now: float) -> bool:
         if held.expires <= now:
             return False
+        if held.kind == BATCH_KIND:
+            return True  # F1: the submitting process exits while the job runs; only the TTL ends it
         return held.host != self._host or _pid_alive(held.pid)
 
     def _live(self, state: _LedgerState) -> list[_Held]:
-        now = time.time()
+        now = self._clock()
         return [h for h in state.held.values() if self._is_live(h, now)]
 
     def spent_usd(self, task: str | None = None) -> float:
@@ -708,11 +934,29 @@ class ApiGuard:
         global cap or the task cap, ``ProviderUnavailableError`` when the ledger is not
         appendable, ``LedgerCorruptError`` when it is not intact.
         """
+        return self._acquire(task, estimated_cost_usd, batch=False)
+
+    def acquire_batch_reservation(self, task: str, estimated_cost_usd: float) -> Reservation:
+        """Reserve the estimate of a whole Batch API job (ADR-0023 D-6); see the module docstring.
+
+        Same budget test as :meth:`acquire_reservation`, but the row is ``kind: batch`` with the
+        72 h TTL, is counted whatever its owner pid does, and at most one may be open per task
+        (``BatchReservationError``). Needs the allow flag and an api task like every paid call
+        (``ApiNotAllowedError``); refused in dry-run mode. ``estimated_cost_usd`` is
+        ``estimate_batch_cost(...)``: the sum of the request estimates times ``batch_factor``.
+        """
+        if self._dry_run:
+            raise BatchReservationError("dry run: a batch reservation is never taken")
+        self.require_allowed(task)
+        return self._acquire(task, estimated_cost_usd, batch=True)
+
+    def _acquire(self, task: str, estimated_cost_usd: float, *, batch: bool) -> Reservation:
         if not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0:
             raise ValueError("estimated_cost_usd must be a finite number >= 0")
         estimate = max(estimated_cost_usd, self._min_reserve)
         task_cap, global_cap = self._caps(task)
         rid = uuid.uuid4().hex
+        now = self._clock()
         row: JsonDict = {
             "type": "reserve",
             "rid": rid,
@@ -720,12 +964,17 @@ class ApiGuard:
             "pid": os.getpid(),
             "host": self._host,
             "est_usd": estimate,
-            "expires": time.time() + self._ttl,
+            "expires": now + (self._batch_ttl if batch else self._ttl),
         }
+        if batch:
+            row["kind"] = BATCH_KIND
+            row["created"] = now
         try:
             self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, self._file_lock():
                 state = self._refresh()
+                if batch:
+                    self._check_one_batch_per_task(state, task, now)
                 live = self._live(state)
                 spent_all = state.spent_all.value
                 spent_task = state.task_spent(task)
@@ -746,7 +995,25 @@ class ApiGuard:
                 _append(self.ledger_path, _encode([row]))
         except OSError as exc:
             raise self._unavailable(exc) from exc
-        return Reservation(rid=rid, task=task, estimated_usd=estimate)
+        return Reservation(
+            rid=rid, task=task, estimated_usd=estimate, kind=BATCH_KIND if batch else "interactive"
+        )
+
+    @staticmethod
+    def _check_one_batch_per_task(state: _LedgerState, task: str, now: float) -> None:
+        for held in state.held.values():
+            if held.kind != BATCH_KIND or held.task != task:
+                continue
+            if held.expires <= now:
+                raise BatchReservationError(
+                    f"{task}: {RESERVATION_EXPIRED_UNSETTLED} ({held.rid}, job {held.job!r}): "
+                    "the job may still have been billed; resolve it with the user, then settle it "
+                    "(er batch status) before reserving another batch for this task"
+                )
+            raise BatchReservationError(
+                f"{task}: already has an active batch reservation ({held.rid}, job "
+                f"{held.job!r}); wait for it to be imported or settled first"
+            )
 
     def release_reservation(self, token: Reservation) -> None:
         """Settle ``token`` without recording usage. Idempotent; best effort (never raises).
@@ -778,6 +1045,259 @@ class ApiGuard:
             yield token
         finally:
             self.release_reservation(token)
+
+    # ------------------------------------------------------------------ batch lifecycle
+    def bind_batch(self, token: Reservation, job: str, *, keys_sha256: str | None = None) -> None:
+        """Append the ``bind`` row ``{rid, job}`` (lifecycle step 3). Idempotent for the same job.
+
+        ``keys_sha256`` (optional) is stored in the row so that a later resume can verify it
+        rebuilds the SAME request set (``find_batch_reservation`` returns it on the token).
+
+        Raises ``BatchReservationError`` for a non-batch or no longer held reservation or one
+        that is already bound to ANOTHER job, ``ProviderUnavailableError`` if the ledger cannot
+        be appended (the reservation then stays held and is recovered from the run manifest).
+        """
+        if not isinstance(job, str) or not job.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("job must be a non-empty string")
+        if token.kind != BATCH_KIND:
+            raise BatchReservationError(f"reservation {token.rid} is not a batch reservation")
+        try:
+            with self._lock, self._file_lock():
+                held = self._held_batch(self._refresh(), token)
+                if held.job is None:
+                    row: JsonDict = {"type": "bind", "rid": token.rid, "job": job}
+                    if keys_sha256 is not None:
+                        row["keys_sha256"] = keys_sha256
+                    _append(self.ledger_path, _encode([row]))
+                    stored_digest = keys_sha256
+                elif held.job != job:
+                    raise BatchReservationError(
+                        f"reservation {token.rid} is already bound to {held.job!r}, not {job!r}"
+                    )
+                else:  # already bound to this job: the ledger row is what stays true
+                    stored_digest = held.keys_sha256
+        except OSError as exc:
+            raise self._unavailable(exc) from exc
+        token.job = job
+        token.keys_sha256 = stored_digest  # never disagrees with the ledger
+
+    @staticmethod
+    def _held_batch(state: _LedgerState, token: Reservation) -> _Held:
+        held = state.held.get(token.rid)
+        if held is None:
+            raise BatchReservationError(
+                f"batch reservation {token.rid} is not held (already settled or never reserved)"
+            )
+        if held.kind != BATCH_KIND:
+            raise BatchReservationError(f"reservation {token.rid} is not a batch reservation")
+        return held
+
+    def find_batch_reservation(
+        self, *, rid: str | None = None, job: str | None = None
+    ) -> Reservation | None:
+        """A fresh token for the unsettled batch reservation with this ``rid`` or bound ``job``.
+
+        ``None`` when there is none (it was settled, or never existed): the import of a settled
+        job has nothing left to do. An expired-but-unsettled reservation IS returned.
+        """
+        if (rid is None) == (job is None):
+            raise ValueError("give exactly one of rid and job")
+        with self._lock:
+            state = self._refresh()
+            for held in state.held.values():
+                if held.kind != BATCH_KIND:
+                    continue
+                if (rid is not None and held.rid == rid) or (job is not None and held.job == job):
+                    return Reservation(
+                        rid=held.rid,
+                        task=held.task,
+                        estimated_usd=held.est_usd,
+                        kind=BATCH_KIND,
+                        job=held.job,
+                        keys_sha256=held.keys_sha256,
+                    )
+        return None
+
+    def list_batch_reservations(self, task: str | None = None) -> list[BatchReservationInfo]:
+        """Every unsettled batch reservation (active or expired), oldest first."""
+        now = self._clock()
+        with self._lock:
+            held_rows = [
+                h
+                for h in self._refresh().held.values()
+                if h.kind == BATCH_KIND and (task is None or h.task == task)
+            ]
+        held_rows.sort(key=lambda h: (h.created if h.created is not None else 0.0, h.rid))
+        return [
+            BatchReservationInfo(
+                rid=h.rid,
+                task=h.task,
+                job=h.job,
+                est_usd=h.est_usd,
+                created=h.created,
+                expires=h.expires,
+                state="expired_unsettled" if h.expires <= now else "active",
+            )
+            for h in held_rows
+        ]
+
+    def expired_unsettled_batches(self) -> list[BatchReservationInfo]:
+        """Batch reservations whose 72 h ran out without a settle.
+
+        Reported as ``reservation_expired_unsettled``: the job may still be billed, so the
+        orchestrator resolves them with the user."""
+        return [i for i in self.list_batch_reservations() if i.expired_unsettled]
+
+    def reservation_active(self, token: Reservation) -> bool:
+        """True iff ``token`` is an unsettled reservation in the ledger that still counts (the
+        check a batch submission makes right before it creates a job)."""
+        if token.settled:
+            return False
+        now = self._clock()
+        with self._lock:
+            held = self._refresh().held.get(token.rid)
+            return held is not None and held.kind == token.kind and self._is_live(held, now)
+
+    def charge_batch_usage(
+        self,
+        token: Reservation,
+        *,
+        job: str,
+        entries: Sequence[BatchUsageEntry],
+        provider: str,
+        model: str,
+        implausible_cost_usd: float | None = None,
+    ) -> BatchChargeResult:
+        """Append one ``usage`` row per entry that has none for ``(job, key)`` yet (lifecycle 5).
+
+        IDEMPOTENT: re-running with the same entries (after a crash, from another process) writes
+        nothing for keys already charged. The charge is ``max(reported, tokens x price x
+        batch_factor)`` (rail 2); an entry with no tokens and no reported cost is NEVER free: it is
+        charged ``implausible_cost_usd`` (the caller's per-key share of the reservation; the whole
+        reservation when omitted). The reservation must be held and bound to ``job`` (an expired,
+        still unsettled one is fine: a late import records the real cost). All rows go out in ONE
+        append; nothing is written when a price is missing or the ledger cannot be appended.
+        The settle row is NOT written here: cache the answers first, then :meth:`settle_batch`.
+        A cap overrun is returned in ``over_budget`` after the (truthful) write.
+        """
+        if self._dry_run:
+            raise BatchReservationError("dry run: batch usage is never charged")
+        if not isinstance(job, str) or not job.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("job must be a non-empty string")
+        seen: set[str] = set()
+        for item in entries:
+            if item.key in seen:
+                raise ValueError(f"duplicate key in the batch usage entries: {item.key!r}")
+            seen.add(item.key)
+        if implausible_cost_usd is not None and _finite_nonneg(implausible_cost_usd) is None:
+            raise ValueError("implausible_cost_usd must be a finite number >= 0")
+        price = self.price_of(provider, model)
+        factor = self.batch_factor(provider, model)
+        try:
+            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock, self._file_lock():
+                state = self._refresh()
+                held = self._held_batch(state, token)
+                if held.job is None:
+                    raise BatchReservationError(
+                        f"batch reservation {token.rid} is not bound to a job; bind it first"
+                    )
+                if held.job != job:
+                    raise BatchReservationError(
+                        f"batch reservation {token.rid} is bound to {held.job!r}, not {job!r}"
+                    )
+                new, skipped = _split_uncharged(state, job, entries)
+                fallback = held.est_usd if implausible_cost_usd is None else implausible_cost_usd
+                costs = [_batch_charge(item, price, factor, fallback) for item in new]
+                rows: list[JsonDict] = [
+                    {
+                        "type": "usage",
+                        "ts": datetime.now(UTC).isoformat(),
+                        "task": held.task,
+                        "provider": provider,
+                        "model": model,
+                        "calls": 1,
+                        "input_tokens": item.input_tokens,
+                        "output_tokens": item.output_tokens,
+                        "cost_usd": cost,
+                        "cached": False,
+                        "batch": True,
+                        "job": job,
+                        "key": item.key,
+                    }
+                    for item, cost in zip(new, costs, strict=True)
+                ]
+                if rows:
+                    _append(self.ledger_path, _encode(rows))
+                    state = self._refresh()
+                total, task_total = state.spent_all.value, state.task_spent(held.task)
+                task_name = held.task
+        except OSError as exc:
+            raise ProviderUnavailableError(
+                f"batch usage of job {job!r} could NOT be recorded in the API ledger "
+                f"{self.ledger_path} ({type(exc).__name__}: {exc}); nothing was charged, the "
+                "reservation stays held and the import can be re-run"
+            ) from exc
+        return BatchChargeResult(
+            charged=tuple(item.key for item in new),
+            skipped=tuple(skipped),
+            charged_usd=math.fsum(costs),
+            over_budget=self._batch_overrun(task_name, total, task_total),
+        )
+
+    def _batch_overrun(
+        self, task: str, total: float, task_total: float
+    ) -> BudgetExceededError | None:
+        task_cap, global_cap = self._lenient_caps(task)
+        if total > global_cap + _EPS:
+            return BudgetExceededError(
+                f"{task}: global API budget ${global_cap:.4f} exceeded (spent ${total:.4f}); "
+                "the batch was paid and recorded, aborting"
+            )
+        if task_total > task_cap + _EPS:
+            return BudgetExceededError(
+                f"{task}: task budget ${task_cap:.4f} exceeded (task spent ${task_total:.4f}); "
+                "the batch was paid and recorded, aborting"
+            )
+        return None
+
+    def settle_batch(
+        self, token: Reservation, *, job_terminal: bool = False, force: bool = False
+    ) -> None:
+        """Append the ``settle`` row of a batch reservation (import done, or a released failure).
+
+        Idempotent. Unlike :meth:`release_reservation` it RAISES ``ProviderUnavailableError`` when
+        the ledger cannot be appended: the reservation then stays held (never silently freed).
+
+        Refused (``BatchReservationError``, nothing written) unless the caller states that the job
+        was read as terminal (``job_terminal=True``: the importer, or ``BatchRunner.release`` after
+        ``get_batch``) or passes ``force=True`` explicitly (the orchestrator verified with the user
+        that no billable job exists): settling frees the budget, and a running job is still
+        billable. This holds for an UNBOUND reservation too (an ambiguous create timeout may have
+        created the job), and it is judged on the LEDGER (a bind that appeared after the token was
+        made counts), never on what the caller believes about its token.
+        """
+        if token.settled:
+            return
+        try:
+            with self._lock, self._file_lock():
+                held = self._refresh().held.get(token.rid)
+                if held is not None:
+                    if not (job_terminal or force):
+                        where = (
+                            f"bound to job {held.job!r}"
+                            if held.job is not None
+                            else "not bound to a job (the job may still exist)"
+                        )
+                        raise BatchReservationError(
+                            f"batch reservation {token.rid} is {where}: it is settled only after "
+                            "the job was read as terminal (job_terminal=True) or with force=True"
+                        )
+                    _append(self.ledger_path, _encode([{"type": "settle", "rid": token.rid}]))
+        except OSError as exc:
+            raise self._unavailable(exc) from exc
+        self._forget(token.rid)
+        token.settled = True
 
     # ------------------------------------------------------------------ UsageSink
     def check(self, task: str, estimated_cost_usd: float) -> None:
@@ -902,10 +1422,13 @@ class ApiGuard:
         return usage.model_copy(update={"cost_usd": priced})
 
     # ------------------------------------------------------------------ prices
-    def _price_table(self) -> PriceTable:
+    def _price_state(self) -> tuple[PriceTable, str]:
         if self._prices is None:
-            self._prices = load_price_table(self._prices_path)
+            self._prices = load_price_table_with_digest(self._prices_path)
         return self._prices
+
+    def _price_table(self) -> PriceTable:
+        return self._price_state()[0]
 
     def estimate_cost(
         self, provider: str, model: str, input_tokens: int, output_tokens: int
@@ -922,7 +1445,48 @@ class ApiGuard:
             input_tokens * price.input_usd_per_mtok + output_tokens * price.output_usd_per_mtok
         ) / 1_000_000
 
+    def price_of(self, provider: str, model: str) -> ModelPrice:
+        """The configured price entry; never guesses (unknown model raises)."""
+        price = self._price_table().models.get(f"{provider}/{model}")
+        if price is None:
+            raise ProviderUnavailableError(
+                f"no price configured for {provider}/{model}; add it to configs/api_prices.yaml"
+            )
+        return price
+
+    def batch_factor(self, provider: str, model: str) -> float:
+        """The ``batch_factor`` of the price entry (1.0 when the file sets none)."""
+        return self.price_of(provider, model).batch_factor
+
+    def estimate_batch_cost(
+        self, provider: str, model: str, token_estimates: Iterable[tuple[int, int]]
+    ) -> float:
+        """``sum(standard cost of each (input, output) estimate) x batch_factor`` (D-6)."""
+        price = self.price_of(provider, model)
+        costs: list[float] = []
+        for input_tokens, output_tokens in token_estimates:
+            if input_tokens < 0 or output_tokens < 0:
+                raise ValueError("token counts must be >= 0")
+            costs.append(
+                (
+                    input_tokens * price.input_usd_per_mtok
+                    + output_tokens * price.output_usd_per_mtok
+                )
+                / 1_000_000
+            )
+        return math.fsum(costs) * self.batch_factor(provider, model)
+
+    def price_digest8(self) -> str:
+        """First 8 hex of the sha256 of the price file (every dry run prints it, D-6).
+
+        Computed when the table is loaded (one read), so it is the digest of the table in use."""
+        return self._price_state()[1]
+
     # ------------------------------------------------------------------ dry run
+    def note_dry_run(self, entry: DryRunEstimate) -> DryRunEstimate:
+        """Add an estimate to :meth:`dry_run_report` (used by the batch client's dry run)."""
+        return self._note_dry_run(entry)
+
     def dry_run_report(self) -> DryRunReport:
         with self._lock:
             return DryRunReport(entries=tuple(self._dry_entries))
@@ -1132,6 +1696,21 @@ class ApiGuard:
         with self._lock:
             self._dry_entries.append(entry)
         return entry
+
+
+def _batch_charge(
+    item: BatchUsageEntry, price: ModelPrice, factor: float, fallback_usd: float
+) -> float:
+    """``max(reported, tokens x price x factor)`` (rail 2: the larger of the provider-reported and
+    the estimated cost; the batch factor scales the token price only); all-zero usage is charged
+    ``fallback_usd``."""
+    if item.input_tokens == 0 and item.output_tokens == 0 and item.reported_cost_usd == 0.0:
+        return fallback_usd  # implausible: a billed answer is never free
+    priced = (
+        item.input_tokens * price.input_usd_per_mtok
+        + item.output_tokens * price.output_usd_per_mtok
+    ) / 1_000_000
+    return max(item.reported_cost_usd, priced * factor)
 
 
 def _as_paid(usage: Usage) -> Usage:

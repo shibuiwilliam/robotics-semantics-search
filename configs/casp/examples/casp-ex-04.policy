@@ -1,0 +1,11 @@
+def policy(ctx, objective):
+    pool = ctx.where(
+        ctx.episodes(robot_model="franka_panda", outcome="success"), material_class__ne=None
+    )
+    chosen = ctx.quota_select(pool, by=["material_class"], per_group=20, total=100, max_per_family=1)
+    report = ctx.coverage(
+        chosen,
+        by=["material_class"],
+        targets={"wood": 20, "plastic": 20, "metal": 20, "rubber": 20, "*": 0},
+    )
+    return ctx.result(items=chosen, unresolved=report.missing)

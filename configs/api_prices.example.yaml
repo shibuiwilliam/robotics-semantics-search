@@ -1,0 +1,13 @@
+# EXAMPLE ONLY. This file is NOT read by the code. Copy the `models:` block into configs/api_prices.yaml
+# (replacing `models: {}`) after checking the vendor's pricing page yourself.
+#
+# Figures below are the ones recorded in docs/plans/handoff.md (to be verified against the vendor page):
+#   until 2026-12-31: 1.00 USD input / 5.00 USD output per 1M tokens
+#   from  2027-01-01: 2.00 USD input / 10.00 USD output per 1M tokens
+# The guard charges max(reported cost, token estimate x price), so the HIGHER price is the safe choice
+# for dry runs and ceilings. batch_factor is optional (default 1.0, range (0, 1]); 0.5 = Batch API at half price.
+models:
+  gemini_api/gemini-robotics-er-2-preview:
+    input_usd_per_mtok: 2.00
+    output_usd_per_mtok: 10.00
+    batch_factor: 0.5

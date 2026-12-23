@@ -1,0 +1,54 @@
+# Phase 7 conditional corpus `bench-erplan` (ADR-0023 addendum A-22; user go P7-GO2, D-080): the
+# corpus of ER-PLANNED rollouts. 400 candidate slots, 100 per scenario of bin_place, shelf_place,
+# stack and cluttered_pick (the four with an `erb-traj-v1` request), corpus seed 7101 (distinct from
+# every earlier corpus seed and from 7001).
+#
+# This file is the Pass 1 recipe of the ER-planned run. It is NOT built by `robosearch corpus
+# build`: a slot only becomes an episode when the plan stage (pipeline/er_plan.py, paid, task
+# `er_agent`) wrote an accepted plan record for it, so the build is staged:
+#   1. Pass 0   sim.pass0.run_pass0(config.pass1, slot indices, lake)  t=0 frame of each slot
+#   2. plan     pipeline/er_plan.py      in slot order; stops at 300 accepted plans or 400 slots
+#   3. Pass 1   run_pass1(config.pass1, run_id="bench-erplan")  executes ONLY the slots that have
+#               an accepted plan (`er_plan:` below); other slots produce no episode
+#   4. Pass 2 / annotate / index under the index name `bench-erplan`
+# `build_corpus` would report Pass 1 as incomplete (fewer than 400 episodes): use the stages.
+#
+# Slot design. `scenario_mix` entry i is Sobol-sampled from SeedSequence(7101, (SCENARIO_TAG, i));
+# robots and shapes are drawn by the sampler (balanced over the 100 slots of a scenario, not
+# strictly alternating). Every scenario spec is the bench-diverse spec with `waypoint_jitter_m`
+# and `ctrl_noise_std` constant 0, so the plan, not noise, decides (configs/sim/er_plan/scenarios;
+# a unit test pins that this is the only difference). All other scene factors are sampled as in
+# bench-diverse. Episode ids are episode_id_for(7101, slot index, episode_epoch_ms).
+#
+# The paired reference run is `bench-erplan-ref` (same slots, scripted nominal controller).
+name: bench-erplan
+description: "bench-erplan: 400 ER-planned candidate slots (about 300 executed), 4 scenarios, seed 7101"
+
+pass1:
+  robot_models: [franka_panda, ur5e_2f85]
+  scenario_mix:
+    - {spec: configs/sim/er_plan/scenarios/bin_place.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/shelf_place.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/stack.yaml, n_episodes: 100}
+    - {spec: configs/sim/er_plan/scenarios/cluttered_pick.yaml, n_episodes: 100}
+  n_episodes: 400
+  run_seed: 7101        # pinned (A-22)
+  shard_size: 8
+  catalog_batch_size: 32
+  er_plan: {}           # plans come from the lake (episodes/<id>/er/<partition>.plan.json)
+  # workers: null -> ROBOSEARCH_WORKERS (default physical cores - 2)
+
+pass2:
+  selection:
+    # every executed episode is rendered (Pass 2 render of every executed episode, A-22)
+    render_fraction: 1.0
+    min_clean_fraction: 0.0
+    stability_threshold: 0.90
+    seed: 0
+  render:
+    fps: 30.0
+    width: 320
+    height: 240
+    cameras: [wrist_cam, third_person_cam]
+    shard_episodes: 40
+    # workers: null -> min(max_workers, ROBOSEARCH_WORKERS)

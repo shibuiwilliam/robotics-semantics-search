@@ -1326,7 +1326,7 @@ def _sha256_file(path: Path) -> str:
 
 
 # Fixture directories written by hand (or by another tool); their own tests validate them.
-HAND_CURATED_DIRS = ("phase4", "vlm")
+HAND_CURATED_DIRS = ("phase4", "vlm", "er")
 
 
 def _tracked_files(root: Path) -> list[Path]:
