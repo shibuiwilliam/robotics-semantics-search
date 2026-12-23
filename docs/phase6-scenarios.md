@@ -96,11 +96,11 @@ Options: `--usecase NAME`, `--max-per-episode N` (1 to 1000), `--exclude-same-ep
 
 ### Search over the API
 
-`POST /v1/search` accepts `usecase`, `max_per_episode` and `exclude_same_episode` in the body, next to `text`, `filters`, `ranking_profile` and `top_k`:
+`POST /v1/search` accepts `usecase`, `max_per_episode` and `exclude_same_episode` in the body, next to `query`, `filters`, `profile` and `top_k`:
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/search -H 'Content-Type: application/json' \
-  -d '{"text": "failed shelf placements", "usecase": "qa_failure_triage"}'
+  -d '{"query": "failed shelf placements", "usecase": "qa_failure_triage"}'
 ```
 
 `GET /v1/usecases` lists the presets in name order. An unknown preset name returns HTTP 422 with code `unknown_usecase`. The API server binds to `127.0.0.1` by default (see `uv run robosearch serve --help` for the index it opens).
@@ -139,7 +139,7 @@ The filter can also be given explicitly. The field is a list, and the operators 
 - `gte` and `lte` on this field are refused, and soft boosts on it are refused.
 
 ```json
-{"text": "pick up a capsule", "filters": [{"field": "mjcf_entities", "eq": "object_capsule"}]}
+{"query": "pick up a capsule", "filters": [{"field": "mjcf_entities", "eq": "object_capsule"}]}
 ```
 
 ## Variation search
