@@ -1,6 +1,6 @@
-# Phase 8 — Code as Search Policies (CaSP) for robotics data (CLAUDE.md §4.9, PROPOSED 2026-12-22)
+# Phase 8 — Code as Search Policies (CaSP) for robotics data (CLAUDE.md §4.9, ADR-0024 accepted 2026-12-22, lite first iteration COMPLETE, gate G8 passed 2026-12-23, D-100)
 
-Status: **proposed design, nothing built, nothing approved.** Source idea: [../code_as_search_policies.md](../code_as_search_policies.md) (the user's survey and proposal of 2026-12-22; "CaSP" is that document's own name, not a standard). This file is the project-specific design and verification plan; the ADR is [ADR-0024](../decisions/0024-code-as-search-policies.md) (proposed); tasks are in [tasks-phase-8.md](../plans/tasks-phase-8.md); decisions asked of the user are Q-18 to Q-22 in [risks.md](../plans/risks.md). Nothing here changes a normative rule of `CLAUDE.md` until the user accepts the ADR (D-089).
+Status: **lite first iteration built and evaluated (ADR-0024 accepted 2026-12-22; gate G8 passed 2026-12-23, D-100; detailed report [../reports/phase8-report.ja.md](../reports/phase8-report.ja.md)). The text below is the original design; where it says proposed, planned or not built, the task board `tasks-phase-8.md` and ADR-0024 hold the current state. The generator model actually used is `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` (D-094), not the Qwen2.5-7B-Instruct named in older lines.** Source idea: [../code_as_search_policies.md](../code_as_search_policies.md) (the user's survey and proposal of 2026-12-22; "CaSP" is that document's own name, not a standard). This file is the project-specific design and verification plan; the ADR is [ADR-0024](../decisions/0024-code-as-search-policies.md) (proposed); tasks are in [tasks-phase-8.md](../plans/tasks-phase-8.md); decisions asked of the user are Q-18 to Q-22 in [risks.md](../plans/risks.md). Nothing here changes a normative rule of `CLAUDE.md` until the user accepts the ADR (D-089).
 
 ## 4.9.0 Scope of the FIRST ITERATION (lite; user decision of 2026-12-22, D-091)
 
@@ -327,7 +327,7 @@ First iteration (lite, 4.9.0): stage 0 decisions (done except `P8-00`), stage 1 
 
 **Gate G8** (the checklist is measured, not a promise of success): (1) default tests hermetic, no network; (2) layer contracts C14 to C16 and the interpreter import scan pass; (3) H0 measured and reported; (4) red-team set clean for every model and mode run; (5) replay equality on all stored policies; (6) the frozen evaluation executed once per system and reported with intervals, negative results included; (7) every segment-level `emit` passes NMS (test); (8) no schema, manifest or `FEATURE_SPEC` change and all legacy artefacts and served models unchanged; (9) reports regenerate offline with identical digests; (10) ledger reconciliation for any API arm; (11) ruff, format, pyright, lint-imports, unit, integration and sim_smoke green.
 
-## 4.9.16 Commands (planned, not built)
+## 4.9.16 Commands (built in `P8-CL`; planned form below)
 
 ```bash
 uv run robosearch casp prompts                       # prints the generator prompt set and its sha256

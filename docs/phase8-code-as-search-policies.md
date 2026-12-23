@@ -1,6 +1,6 @@
 # Phase 8: Code as Search Policies (first iteration)
 
-**Status.** The first iteration is accepted as a lite scope (ADR-0024, accepted 2026-12-22; decisions D-091 and D-092). Its counted pilot-scale look ran on 2026-12-23 and 2026-12-23. The phase closing and any confirmatory scale-up are not done. This page describes what was built and what was measured. It does not describe a product feature.
+**Status.** The first iteration is accepted as a lite scope (ADR-0024, accepted 2026-12-22; decisions D-091 and D-092). Its counted pilot-scale look ran on 2026-12-23. The phase closing and any confirmatory scale-up are not done. This page describes what was built and what was measured. It does not describe a product feature.
 
 Design: [docs/spec/phase8-code-as-search-policies.md](spec/phase8-code-as-search-policies.md). Decision record: [docs/decisions/0024-code-as-search-policies.md](decisions/0024-code-as-search-policies.md). Measured numbers: [docs/benchmarks.md](benchmarks.md#phase-8-code-as-search-policies-first-iteration).
 

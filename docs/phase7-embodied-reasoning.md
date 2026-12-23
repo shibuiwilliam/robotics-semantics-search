@@ -4,14 +4,14 @@ Phase 7 adds Gemini Robotics ER 2 ("ER") to RoboSearch. ER is a hosted Google mo
 
 This page is the user guide: what Phase 7 is, what state it is in, how the safety rules work, and the commands for each workstream. The normative design is [spec §4.8](spec/phase7-embodied-reasoning.md) and [ADR-0023](decisions/0023-embodied-reasoning-er2.md), which wins where this page is less precise.
 
-**Status (2026-12-20): code complete and tested, no paid run has happened, no measured ER result exists.** Gate G7 is not passed. Every number on this page is either a configured value or a planning estimate, and each is marked as such.
+**Status (2026-12-23): code complete; the paid runs through the E2 plan stage (E5c) are done and analysed; the 100-pair agent experiment (E5b) is approved but deferred and has not run; gate G7 is not passed.** ER is measured only on simulator renderings. Nothing has been measured on real footage, and the visual quality of ER captions is unmeasured. The detailed report (in Japanese, with the source file of every number) is [reports/phase7-report.ja.md](reports/phase7-report.ja.md). Numbers on this page that are not marked as estimates come from that report or from the files it cites.
 
 ## What Phase 7 is
 
 Every RoboSearch episode has ground truth the simulator knows exactly: per-pixel geom ids, depth, object poses, contacts, timed physics events and the outcome. ER does not, and it is strong at judging video. Phase 7 therefore works in this order:
 
 1. **ER-Sim-Bench** scores ER on questions that the ground truth answers exactly: pointing, boxes, counts, contact points, trajectories, success, moments and progress, split by stratum (scenario, shape, material, controller style, robot, lighting, camera, distractor count, outcome).
-2. A **trust policy** (`configs/pipeline/er/trust_policy.yaml`) decides, per capability and stratum, what ER output may be used for. Until the trust-policy addendum is accepted, every consumer treats ER output as audit only (spec §4.8.8).
+2. A **trust policy** (`configs/pipeline/er/trust_policy.yaml`) decides, per capability and stratum, what ER output may be used for. The user accepted it on 2026-12-21 (D-086). Over its 412 cells, 400 are `audit_only`, 9 are `soft_boost`, 3 are `pseudo_label` and 0 are `hard_filter`; only `point_named` and `point_all` get grants (spec §4.8.8). The policy is valid only for the measured partition.
 3. The calibrated ER is then used where ground truth is missing: a vision-only relevance judge, a second opinion on physics annotations and an image or video query.
 
 Principles that shape every command (spec §4.8.3):
@@ -26,15 +26,15 @@ Principles that shape every command (spec §4.8.3):
 
 | Workstream | What it does | Status |
 | :--- | :--- | :--- |
-| A, ER-Sim-Bench | Scores ER on 200 stratified episodes of `bench-diverse`, with ablations and a local baseline | core, code built, no paid run |
-| B, Tier 2 judge | Grades query and candidate pairs from frames only (`er-v`) or frames plus facts (`er-vf`) | core, code built, no paid run |
-| C1, annotation audit | Asks ER for the outcome and failure moment of suspect episodes and lists disagreements with the physics labels | core, code built, no paid run |
-| D1, media query | Parses an uploaded image or MP4 into a search plan, then searches with local SigLIP2 | core, code built, no paid run |
-| C2, ER captions (workstream K in the code) | Overlays accepted ER captions onto a new index name | conditional, approved in principle (D-080) |
-| E1, agent experiment | ER drives simulated attempts, with and without RoboSearch tools | conditional, approved in principle (D-080) |
-| E2, ER-planned corpus `bench-erplan` | ER proposes positions, which become a planned scripted corpus | conditional, approved in principle (D-080) |
+| A, ER-Sim-Bench | Scores ER on 200 stratified episodes of `bench-diverse`, with ablations and a local baseline | base run done and analysed (2026-12-20); ablations, repeats and batch not run; local baseline done |
+| B, Tier 2 judge | Grades query and candidate pairs from frames only (`er-v`) or frames plus facts (`er-vf`) | overlap study (500 pairs) and `visual-v1` pilot (450 pairs) done; the go criterion was not met and the other 4,050 pairs (about $65, estimate at the pilot rate) were not run |
+| C1, annotation audit | Asks ER for the outcome and failure moment of suspect episodes and lists disagreements with the physics labels | done (259 episodes) and analysed |
+| D1, media query | Parses an uploaded image or MP4 into a search plan, then searches with local SigLIP2 | evaluated on 60 single frames (D3); no MP4 measurement; ER answered `unknown` for outcome in 60 of 60 |
+| C2, ER captions (workstream K in the code) | Overlays accepted ER captions onto a new index name | pilot K2a and full run K2b done; overlay index `bench-diverse-er` built; comparison with the base index INCONCLUSIVE |
+| E1, agent experiment | ER drives simulated attempts, with and without RoboSearch tools | pilot E5a (6 pairs) done; the 100-pair experiment E5b is approved but deferred by the user (D-101), not run |
+| E2, ER-planned corpus `bench-erplan` | ER proposes positions, which become a planned scripted corpus | plan stage E5c done on 2026-12-23 (286 accepted plans); corpus `bench-erplan` not built |
 
-"Approved in principle" means the development rows may run. Each paid run of a conditional workstream still needs its own dry run and its own approval (see [Safety model](#safety-model)).
+"Approved in principle" (D-080) meant the development rows may run. Each paid run of a conditional workstream still needs its own dry run and its own approval (see [Safety model](#safety-model)). Results are in [Current state and limits](#current-state-and-limits) and in [the report](reports/phase7-report.ja.md).
 
 ## Model facts used by the design
 
@@ -51,11 +51,11 @@ From the official Gemini Robotics ER documentation, read on 2026-12-18 (spec §4
 Phase 7 can spend money. These rules are enforced in code (`src/robosearch/settings.py`, `src/robosearch/cli_er.py`, `src/robosearch/providers/api_guard.py`), not only by convention.
 
 1. **The API tier is off by default.** `allow_api` defaults to `False` (`settings.py`). A paid command needs `--allow-api` or `ROBOSEARCH_ALLOW_API=1`. The flag applies to that one command only. Without it, a paid command refuses with exit code 5 and sends nothing.
-2. **A task row must exist and be enabled.** `configs/providers.yaml` has one row per ER task. A paid run needs the row with `tier: api`, a `model` and a `budget_usd`. The `er_agent` row is not configured, so the agent experiment and the ER plan stage are refused (exit 5) as a kill switch.
-3. **The price file is empty and only the user fills it.** `configs/api_prices.yaml` holds `models: {}` in the repository. The file header says the repository never guesses a vendor price. With no entry for `gemini_api/gemini-robotics-er-2-preview`, `er dry-run` exits 3 and no paid call is made. The user enters the input and output prices from the vendor page. The spec records the prices as 1.00 and 5.00 USD per 1M tokens until 2026-12-31 and 2.00 and 10.00 from 2027-01-01, with the batch price at half. Verify these before you enter them. The guard charges the larger of the provider-reported cost and the price-times-tokens estimate.
+2. **A task row must exist and be enabled.** `configs/providers.yaml` has one row per ER task. A paid run needs the row with `tier: api`, a `model` and a `budget_usd`. All the ER rows, `er_agent` included, are configured now. A task row that is removed or disabled refuses its runs (exit 5), which works as a kill switch.
+3. **Only the user fills the price file.** The file header of `configs/api_prices.yaml` says the repository never guesses a vendor price. The user has entered `gemini_api/gemini-robotics-er-2-preview`: input 2.00 and output 10.00 USD per 1M tokens, `batch_factor` 0.5. The file comment says the prices are 1.00 and 5.00 until 2026-12-31 and that the higher figures are the safe side. With no entry for a model, `er dry-run` exits 3 and no paid call is made. The guard charges the larger of the provider-reported cost and the price-times-tokens estimate.
 4. **Dry run first.** Every paid mode prints its estimate (calls, tokens, USD) before anything is sent. Each run has a `--max-usd` stop, which defaults to 1.25 times the estimate. The agent experiment also has `--max-total-calls`.
 5. **Approval above $1 or 1,000 calls.** A paid run whose estimate is above $1 or above 1,000 calls is refused (exit 4) unless `--confirm-estimate` equals the printed estimate. That flag records the user's approval. The orchestrator passes it only after asking you.
-6. **Budgets.** The global cap `ROBOSEARCH_API_BUDGET_USD` defaults to `5.0` (`settings.py`). The cap applies to a cumulative, append-only ledger at `data/.cache/api_ledger.jsonl`, which also holds reservations. The guard fails closed if the ledger cannot be written. Each ER task also has its own `budget_usd` in `configs/providers.yaml`: `er_bench` 45, `er_judge` 75, `er_annotate` 10 and `media_query` 5 at the time of writing. Use one data directory for all API runs, because a different data directory starts a fresh ledger.
+6. **Budgets.** The global cap `ROBOSEARCH_API_BUDGET_USD` defaults to `5.0` (`settings.py`). The cap applies to a cumulative, append-only ledger at `data/.cache/api_ledger.jsonl`, which also holds reservations. The guard fails closed if the ledger cannot be written. Each ER task also has its own `budget_usd` in `configs/providers.yaml`: `er_bench` 45, `er_judge` 75, `er_annotate` 55, `media_query` 5 and `er_agent` 40 in `configs/providers.yaml` at the time of writing. The user's cumulative ceiling for Phase 7 is $150 (D-093), and the ledger usage total was $116.9368 on 2026-12-23 (D-101). Use one data directory for all API runs, because a different data directory starts a fresh ledger.
 7. **Cache.** Responses are cached on disk under `data/.cache/api/`, keyed by the request. A re-run of the same request costs nothing.
 8. **Data sent.** Only rendered frames or clips, physics facts and the scenario vocabulary leave the machine. Raw Zarr data never does. Google Search grounding is off. Paid tier only (open question Q-15 in the project plan).
 9. **Keys.** The key is `GEMINI_API_KEY` in the gitignored `.env` file. The code also accepts `GOOGLE_API_KEY` as an alias (`settings.py`). The key is read only through `Settings`, and it never appears in logs, configs, the ledger, the cache or error text. `uv run robosearch doctor` shows whether the key is present, never its value.
@@ -127,7 +127,7 @@ uv run robosearch er bench report --partition <partition_id>
 uv run robosearch er bench report --partition <partition_id> --index-name bench-diverse --json
 ```
 
-The report is built offline from the lake records. It writes `report.json` and `report.md` (the `--write` option is on by default). It regenerates without the API. The spec requires an identical digest on a re-run; this has not been measured yet.
+The report is built offline from the lake records. It writes `report.json` and `report.md` (the `--write` option is on by default). It regenerates without the API. The spec requires an identical digest on a re-run; for the base run, an offline rescore from the lake records reproduced the digest `b150bc29…` (`docs/benchmarks.md`, Phase 7 section).
 
 ## Workstream B: Tier 2 judge
 
@@ -140,7 +140,7 @@ uv run robosearch er judge run --variant er-vf --queries visual-v1 --sample 300 
 uv run robosearch er judge report --partition <name>
 ```
 
-The query sets live under `data/reports/p7/queries/<name>/queries.jsonl`. `visual-v1` is the 150-query set of the spec. Whether the file exists yet is not verified (see [Not yet documented](#not-yet-documented)). `--pairs` takes `overlap` or `visual-v1`, and `--overlap-view` (default `v3`) names the 7B Tier 2 view used by `overlap`. A paid judge run takes `--allow-api`, `--max-usd` and `--confirm-estimate` like the others, and `--batch` is available.
+The query sets live under `data/reports/p7/queries/<name>/queries.jsonl`. `visual-v1` is the 150-query set of the spec; its files exist under that directory (`queries.jsonl`, `pools.jsonl`, `manifest.json`, `README.md`). `--pairs` takes `overlap` or `visual-v1`, and `--overlap-view` (default `v3`) names the 7B Tier 2 view used by `overlap`. A paid judge run takes `--allow-api`, `--max-usd` and `--confirm-estimate` like the others, and `--batch` is available.
 
 ## Workstream C1: annotation audit
 
@@ -188,7 +188,7 @@ The pilot is 60 segments (A-23). If more than 50 % of the sent pilot items are r
 uv run python scripts/heavy_lock.py -- uv run robosearch index --run-id bench-diverse --backend local --caption-overlay er:<partition_id> --index-name bench-diverse-er
 ```
 
-The overlay loads the local text embedder, so it runs under the heavy-job lock. Evaluation on `visual-v1` with ER labels is circular (the same model family writes and judges), so the spec requires a cross-check with the local 7B judge.
+The overlay loads the local text embedder, so it runs under the heavy-job lock. Evaluation on `visual-v1` with ER labels is circular (the same model family writes and judges), so the spec requires a cross-check with a local judge. The pinned local 7B judge weights are absent from the cache, so the user chose the local Qwen2.5-Coder-7B text judge for the K2 comparison (D-097). That judge sees physics facts and template captions, never ER captions or frames. Pilot K2a rejected 9 of 60 captions (15.0 %, ceiling 50 %). Full run K2b checked 2,823 captions, accepted 2,308 and rejected 515 (18.2 %). The overlay index `bench-diverse-er` is built (no API call). The comparison is INCONCLUSIVE (see [Current state and limits](#current-state-and-limits)).
 
 ## Workstream E1: agent experiment (conditional, simulation only)
 
@@ -203,7 +203,7 @@ uv run robosearch er agent status --run-id v1-mock
 uv run robosearch er agent report --run-id v1-mock
 ```
 
-The default run id of `--mock` is `v1-mock`, and `status` and `report` read the run directory without touching the network. `er agent report` only prints the report (text, or `--json`) and its digest from the run directory; it writes no file. A paid run needs `--allow-api`, the `er_agent` row, `--confirm-estimate` and a price, and it is refused today by the missing row. The loop process never imports the renderer. The local index takes an exclusive writer lock, so stop the API server during an agent run.
+The default run id of `--mock` is `v1-mock`, and `status` and `report` read the run directory without touching the network. `er agent report` only prints the report (text, or `--json`) and its digest from the run directory; it writes no file. A paid run needs `--allow-api`, the `er_agent` row (configured now), `--confirm-estimate` and a price. Only the 6-pair pilot has run; the 100-pair experiment is deferred and needs the user's go and a fresh dry run (D-101). The loop process never imports the renderer. The local index takes an exclusive writer lock, so stop the API server during an agent run.
 
 ## Workstream E2: ER-planned corpus `bench-erplan` (conditional)
 
@@ -215,7 +215,7 @@ uv run python scripts/heavy_lock.py -- uv run robosearch er plan run --mock --ru
 uv run robosearch er plan report --mock                 # the accepted and rejected plans per scenario
 ```
 
-The paid plan stage also needs `configs/pipeline/er/trust_policy.yaml` (version 1 or higher). That file does not exist yet, so the paid plan stage is refused. The corpus is built in stages, in this order (from the `cli_er.py` docstring):
+The paid plan stage also needs `configs/pipeline/er/trust_policy.yaml` (version 1 or higher); the file exists since the policy was accepted on 2026-12-21. The corpus is built in stages, in this order (from the `cli_er.py` docstring):
 
 1. `er plan run` (Pass 0 and the plan stage). Pin the plan partition before Pass 0.
 2. `uv run python scripts/heavy_lock.py -- uv run robosearch corpus build bench-erplan --stage pass1`
@@ -223,7 +223,7 @@ The paid plan stage also needs `configs/pipeline/er/trust_policy.yaml` (version 
 4. `uv run robosearch annotate --run-id bench-erplan`
 5. `uv run robosearch index --run-id bench-erplan --backend local --index-name bench-erplan`
 
-A plain `corpus build bench-erplan` without `--stage` is refused, because Pass 1 would otherwise see only the slots with an accepted plan. The spec's planning figure for the plan stage is 400 slots, 800 calls, about $4.3 (estimate, from the `er plan run` docstring).
+A plain `corpus build bench-erplan` without `--stage` is refused, because Pass 1 would otherwise see only the slots with an accepted plan. The plan stage ran on 2026-12-23: 400 slots visited, 800 calls (all ok), 286 plans accepted and 114 rejected, $4.2565 (ledger). The dry-run estimate was $4.3200. Steps 2 to 5 have not run, so `bench-erplan` is not built and nobody has measured whether the accepted plans succeed in the simulator.
 
 ## Batch jobs and reservations
 
@@ -260,23 +260,34 @@ Operational files under `data/runs/` and the ledger are local only. They never c
 
 ## Current state and limits
 
-- **No paid call has run.** The handoff records that the ledger was untouched and `configs/api_prices.yaml` was still empty on 2026-12-19. Until you enter a price, every dry run exits 3 and every paid run is refused.
-- **Pinned SDK not yet in `pyproject.toml`.** `google-genai` (and `python-multipart`) are still to be pinned by task P7-03c. The paid providers import the SDK lazily, so the mock commands above need no API package.
-- **Pending user inputs:** the price entry; confirmation that the Gemini key is restricted to the Generative Language API; approval of each paid run after its printed dry run; review of the agent prompt wording before the agent pilot.
-- **Trust policy missing.** `configs/pipeline/er/trust_policy.yaml` does not exist, so no ER output may be used as a filter or label, and the paid plan stage is refused.
-- **The `er_agent` row is not configured.** The agent experiment and the paid plan stage are refused (the kill switch).
-- **The SDK surface is not verified live.** The Gemini client code was written against the documented Interactions API and has not yet run against the live service (risk R-28 in the plan). The first paid run is a pilot for this reason.
+Gate G7 is not passed. On 2026-12-23 the Phase 7 board had 66 of 72 rows done; the agent-experiment row (`P7-E5`) was in progress, and `P7-E6`, `P7-EV`, `P7-DOC`, `P7-RPT` and the gate were open. The ledger usage total is $116.9368 of the $150 ceiling.
+
+What the paid runs measured (full tables and sources: [reports/phase7-report.ja.md](reports/phase7-report.ja.md), `docs/benchmarks.md`):
+
+- **ER-Sim-Bench (base run only).** `point_named` hit rate 0.895 [0.845, 0.930]. For success, progress and failure time ER is no better than a constant guess or worse. It never answers `collision`. No ablation, repeat or batch has run, so run-to-run variance is unmeasured.
+- **Trust policy.** Accepted 2026-12-21 (D-086). Only `point_named` and `point_all` get grants, and the policy is pinned to one partition. Everything else is `audit_only`.
+- **Annotation audit.** 13 of the 192 listed episodes are confirmed annotation defects (0.068 [0.040, 0.112]); most disagreements are label policy or ER errors, not detector defects.
+- **Tier 2 judge.** `er-v` agrees with the local 7B judge no better than an independent rater (QWK -0.065 [-0.171, 0.049], 500 pairs). On the `visual-v1` pilot (450 pairs) the gate AUC is 0.586 [0.515, 0.658], below the proposed go bound of 0.65. No judge is used as a label source.
+- **Media query (60 frames).** ER answered `unknown` for outcome and failure kind in 60 of 60. A parse-driven `all_soft` plan is worse than the current plain retrieval (class precision@10 difference -0.1083 [-0.1784, -0.0367]), so no `media_parse.*` grant exists.
+- **ER captions.** The overlay index `bench-diverse-er` exists and moves 1,151 of 1,500 top-10 positions against `bench-diverse`. The K2 comparison is **INCONCLUSIVE** (D-097): the NDCG@10 difference is +0.0173 [+0.0040, +0.0305], but the local Coder judge is near constant (87.4 % of pairs get grade 3) and fails its validity check. The visual quality of ER captions is unmeasured.
+- **Agent experiment.** The 6-pair pilot (E5a) checked mechanics and cost only: 51 turns, 0 failures, $0.7443. Its success rates were deliberately not read. E5b is deferred, so no success rate or tool effect exists.
+- **ER-planned corpus.** The plan stage (E5c) accepted 286 of 400 slots, 27 of 100 for `cluttered_pick`. Whether the plans succeed in the simulator is unmeasured.
+
+Limits and open items:
+
+- **Simulator renderings only.** Nothing has been measured on real footage (render-to-real gap).
+- **Caption scope numbers.** The scope file of the full caption run has 2,902 rows; the design figure (ADR-0023, spec, D-093) is 2,891. See `docs/benchmarks.md` (caption full run) for what each number counts.
+- **Open user decisions** (recorded in `docs/plans/handoff.md`): acceptance of the ADR-0023 addenda for media trust and the K2 Coder judge, the shelf/stack `drop` relabelling found by the audit, and a new go for E5b with a fresh dry run.
+- **SDK dependency.** `google-genai` is in the `api` extra of `pyproject.toml` and `python-multipart` is a dependency; the mock commands above need no API package.
 - **Preview model.** ER 2 is in preview. Earlier ER versions were shut down after 4 to 7 months, so outputs are partitioned by model id and a model change starts new partitions.
-- **ER is calibrated only after ER-Sim-Bench.** Until its report exists, every ER output is audit only.
 - **Phase 7 does not train a ranker.** No LTR model is retrained with ER labels and no counted look is made (backlog B-76).
-- **Costs are estimates.** The figures on this page come from the spec and the CLI docstrings. The dry-run figure printed for each run is the one that counts, and the spec expects to re-estimate after the pilot.
+- **Costs.** The spend figures above are ledger values. The dry-run figure printed for each run is the one that counts, and later runs need their own dry run and approval.
 
 ## Not yet documented
 
 These items are not verified from the repository, so they are not written as facts above:
 
 - The file location of the caption report and of the agent report (`er caption report`, `er agent report`); their output format was not checked.
-- Whether the `visual-v1` query set file exists under `data/reports/p7/queries/`.
 - Whether `er plan run --mock` renders Pass 0 frames (the guide wraps it under the heavy-job lock as a precaution).
 - The exact multipart field names of `POST /v1/search/media`.
 - The media cache policy: the `search --media` help says nothing is stored, the spec says responses are cached by sha256.

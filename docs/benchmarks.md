@@ -779,7 +779,9 @@ Measured on 2026-12-20 in Phase 7 task P7-A8 (calibration analysis) of the base 
 | Agent pilot, `gemini-robotics-er-2-preview__er-agent-v1__a92893e2` | 6 pairs | 1.5346 | 0.7443 (ledger) | P7-E5a |
 | Caption full run, `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc` | 2,763 calls (60 from the pilot cached), 0 failed | 40.1838 expected (ceiling 64.0561) | 38.6917 (ledger, this run; reported 38.3436) | P7-K2b |
 | Media query parse, `gemini-robotics-er-2-preview__media-parse-v1__7c4f67cb` | 60 parses, 0 failed | 0.4060 expected (ceiling 1.4548) | about 0.35 (ledger) | P7-D3 |
-| Cumulative, ledger total after all paid runs (er_bench 40.47, er_annotate 48.32, er_judge 22.80, er_agent 0.74, media_query 0.35) | ledger rows: reserve = settle 6,979, usage 6,976 | | 112.68 | |
+| ER plan stage, `gemini-robotics-er-2-preview__er-plan-v1__8f0f447c` | 400 slots, 800 calls, 0 failed | 4.3200 expected | 4.2565 (ledger) | P7-E5c |
+| Cumulative, ledger total before the plan stage (er_bench 40.47, er_annotate 48.32, er_judge 22.80, er_agent 0.74, media_query 0.35) | ledger rows: reserve = settle 6,979, usage 6,976 | | 112.68 | |
+| Cumulative, ledger usage total after the plan stage (D-101, ceiling 150) | | | 116.9368 | |
 
 - Ledger reconciliation (2026-12-22): the cumulative row is the SUM OF THE `usage` ROWS of `data/.cache/api_ledger.jsonl` (reported cost of each call): er_bench 40.47, er_annotate 48.32 (C2 9.1542, K2a 0.8235, K2b 38.3436), er_judge 22.80, er_agent 0.74, media_query 0.35, total 112.68. The per-run figures printed as 'spent this run (ledger)' (C2 9.1542, K2a 0.8235, K2b 38.6917) are what the guard CHARGED (the larger of the reported and the token-estimated cost per call), so the charged total is about 113.03; the K2b difference is 0.3481. Reserve and settle rows are equal (6,979), usage rows 6,976.
 - Pilot overrun: the pilot spent $1.6439 against an estimate of $0.9661. The cause was a measured frame cost of 1,075 tokens per 320×240 frame against the assumed 258. The estimates were then re-based on measurements in `configs/pipeline/er/tokens.yaml`: `small_tokens` 1075 and `tile_tokens` 1075 (measured), video about 61 tokens/s measured (configured 65). The progress and temporal prompts are about 81 % of the cost.
@@ -990,7 +992,8 @@ Partition `gemini-robotics-er-2-preview__er-cap-v1__53d2c5cc` (the pilot partiti
 
 Run:
 
-- Scope: 2,902 rendered `event_phase` segments of `bench-diverse` in 600 episodes. 79 were skipped for no frames (`request:no_frames`). Of the rest, 60 were done in the pilot and 2,763 were called in the full run; all calls ok, 0 failed.
+- Scope: 2,902 rendered `event_phase` segments of `bench-diverse` in 600 episodes (the 2,902 rows of `data/runs/er-captions-bench-diverse/scope.jsonl`). 79 were skipped for no frames (`request:no_frames`). Of the rest, 60 were done in the pilot and 2,763 were called in the full run; all calls ok, 0 failed. The figures fit: 60 + 2,763 = 2,823 checked, and 2,823 + 79 = 2,902.
+- What each scope number counts: 2,902 is the actual run scope (rows of the scope file); 2,823 is the number of captions that went through the post-check (the 2,902 minus the 79 segments without frames); 2,891 is the planning figure of ADR-0023, the spec and D-093, taken before the run. TODO(the cause of the 11-segment difference between 2,891 and 2,902 is not recorded in the files read; the run scope of 2,902 is the one that matches the checked and skipped counts).
 - Time: about 3.7 hours (10:41Z to about 14:20Z), about 12 calls per minute.
 - Cost: reported cost 38.3436 USD; ledger spend of the run 38.6917 USD. Estimate 40.1838 USD expected, ceiling 64.0561 USD; `--max-usd` 50.2297.
 
@@ -999,26 +1002,43 @@ Post-check of the full partition (offline report, digest `2a7882465c52a94153175d
 - Checked 2,823 (including the 60 pilot segments); accepted 2,308; rejected 515 = 18.2 %.
 - Rejections by rule: R2_success_claim 163, R8_wrong_object 322, R4_drop 43, R4_collision 8, R4_slip 2, R6_negated_present 5. The rule counts sum to 543, more than the 515 rejected captions, so one caption can break more than one rule (inferred from the counts).
 
-Overlay identity (the overlay index is not built yet):
+Overlay identity and index (built, no API call; `data/reports/p7/k2/README.md`, Pins):
 
-- Model `gemini-robotics-er-2-preview`, prompt `er-cap-v1`, options `53d2c5cc4dc1`; captions 2,308.
+- Model `gemini-robotics-er-2-preview`, prompt `er-cap-v1`, options `53d2c5cc4dc1`; captions 2,308; `text_reembedded: true`.
 - Records sha256 `e70c91376d7f257e9c81f472bb12db224a65d4d14fe1be6594d208fbf9c04333`; overlay sha256 `271e596706063203d9c9483350c67fa8edb469cc8fb8d81e503df01b387a65de`.
-- ER captions are an overlay (index name `bench-diverse-er`) and change no document schema.
+- ER captions are an overlay (index name `bench-diverse-er`) and change no document schema. The `bench-diverse` index files are unchanged (sha256 identical before and after the retrieval runs).
+- The overlay `docs` table has 145,226 rows against 142,918 for `bench-diverse`, because the 2,308 re-fed documents leave their superseded rows in the table. Both indexes have the same 14,497 distinct rendered segment ids.
+- On-disk size of `bench-diverse-er`: 831 MB (`du -sh data/index/bench-diverse-er`, 2026-12-23).
 
-Not done yet:
+Source: orchestrator run record of 2026-12-22 and `data/reports/p7/k2/README.md`.
 
-- Building the overlay index `bench-diverse-er` and the NDCG@10 comparison on `visual-v1`.
-- The circularity disclosure for that comparison (to be carried by the report): the captions were written by ER from the same keyframes whose physics facts define the Tier 1 labels, and `visual-v1` intended gates are episode-level proxies of the same facts, so an NDCG@10 gain of `bench-diverse-er` over `bench-diverse` on `visual-v1` partly measures agreement of ER with the physics that built the queries; it is not evidence of better retrieval on real data.
-- The local 7B judge cross-check cannot run as planned because the pinned 7B judge weights (`Qwen2.5-7B-Instruct-4bit`) are absent from the cache (D-094, [decisions-2.md](plans/decisions-2.md)).
+### Caption overlay comparison (P7-K2, 2026-12-23): INCONCLUSIVE
 
-Source: orchestrator run record of 2026-12-22 (no report file cited).
+Top 10 of the 150 `visual-v1` queries from the production search path (`scene_browse` preset, RRF order, rendered segments only) on `bench-diverse` against `bench-diverse-er`. The union of the two lists, 2,249 pairs, was graded once by the local `Qwen2.5-Coder-7B-Instruct-4bit` text judge (D-097), which reads physics facts and the template caption, never an ER caption or a frame. Source: `data/reports/p7/k2/README.md` and `data/reports/p7/k2/analysis/report.md`.
+
+- Position change: 1,151 of 1,500 top-10 positions differ; 19 queries have an identical ordered list and 23 an identical set.
+- NDCG@10 (EN/JA twin clusters, bootstrap B = 2,000): base 0.9096, overlay 0.9269, overlay minus base +0.0173 [+0.0040, +0.0305] (EN +0.0301, JA +0.0045 with 0 inside the interval).
+- The judge is nearly constant: grade 3 on 1,963 of 2,246 judged pairs (87.4 %), grade 4 never. 90 of 150 queries have no grade variation. Agreement with ER `er-v` on 154 shared pairs: QWK 0.0699 [-0.049, +0.193], exact 0.110; the best constant rater reaches 0.383.
+- Verdict, by ADR-0023 A-68 item 6: a judge that fails its validity check gives no evidence. The report makes no serving recommendation. The only supported statement is that the overlay lists have fewer pairs graded 0 or 1 (177 against 202), mainly in English.
+- Not known: the visual quality of the ER captions (no vision judge compared the captions with the frames) and whether the Coder agrees with humans.
+- Circularity disclosure: the captions were written by ER from the same keyframes whose physics facts define the Tier 1 labels, and `visual-v1` intended gates are episode-level proxies of the same facts, so an NDCG@10 gain of `bench-diverse-er` over `bench-diverse` on `visual-v1` partly measures agreement of ER with the physics that built the queries; it is not evidence of better retrieval on real data.
+- The pinned 7B judge weights (`Qwen2.5-7B-Instruct-4bit`) are absent from the cache (D-094, [decisions-2.md](plans/decisions-2.md)); the Coder replaced it as the cross-check judge (D-097). Cost $0 (local, about 30 minutes of model time per `docs/reports/phase7-report.ja.md`).
 
 ### Agent pilot (P7-E5a)
 
 Partition `gemini-robotics-er-2-preview__er-agent-v1__a92893e2`, prompt set `er-agent-v1` (sha256 `03ce572f6737b4d965e60729d6f9f1f101d3acee66ce0a315469df037745513c`). 6 pairs, 51 model turns, 0 failed; invalid-call rate 0.0 % (limit 30 %). Spend $0.7443 against an estimate of $1.5346; cost per pair $0.124 (estimate $0.2558, limit $0.3837). Source: orchestrator run record of 2026-12-21 (no report file cited).
 
 - Success rates were deliberately not read (pre-registered no-peeking rule); this pilot reports cost and validity only.
-- Full experiment (100 pairs): estimated at $25.58. **Not approved and not run.**
+- Full experiment E5b (100 pairs): estimated at $25.58 expected (ceiling about $32). The user approved it on 2026-12-22 (D-093) and then deferred it on 2026-12-23 (D-101). **Not run;** it needs a new go and a fresh dry run. No success rate or tool effect exists.
+
+### ER plan stage (P7-E5c, run 2026-12-23)
+
+Partition `gemini-robotics-er-2-preview__er-plan-v1__8f0f447c`. Dry-run estimate $4.3200 expected (`--max-usd` $5.40); run with `--confirm-estimate 4.3200`. Source: `data/reports/p7/e5c/run.log` (summary lines) and `docs/plans/decisions-3.md` D-101.
+
+- 400 of 400 slots visited (stop reason: exhausted; the target was 300 accepted plans); 800 model calls, all ok, 0 failed.
+- Accepted 286, rejected 114 (`outside_workspace` 99, `ik_unreachable` 14, `path_blocked` 1). By scenario, accepted / rejected: `bin_place` 92 / 8, `shelf_place` 93 / 7, `stack` 74 / 26, `cluttered_pick` 27 / 73.
+- Spend $4.2565 (ledger).
+- Not done: the corpus `bench-erplan` is not built (Pass 1, Pass 2, annotate and index have not run), so whether the accepted plans succeed in the simulator is unmeasured.
 
 ### Media-query evaluation (P7-D3, run 2026-12-22)
 
@@ -1073,7 +1093,7 @@ Limits: n = 60 with strata of 8 to 12 (scenario, shape) or 30 (robot, outcome); 
 
 ## Phase 8 (Code as Search Policies, first iteration)
 
-Measured 2026-12-23 and 2026-12-23 with the local generator only (`mlx-community/Qwen2.5-Coder-7B-Instruct-4bit`, revision `019cc73c45c770444708a6dd8690c66243cc5c80`); API cost 0 USD. Pilot scale: 60 counted tasks. The H1 label, its caveats and the pins are in [phase8-code-as-search-policies.md](phase8-code-as-search-policies.md). Source paths in the tables below are relative to `data/reports/p8/` (`x5/` holds the counted look, `probe/` the dev runs and the model-time envelope).
+Measured 2026-12-23 with the local generator only (`mlx-community/Qwen2.5-Coder-7B-Instruct-4bit`, revision `019cc73c45c770444708a6dd8690c66243cc5c80`); API cost 0 USD. Pilot scale: 60 counted tasks. The H1 label, its caveats and the pins are in [phase8-code-as-search-policies.md](phase8-code-as-search-policies.md). Source paths in the tables below are relative to `data/reports/p8/` (`x5/` holds the counted look, `probe/` the dev runs and the model-time envelope).
 
 ### Dev (`casp-dev`, 20 tasks, tuned on; not counted)
 

@@ -103,7 +103,7 @@ The MuJoCo Menagerie robot models in the MJCF snapshots keep their own licenses 
 
 ## Status
 
-This is a proof of concept, and development phases 0 to 6 are complete, Phase 7 (embodied reasoning) is nearly closed and Phase 8 (first iteration) has passed its gate:
+This is a proof of concept, and development phases 0 to 6 are complete, Phase 7 (embodied reasoning) has its paid runs done through the plan stage while gate G7 is still open (the agent experiment is deferred) and Phase 8 (first iteration) has passed its gate:
 
 - **Phases 0 to 2:** data generation, annotation and hybrid search.
 - **Phase 3:** time-series reranking and Learning to Rank.
@@ -118,7 +118,7 @@ The `sensor_anomaly_debug` profile serves its trained model; the other three pro
 
 - [DEVELOPMENT.md](DEVELOPMENT.md): the developer guide (setup, tests, architecture, workflow and documentation map).
 - [docs/phase6-scenarios.md](docs/phase6-scenarios.md): scenarios, use-case presets and variation search.
-- [docs/phase7-embodied-reasoning.md](docs/phase7-embodied-reasoning.md): embodied reasoning with Gemini Robotics ER 2 (in progress; no paid run yet).
+- [docs/phase7-embodied-reasoning.md](docs/phase7-embodied-reasoning.md): embodied reasoning with Gemini Robotics ER 2 (in progress; paid runs done through E5c, E5b deferred, gate G7 open).
 - [docs/phase8-code-as-search-policies.md](docs/phase8-code-as-search-policies.md): Code as Search Policies (Phase 8, first iteration): what it is, the safety model, how to run it and the pilot-scale results.
 - [docs/phase3-ltr.md](docs/phase3-ltr.md) and [docs/phase4-feedback.md](docs/phase4-feedback.md): ranking, the API and the web UI.
 - [blog/blog.en.md](blog/blog.en.md): a long article on the design, results and how the project was developed. A Japanese version is [blog/blog.ja.md](blog/blog.ja.md).

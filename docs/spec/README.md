@@ -11,7 +11,7 @@
 | [architecture-and-data.md](architecture-and-data.md) | §3.2 data flows, §3.3 infrastructure, §4.1 data model and storage, §4.2 two-pass generation, §4.3 canonical representation, §4.4 annotation and encoding | touching `sim/`, `storage/`, `pipeline/` |
 | [retrieval-and-ltr.md](retrieval-and-ltr.md) | §4.5 providers and index backends, §4.6 retrieval and LTR | touching `providers/`, `index/`, `search/`, `ltr/` |
 | [phase6-scenarios.md](phase6-scenarios.md) | §4.7 scenario diversity and use-case search (Phase 6) | any Phase 6 task |
-| [phase7-embodied-reasoning.md](phase7-embodied-reasoning.md) | §4.8 embodied reasoning with Gemini Robotics ER 2 (Phase 7, code built, paid runs pending) | any Phase 7 task, any ER or `api`-tier work |
+| [phase7-embodied-reasoning.md](phase7-embodied-reasoning.md) | §4.8 embodied reasoning with Gemini Robotics ER 2 (Phase 7, code built 2026-12-19, paid runs of 2026-12-20 to 2026-12-23 done and analysed, gate G7 open) | any Phase 7 task, any ER or `api`-tier work |
 | [phase8-code-as-search-policies.md](phase8-code-as-search-policies.md) | §4.9 Code as Search Policies for robotics data (Phase 8, lite first iteration built and measured, gate G8 passed 2026-12-23) | any Phase 8 task; the source idea is [../code_as_search_policies.md](../code_as_search_policies.md) |
 | [repository.md](repository.md) | §5 repository structure and pytest markers, §6 dependencies and extras | adding files, packages or markers |
 | [build-blueprint.md](build-blueprint.md) | §7 phases 0 to 8 and their gates | planning or closing a phase |
